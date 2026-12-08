@@ -432,9 +432,9 @@ impl LiveSession {
     }
 
     /// The last shape drawn stays picked on its display (invisibly: the canvas
-    /// is broadcast), so the toolbar's colour and size fix it as well as
-    /// setting up the next one, as in every annotation view. Only one display
-    /// holds a pick: see `note_edit`.
+    /// is broadcast), so the toolbar's colour and size fix it, or the shape
+    /// being drawn or typed, as well as setting up the next one, as in every
+    /// annotation view. Only one display holds a pick: see `note_edit`.
     fn restyle_picked(&mut self, restyle: impl Fn(&mut Layer), cx: &mut Context<Self>) {
         for slot in &self.canvases {
             slot.view
@@ -1031,7 +1031,7 @@ impl LiveCanvas {
     }
 
     fn restyle_picked(&mut self, restyle: &impl Fn(&mut Layer), cx: &mut Context<Self>) {
-        if self.layer.selected().is_none() {
+        if !self.layer.has_styled_shape() {
             return;
         }
         restyle(&mut self.layer);

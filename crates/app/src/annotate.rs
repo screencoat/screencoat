@@ -724,9 +724,20 @@ impl Layer {
     /// The tool whose style the toolbar currently edits: the picked shape's
     /// tool when one is selected, otherwise the active drawing tool.
     pub fn active_tool(&self) -> Tool {
-        self.selected
-            .and_then(|ix| self.shapes.get(ix))
-            .map_or(self.tool, Shape::tool)
+        self.styled_shape().map_or(self.tool, Shape::tool)
+    }
+
+    /// The shape style edits apply to: the one being drawn or typed (a text
+    /// draft stays open while the user types), else the picked one.
+    fn styled_shape(&self) -> Option<&Shape> {
+        self.draft
+            .as_ref()
+            .or_else(|| self.selected.and_then(|ix| self.shapes.get(ix)))
+    }
+
+    /// Whether a style edit restyles a shape, not only the next one.
+    pub fn has_styled_shape(&self) -> bool {
+        self.styled_shape().is_some()
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -747,8 +758,7 @@ impl Layer {
     }
 
     pub fn style(&self) -> Style {
-        self.selected
-            .and_then(|ix| self.shapes.get(ix))
+        self.styled_shape()
             .map_or_else(|| self.default_style(self.tool), Shape::style)
     }
 
@@ -760,15 +770,19 @@ impl Layer {
         Style::from_config(self.defaults.get(tool.key()))
     }
 
-    /// Restyle the picked shape, and make the colour the default for the
-    /// next shape of its tool (of the active tool when nothing is picked).
-    /// Other shapes keep the style they were created with.
+    /// Restyle the shape being drawn or typed, or else the picked one, and
+    /// make the colour the default for the next shape of its tool (of the
+    /// active tool when there is no such shape). Other shapes keep the style
+    /// they were created with.
     pub fn set_color(&mut self, color: u32) {
         if !self.active_tool().uses_color() {
             return;
         }
         let color = color & 0x00FF_FFFF;
-        if self.selected.is_some() && self.style().color != color {
+        if let Some(draft) = self.draft.as_mut() {
+            // Not committed yet, so not an undo step of its own.
+            draft.style_mut().color = color;
+        } else if self.selected.is_some() && self.style().color != color {
             self.push_style_undo();
             if let Some(shape) = self.selected_mut() {
                 shape.style_mut().color = color;
@@ -784,7 +798,9 @@ impl Layer {
     pub fn set_size(&mut self, size: f32) {
         let (min, max) = self.size_range();
         let clamped = size.round().clamp(min as f32, max as f32);
-        if self.selected.is_some() && self.style().size != clamped {
+        if let Some(draft) = self.draft.as_mut() {
+            draft.style_mut().size = clamped;
+        } else if self.selected.is_some() && self.style().size != clamped {
             self.push_style_undo();
             if let Some(shape) = self.selected_mut() {
                 shape.style_mut().size = clamped;
@@ -3850,6 +3866,31 @@ mod tests {
         assert_eq!(layer.selected(), Some(2), "the text is picked");
         assert!(!layer.shows_pick());
         assert!(layer.selected_handles().is_empty());
+    }
+
+    #[test]
+    fn style_edits_resize_the_text_being_typed() {
+        let mut layer = Layer::new(AnnotationConfig::default());
+        layer.set_tool(Tool::Text);
+        layer.pointer_down(10.0, 10.0);
+        layer.insert_text("hi");
+        assert!(layer.has_styled_shape());
+        layer.set_size(40.0);
+        layer.set_color(0x0012_3456);
+        assert_eq!(layer.style().size, 40.0, "the toolbar shows the draft");
+        assert_eq!(layer.draft_style().map(|style| style.size), Some(40.0));
+        layer.commit();
+        assert_eq!(layer.committed()[0].style().size, 40.0);
+        assert_eq!(layer.committed()[0].style().color, 0x0012_3456);
+        assert_eq!(layer.config().text.size, 40);
+
+        // Re-editing a text while the pen is armed uses the text's own range.
+        layer.set_tool(Tool::Pen);
+        assert!(layer.begin_text_edit(12.0, 12.0));
+        assert_eq!(layer.active_tool(), Tool::Text);
+        layer.set_size(60.0);
+        layer.commit();
+        assert_eq!(layer.committed()[0].style().size, 60.0);
     }
 
     #[test]
