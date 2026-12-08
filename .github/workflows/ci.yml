@@ -30,6 +30,8 @@ concurrency:
 
 permissions:
   contents: read
+  # Looks up the markers of code that already passed (.github/actions/tested-tree).
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -41,30 +43,63 @@ jobs:
   # Stage 1, on a Linux runner (cheap, always available): fail fast before
   # the platform runners start. Clippy cross-checks the macOS code, so it is
   # covered even while macOS runners are scarce.
+  # Code that already passed is not tested again: the merge commit of a pull
+  # request whose merge was tested, a re-run, the same code on another
+  # branch. Stage 1 looks the code up and starts stage 2 only for the OSes
+  # it has not passed on yet, so a skipped OS does not even wait for a runner.
   check:
     name: Check (clippy, macOS target)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      test-matrix: ${{ steps.matrix.outputs.json }}
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
+      - id: tested
+        uses: ./.github/actions/tested-tree
+        with:
+          lookup: check macos windows
+
       - uses: ./.github/actions/setup-rust
+        if: steps.tested.outputs.check != 'true'
         with:
           targets: aarch64-apple-darwin
           cache-key: check
 
       - uses: ./.github/actions/clippy-macos
+        if: steps.tested.outputs.check != 'true'
 
-  # Stage 2: build and test on each platform, once stage 1 passed.
+      - uses: ./.github/actions/tested-tree
+        if: steps.tested.outputs.check != 'true'
+        with:
+          record: check
+
+      - name: OSes left to test
+        id: matrix
+        env:
+          MACOS: ${{ steps.tested.outputs.macos }}
+          WINDOWS: ${{ steps.tested.outputs.windows }}
+        run: |
+          oses=()
+          [[ "$MACOS" == "true" ]] || oses+=('{"os":"macos-latest"}')
+          [[ "$WINDOWS" == "true" ]] || oses+=('{"os":"windows-latest"}')
+          json="[$(IFS=,; echo "${oses[*]}")]"
+          echo "json=$json" >> "$GITHUB_OUTPUT"
+          echo "Stage 2: $json"
+
+  # Stage 2: build and test on each platform still to test, once stage 1
+  # passed.
   test:
     name: Test (${{ matrix.os }})
     needs: check
+    if: needs.check.outputs.test-matrix != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include: ${{ fromJSON(needs.check.outputs.test-matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -103,3 +138,7 @@ jobs:
       - name: Test xcap
         if: steps.xcap.outputs.changed == 'true'
         run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
+
+      - uses: ./.github/actions/tested-tree
+        with:
+          record: ${{ runner.os == 'macOS' && 'macos' || 'windows' }}

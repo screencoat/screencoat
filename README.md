@@ -449,7 +449,7 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) first checks the tag against the `Cargo.toml` version on Linux, then tests and builds four targets, with one job per OS:
+[`.github/workflows/release.yml`](.github/workflows/release.yml) first checks the tag against the `Cargo.toml` version on Linux, then tests and builds four targets, with one job per OS. Tests that already passed on the same code in CI are not repeated:
 
 - macOS arm64 and macOS Intel (one `macos-latest` job; Intel is cross-compiled; deployment target 13.0)
 - Windows x64 and Windows ARM64 (one `windows-latest` job; ARM64 is cross-compiled)
@@ -465,7 +465,7 @@ Uploaded files:
 
 macOS and Windows are independent: each one's packages are published as soon as they are built, without waiting for the other. The first to finish creates the GitHub Release with automatically generated notes. Each one then regenerates `SHA256SUMS.txt` and the `latest.json` update manifest from every package published so far (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers). If one OS fails, re-run its jobs and its packages join the same release. Until a platform's package is there, the app's automatic update check stays quiet on that platform. Tags containing `-` (for example `v0.2.0-beta.1`) become pre-releases, which the app can still find. You can also run `workflow_dispatch` for an **existing** tag from the Actions page; do not release from an untagged branch. Run it with the tag left empty for a dry run of the selected branch: it builds and checks everything and keeps the packages as workflow artifacts, but publishes nothing.
 
-`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`, in two stages. First, clippy checks the macOS target on Linux. Then `cargo test --locked` runs on macOS and Windows, along with clippy on Windows. CI uses the 1.99.1 pin from `rust-toolchain.toml`; **do not change it to `stable`**.
+`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`, in two stages. First, clippy checks the macOS target on Linux. Then `cargo test --locked` runs on macOS and Windows, along with clippy on Windows. Code that already passed (the same files, for example a merge commit identical to the merge its pull request tested) is not tested again. CI uses the 1.99.1 pin from `rust-toolchain.toml`; **do not change it to `stable`**.
 
 ### Optional code signing
 
