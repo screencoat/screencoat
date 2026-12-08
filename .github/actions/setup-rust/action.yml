@@ -1,0 +1,35 @@
+name: Set up Rust
+description: >
+  Install the toolchain pinned in rust-toolchain.toml (with rustfmt and clippy),
+  any extra targets, and restore the cargo cache for this job.
+
+inputs:
+  targets:
+    description: Extra rustup targets, separated by spaces.
+    required: false
+    default: ""
+  cache-key:
+    description: >
+      Names what the job builds (e.g. "check" or "test"), so jobs that build
+      different things on the same OS keep separate caches.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Toolchain
+      shell: bash
+      run: |
+        rustup toolchain install
+        rustup component add clippy
+        for target in ${{ inputs.targets }}; do
+          rustup target add "$target"
+        done
+        rustc --version
+
+    # Caches the registry, git deps and the dependencies' build output; the
+    # workspace's own crates are rebuilt every time, since they are what
+    # changed.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
