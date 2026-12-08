@@ -465,7 +465,7 @@ Uploaded files:
 
 The release job also generates `SHA256SUMS.txt` and the `latest.json` update manifest (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers), then creates a GitHub Release with automatically generated notes. Tags containing `-` (for example `v0.2.0-beta.1`) become pre-releases, which the app can still find. You can also run `workflow_dispatch` for an **existing** tag from the Actions page; do not release from an untagged branch.
 
-`.github/workflows/ci.yml` runs `cargo test --locked` and clippy on macOS and Windows. CI uses the 1.99.1 pin from `rust-toolchain.toml`; **do not change it to `stable`**.
+`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`, in two stages. First, clippy checks the macOS target on Linux. Then `cargo test --locked` runs on macOS and Windows, along with clippy on Windows. CI uses the 1.99.1 pin from `rust-toolchain.toml`; **do not change it to `stable`**.
 
 ### Optional code signing
 
