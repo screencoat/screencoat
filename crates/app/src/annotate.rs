@@ -23,6 +23,8 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
+pub(crate) mod input;
+
 /// Selectable annotation colors (RGB).
 pub const COLORS: [u32; 6] = [0xEF4444, 0xF59E0B, 0x22C55E, 0x3B82F6, 0xFFFFFF, 0x1F2937];
 const WHITE: [u8; 4] = [255, 255, 255, 255];

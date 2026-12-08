@@ -635,17 +635,7 @@ impl Selection {
 }
 
 /// What a pointer press inside the captured region landed on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnnotationPick {
-    /// Empty space: the pick was cleared.
-    None,
-    /// A shape was picked and is now being dragged.
-    Shape,
-    /// A resize handle of the picked shape is being dragged.
-    Handle,
-    /// A text annotation was reopened for editing.
-    Text,
-}
+pub use crate::annotate::input::Pick as AnnotationPick;
 
 /// What the user asked to do with the current selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1780,10 +1770,8 @@ impl CaptureSession {
     }
 
     /// Pick an annotation, grab one of its handles, or reopen a text
-    /// annotation for editing. Picking is independent of the armed tool: any
-    /// press inside the region tries this before drawing. Finishes any
-    /// in-progress text draft first, and a picked shape starts moving right
-    /// away, so press-and-drag works in one gesture.
+    /// annotation for editing (see [`annotate::input::pick`]). Any press inside
+    /// the region tries this before drawing.
     pub fn pick_annotation_at(
         &mut self,
         position: Point<Pixels>,
@@ -1797,15 +1785,7 @@ impl CaptureSession {
             return AnnotationPick::None;
         };
         let local = local_point(bounds, position);
-        let pick = if double_click && self.annotations.begin_text_edit(local[0], local[1]) {
-            AnnotationPick::Text
-        } else {
-            match self.annotations.begin_edit(local[0], local[1]) {
-                annotate::EditStart::Handle => AnnotationPick::Handle,
-                annotate::EditStart::Shape => AnnotationPick::Shape,
-                annotate::EditStart::None => AnnotationPick::None,
-            }
-        };
+        let pick = annotate::input::pick(&mut self.annotations, local, double_click);
         cx.notify();
         pick
     }

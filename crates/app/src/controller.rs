@@ -28,7 +28,7 @@ use snapit_scroll::{
 };
 use snapit_store::{EntryKind, ImageFormat as SaveFormat, WatermarkTarget};
 
-use crate::annotate::{Layer, Shape};
+use crate::annotate::{self, Layer, Shape};
 use crate::annotation_style::ToolSet;
 use crate::appearance;
 use crate::clipboard;
@@ -763,15 +763,7 @@ impl Controller {
             }
             Arc::make_mut(&mut active.snapshot).auto_scrolling = false;
         }
-        if active.annotations.select_at(x, y) {
-            if double_click && active.annotations.begin_text_edit(x, y) {
-                cx.notify();
-                return;
-            }
-            active.annotations.begin_edit(x, y);
-        } else {
-            active.annotations.pointer_down(x, y);
-        }
+        annotate::input::press(&mut active.annotations, [x, y], double_click);
         cx.notify();
     }
 
@@ -790,15 +782,7 @@ impl Controller {
                 active.snapshot.height as f32 / active.scale,
             ]
         };
-        let changed = if active.annotations.is_editing() {
-            active.annotations.drag_edit(x, y, viewport)
-        } else if active.annotations.is_dragging() {
-            active.annotations.pointer_move(x, y);
-            true
-        } else {
-            false
-        };
-        if changed {
+        if annotate::input::drag(&mut active.annotations, [x, y], viewport) {
             cx.notify();
         }
     }
@@ -807,11 +791,7 @@ impl Controller {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
-        if active.annotations.is_editing() {
-            active.annotations.end_edit();
-        } else if active.annotations.is_dragging() {
-            active.annotations.pointer_up();
-        }
+        annotate::input::release(&mut active.annotations);
         if !active.annotations.is_typing() {
             Self::resume_scroll_annotation_auto(active);
         }

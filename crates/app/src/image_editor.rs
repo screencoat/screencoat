@@ -34,6 +34,7 @@ use gpui_kit::{
 use snapit_capture::{DiskImage, HdrImage, ImageSource, WatermarkSpec};
 use snapit_store::WatermarkTarget;
 
+use crate::annotate::input::{self, Pick, Press};
 use crate::annotate::{self, Layer, Shape};
 use crate::annotation_style::{StyleControls, StyleEvent, persist_tool_defaults};
 use crate::appearance;
@@ -1217,20 +1218,11 @@ impl ImageEditorView {
         let Some(local) = self.to_logical(event.position) else {
             return;
         };
-        if self.annotations.select_at(local[0], local[1]) {
-            if event.click_count >= 2 && self.annotations.begin_text_edit(local[0], local[1]) {
-                self.style_open = false;
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            let _ = self.annotations.begin_edit(local[0], local[1]);
-            self.style_open = true;
-            cx.stop_propagation();
-            cx.notify();
-            return;
+        match input::press(&mut self.annotations, local, event.click_count >= 2) {
+            Press::Picked(Pick::Text) => self.style_open = false,
+            Press::Picked(Pick::Shape | Pick::Handle) => self.style_open = true,
+            Press::Picked(Pick::None) | Press::Draw => {}
         }
-        self.annotations.pointer_down(local[0], local[1]);
         cx.stop_propagation();
         cx.notify();
     }
@@ -1301,14 +1293,7 @@ impl ImageEditorView {
             self.image.width() as f32 / self.scale,
             self.image.height() as f32 / self.scale,
         ];
-        if self.annotations.is_editing() {
-            if self.annotations.drag_edit(local[0], local[1], viewport) {
-                cx.notify();
-            }
-            return;
-        }
-        if self.annotations.is_dragging() {
-            self.annotations.pointer_move(local[0], local[1]);
+        if input::drag(&mut self.annotations, local, viewport) {
             cx.notify();
         }
     }
@@ -1325,26 +1310,15 @@ impl ImageEditorView {
             cx.notify();
             return;
         }
-        if self.annotations.is_editing() {
-            let _ = self.annotations.end_edit();
-            cx.notify();
-            return;
-        }
-        if self.annotations.is_dragging() {
-            self.annotations.pointer_up();
+        if input::release(&mut self.annotations) {
             cx.notify();
         }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
-        let plain = !stroke.modifiers.control
-            && !stroke.modifiers.platform
-            && !stroke.modifiers.function
-            && !stroke.modifiers.alt
-            && !stroke.modifiers.shift;
         if !self.annotations.is_typing() {
-            if plain && stroke.key == "space" {
+            if input::is_plain(stroke) && stroke.key == "space" {
                 if !self.space_panning {
                     self.space_panning = true;
                     cx.notify();
@@ -1352,45 +1326,15 @@ impl ImageEditorView {
                 cx.stop_propagation();
                 return;
             }
-            if plain
-                && matches!(stroke.key.as_str(), "backspace" | "delete")
-                && self.annotations.delete_selected()
-            {
+            if input::is_delete_key(stroke) && self.annotations.delete_selected() {
                 self.style_open = false;
                 cx.notify();
                 cx.stop_propagation();
             }
             return;
         }
-        if stroke.modifiers.control || stroke.modifiers.platform || stroke.modifiers.function {
-            return;
-        }
-        let handled = match stroke.key.as_str() {
-            "backspace" | "delete" => {
-                self.annotations.backspace();
-                true
-            }
-            "enter" => {
-                self.annotations.commit();
-                true
-            }
-            "escape" => {
-                self.annotations.cancel_draft();
-                true
-            }
-            _ => {
-                if let Some(text) = stroke.key_char.as_deref()
-                    && !text.is_empty()
-                    && text.chars().all(|c| !c.is_control())
-                {
-                    self.annotations.insert_text(text);
-                    true
-                } else {
-                    false
-                }
-            }
-        };
-        if handled {
+        if let Some(key) = input::text_key(stroke) {
+            input::apply_text_key(&mut self.annotations, key);
             cx.notify();
             cx.stop_propagation();
         }
@@ -1412,9 +1356,7 @@ impl EntityInputHandler for ImageEditorView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let (text, range) = self.annotations.text_for_range(range_utf16)?;
-        *actual_range = Some(range);
-        Some(text)
+        input::ime_text_for_range(&self.annotations, range_utf16, actual_range)
     }
 
     fn selected_text_range(
@@ -1423,11 +1365,7 @@ impl EntityInputHandler for ImageEditorView {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let end = self.annotations.text_length_utf16()?;
-        Some(UTF16Selection {
-            range: end..end,
-            reversed: false,
-        })
+        input::ime_selection(&self.annotations)
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -1474,19 +1412,7 @@ impl EntityInputHandler for ImageEditorView {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let bounds = self.canvas_bounds.get()?;
-        let at = self.annotations.draft_origin()?;
-        let font_size = self
-            .annotations
-            .draft_style()
-            .map_or(16.0, |style| style.size)
-            * self.zoom;
-        Some(Bounds::new(
-            point(
-                bounds.origin.x + px(at[0] * self.zoom),
-                bounds.origin.y + px(at[1] * self.zoom),
-            ),
-            size(px(1.), px(font_size)),
-        ))
+        input::ime_caret_bounds(&self.annotations, bounds.origin, self.zoom)
     }
 
     fn character_index_for_point(
