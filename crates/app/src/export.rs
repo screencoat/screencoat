@@ -113,6 +113,8 @@ pub struct ExportComposition {
     layout_scale: f32,
     result: OnceLock<std::result::Result<Arc<ExportResult>, String>>,
     result_lock: Mutex<()>,
+    /// The SDR picture of an HDR capture, for showing it (see `sdr_image`).
+    sdr_image: OnceLock<std::result::Result<Arc<ImageSource>, String>>,
     frozen_png: Option<Arc<Vec<u8>>>,
     frozen_hdr: bool,
 }
@@ -144,6 +146,7 @@ impl ExportComposition {
             layout_scale,
             result: OnceLock::new(),
             result_lock: Mutex::new(()),
+            sdr_image: OnceLock::new(),
             frozen_png: None,
             frozen_hdr: false,
         }
@@ -161,6 +164,7 @@ impl ExportComposition {
             layout_scale: 1.0,
             result: OnceLock::from(Ok::<_, String>(result)),
             result_lock: Mutex::new(()),
+            sdr_image: OnceLock::new(),
             frozen_png: Some(png),
             frozen_hdr: hdr,
         }
@@ -219,61 +223,77 @@ impl ExportComposition {
                 preview: Mutex::new(Weak::new()),
                 png: OnceLock::new(),
             }),
-            None => {
-                let image = if self.clean_sdr.is_disk() && (has_shapes || has_watermark) {
-                    let output = snapit_capture::DiskImage::create(
-                        self.clean_sdr.width(),
-                        self.clean_sdr.height(),
-                    )
-                    .map_err(|error| format!("{error:#}"))?;
-                    let rows_per_batch = (8 * 1024 * 1024
-                        / (self.clean_sdr.width() as usize * 4).max(1))
-                    .clamp(1, 2048) as u32;
-                    for start in (0..self.clean_sdr.height()).step_by(rows_per_batch as usize) {
-                        let rows = rows_per_batch.min(self.clean_sdr.height() - start);
-                        let strip = crate::annotate::bake_strip(
-                            &self.clean_sdr,
-                            start,
-                            rows,
-                            &self.shapes,
-                            &self.watermark,
-                            self.layout_scale,
-                        )
-                        .map_err(|error| format!("{error:#}"))?;
-                        output
-                            .write_rows_at(start, &strip)
-                            .map_err(|error| format!("{error:#}"))?;
-                    }
-                    Arc::new(ImageSource::Disk(Arc::new(output)))
-                } else if has_shapes || has_watermark {
-                    let mut image = self
-                        .clean_sdr
-                        .memory()
-                        .expect("disk composition handled above")
-                        .as_ref()
-                        .clone();
-                    bake(&mut image, &self.shapes, self.layout_scale);
-                    let layer = self
-                        .watermark
-                        .rasterize(image.width(), image.height(), self.layout_scale)
-                        .map_err(|err| format!("{err:#}"))?;
-                    {
-                        layer.apply_sdr_mut(&mut image);
-                        Arc::new(ImageSource::Memory(Arc::new(image)))
-                    }
-                } else {
-                    self.clean_sdr.clone()
-                };
-                log::info!(
-                    "export composition: SDR annotations={has_shapes} watermark={has_watermark} {:.1} ms",
-                    started.elapsed().as_secs_f64() * 1000.0
-                );
-                ExportResult::Sdr(image)
-            }
+            None => ExportResult::Sdr(self.compose_sdr()?),
         };
         let result = Ok::<_, String>(Arc::new(result));
         let _ = self.result.set(result.clone());
         result
+    }
+
+    /// The SDR capture with the annotations and the watermark baked in.
+    fn compose_sdr(&self) -> std::result::Result<Arc<ImageSource>, String> {
+        let started = std::time::Instant::now();
+        let has_shapes = !self.shapes.is_empty();
+        let has_watermark = self.watermark.is_enabled();
+        let image = if self.clean_sdr.is_disk() && (has_shapes || has_watermark) {
+            let output =
+                snapit_capture::DiskImage::create(self.clean_sdr.width(), self.clean_sdr.height())
+                    .map_err(|error| format!("{error:#}"))?;
+            let rows_per_batch = (8 * 1024 * 1024 / (self.clean_sdr.width() as usize * 4).max(1))
+                .clamp(1, 2048) as u32;
+            for start in (0..self.clean_sdr.height()).step_by(rows_per_batch as usize) {
+                let rows = rows_per_batch.min(self.clean_sdr.height() - start);
+                let strip = crate::annotate::bake_strip(
+                    &self.clean_sdr,
+                    start,
+                    rows,
+                    &self.shapes,
+                    &self.watermark,
+                    self.layout_scale,
+                )
+                .map_err(|error| format!("{error:#}"))?;
+                output
+                    .write_rows_at(start, &strip)
+                    .map_err(|error| format!("{error:#}"))?;
+            }
+            Arc::new(ImageSource::Disk(Arc::new(output)))
+        } else if has_shapes || has_watermark {
+            let mut image = self
+                .clean_sdr
+                .memory()
+                .expect("disk composition handled above")
+                .as_ref()
+                .clone();
+            bake(&mut image, &self.shapes, self.layout_scale);
+            let layer = self
+                .watermark
+                .rasterize(image.width(), image.height(), self.layout_scale)
+                .map_err(|err| format!("{err:#}"))?;
+            layer.apply_sdr_mut(&mut image);
+            Arc::new(ImageSource::Memory(Arc::new(image)))
+        } else {
+            self.clean_sdr.clone()
+        };
+        log::info!(
+            "export composition: SDR annotations={has_shapes} watermark={has_watermark} {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+        Ok(image)
+    }
+
+    /// The composed picture in SDR, for showing it (a pin). For an HDR
+    /// capture this bakes onto the SDR capture instead of waiting for the HDR
+    /// composition, which takes far longer (hundreds of ms on a small region,
+    /// seconds on a whole display); the SDR capture is the HDR frame's own
+    /// SDR rendition, so the picture is the same one the overlay showed.
+    pub fn sdr_image(&self) -> std::result::Result<Arc<ImageSource>, String> {
+        if self.hdr_source.is_some() {
+            return self.sdr_image.get_or_init(|| self.compose_sdr()).clone();
+        }
+        Ok(match self.result()?.as_ref() {
+            ExportResult::Sdr(image) => image.clone(),
+            ExportResult::Hdr(export) => Arc::new(ImageSource::Memory(export.sdr_preview())),
+        })
     }
 
     pub fn sdr_preview(&self) -> std::result::Result<Arc<RgbaImage>, String> {
@@ -530,6 +550,33 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn an_hdr_capture_shows_its_annotated_sdr_picture_without_the_hdr_composition() {
+        let source = hdr_sample(48, 32, 0.25);
+        let sdr = source.to_sdr();
+        let shapes = vec![Shape::Step {
+            at: [20.0, 16.0],
+            number: 2,
+            style: crate::annotate::Style {
+                color: 0xEF4444,
+                size: 4.0,
+            },
+        }];
+        let composition = ExportComposition::new(
+            Arc::new(sdr.clone()),
+            Some(Arc::new(source)),
+            Arc::new(shapes.clone()),
+            Arc::new(WatermarkSpec::default()),
+            1.0,
+        );
+        let shown = composition.sdr_image().unwrap();
+        assert!(composition.result.get().is_none(), "no HDR composition yet");
+        let mut expected = sdr;
+        bake(&mut expected, &shapes, 1.0);
+        assert_eq!(shown.memory().unwrap().as_raw(), expected.as_raw());
+        assert!(Arc::ptr_eq(&shown, &composition.sdr_image().unwrap()));
     }
 
     #[test]
