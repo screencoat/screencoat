@@ -8,11 +8,12 @@ name: Release
 #
 # Shape: a Linux check (version, release scripts, macOS clippy) → one job per
 # OS that tests, then builds and packages every target of that OS → one
-# publish job per OS. The OSes are independent: each one's packages are
-# published as soon as they are ready, and latest.json grows with them. One
-# job per OS keeps the release to a single macOS runner (they are often
-# scarce), and the x86_64 macOS build reuses the host build scripts and proc
-# macros of the aarch64 one.
+# publish job per OS. Tests (and clippy) that already passed on this exact
+# code, in CI or an earlier run, are not run again. The OSes are
+# independent: each one's packages are published as soon as they are ready,
+# and latest.json grows with them. One job per OS keeps the release to a
+# single macOS runner (they are often scarce), and the x86_64 macOS build
+# reuses the host build scripts and proc macros of the aarch64 one.
 # macOS zip/DMG: ditto + hdiutil ULMO with an /Applications symlink. Windows:
 # NSIS all-users setup.exe (scripts/windows/snapit.nsi). Developer ID /
 # notarytool / stapler run when those secrets are set; otherwise ad-hoc, do not
@@ -29,6 +30,8 @@ on:
 
 permissions:
   contents: write
+  # Looks up the markers of code that already passed (.github/actions/tested-tree).
+  actions: read
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
@@ -51,6 +54,8 @@ jobs:
     timeout-minutes: 30
     outputs:
       version: ${{ steps.version.outputs.version }}
+      macos-tested: ${{ steps.tested.outputs.macos }}
+      windows-tested: ${{ steps.tested.outputs.windows }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -58,11 +63,22 @@ jobs:
           ref: ${{ inputs.tag }}
           submodules: recursive
 
+      # Tests (and clippy) that already passed on this exact code, in CI or
+      # an earlier run of this workflow, are not run again. A tag on a commit
+      # CI tested on main, or the merge commit of a pull request whose merge
+      # CI tested, skips them.
+      - id: tested
+        uses: ./.github/actions/tested-tree
+        with:
+          lookup: check macos windows
+
+      # The toolchain is needed for the version; the cache only for clippy.
       - uses: ./.github/actions/setup-rust
         with:
           targets: aarch64-apple-darwin
           cache-key: check
           save-cache: false
+          cache: ${{ steps.tested.outputs.check != 'true' }}
 
       - name: Tag matches Cargo.toml
         id: version
@@ -153,6 +169,12 @@ jobs:
           PY
 
       - uses: ./.github/actions/clippy-macos
+        if: steps.tested.outputs.check != 'true'
+
+      - uses: ./.github/actions/tested-tree
+        if: steps.tested.outputs.check != 'true'
+        with:
+          record: check
 
   # One macOS runner for everything macOS: tests, then aarch64, then x86_64
   # (cross-compiled, as Intel runners are retired). macos-latest is the same
@@ -162,6 +184,9 @@ jobs:
     needs: check
     runs-on: macos-latest
     timeout-minutes: 120
+    # Passed on, so publishing needs only this job: one lane per OS.
+    outputs:
+      version: ${{ needs.check.outputs.version }}
     env:
       VERSION: ${{ needs.check.outputs.version }}
     defaults:
@@ -178,12 +203,21 @@ jobs:
           targets: x86_64-apple-darwin
           cache-key: test
           save-cache: false
+          # The cache only holds test builds; the release build does not use it.
+          cache: ${{ needs.check.outputs.macos-tested != 'true' }}
 
       - name: Tests
+        if: needs.check.outputs.macos-tested != 'true'
         run: cargo test --locked --workspace
 
       - name: Test xcap
+        if: needs.check.outputs.macos-tested != 'true'
         run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
+
+      - uses: ./.github/actions/tested-tree
+        if: needs.check.outputs.macos-tested != 'true'
+        with:
+          record: macos
 
       # bundle-macos.sh builds the release binary for --target. Same secret
       # names as SwitchHostsLite. Empty on forks / unset repos → ad-hoc DMG:
@@ -223,6 +257,9 @@ jobs:
     needs: check
     runs-on: windows-latest
     timeout-minutes: 120
+    # Passed on, so publishing needs only this job: one lane per OS.
+    outputs:
+      version: ${{ needs.check.outputs.version }}
     env:
       VERSION: ${{ needs.check.outputs.version }}
     defaults:
@@ -239,15 +276,25 @@ jobs:
           targets: aarch64-pc-windows-msvc
           cache-key: test
           save-cache: false
+          # The cache only holds test builds; the release build does not use it.
+          cache: ${{ needs.check.outputs.windows-tested != 'true' }}
 
       - name: Tests
+        if: needs.check.outputs.windows-tested != 'true'
         run: cargo test --locked --workspace
 
       - name: Test xcap
+        if: needs.check.outputs.windows-tested != 'true'
         run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
 
       - name: Clippy
+        if: needs.check.outputs.windows-tested != 'true'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - uses: ./.github/actions/tested-tree
+        if: needs.check.outputs.windows-tested != 'true'
+        with:
+          record: windows
 
       # The windows-latest image no longer ships NSIS; Chocolatey's makensis is
       # installed before the bundler looks for it.
@@ -295,7 +342,7 @@ jobs:
   # A dry run writes and checks the manifest for its OS and publishes nothing.
   publish-macos:
     name: Publish macOS packages
-    needs: [check, macos]
+    needs: macos
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -310,11 +357,11 @@ jobs:
         with:
           artifact: macos
           keys: macos-aarch64 macos-aarch64-dmg macos-x86_64 macos-x86_64-dmg
-          version: ${{ needs.check.outputs.version }}
+          version: ${{ needs.macos.outputs.version }}
 
   publish-windows:
     name: Publish Windows packages
-    needs: [check, windows]
+    needs: windows
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -329,4 +376,4 @@ jobs:
         with:
           artifact: windows
           keys: windows-x86_64 windows-aarch64
-          version: ${{ needs.check.outputs.version }}
+          version: ${{ needs.windows.outputs.version }}

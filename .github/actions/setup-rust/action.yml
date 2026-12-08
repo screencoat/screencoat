@@ -20,6 +20,13 @@ inputs:
       used again and only pushes CI caches out.
     required: false
     default: "true"
+  cache:
+    description: >
+      "false" for no cache at all, e.g. when the job's tests are skipped and
+      it only builds in the release profile, which the cache does not hold:
+      restoring it would cost more than downloading the crates.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -38,6 +45,7 @@ runs:
     # workspace's own crates are rebuilt every time, since they are what
     # changed.
     - uses: Swatinem/rust-cache@v2
+      if: inputs.cache == 'true'
       with:
         shared-key: ${{ inputs.cache-key }}
         save-if: ${{ inputs.save-cache }}

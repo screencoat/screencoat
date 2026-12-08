@@ -1,0 +1,74 @@
+name: Code already tested
+description: >
+  Look up or record that this exact code passed a test job, so the same code
+  is not tested twice: the merge commit of a pull request whose merge CI
+  already tested, a re-run, a release of a commit CI tested. "This exact code"
+  is the checked-out commit's tree hash, which covers every file, Cargo.lock,
+  the workflows and the vendor/xcap submodule commit. A marker is a tiny
+  workflow artifact named tested-<kind>-<tree>; it expires with the
+  repository's artifact retention (90 days by default) or goes away with its
+  run, and then the job simply runs again. Needs `actions: read` to look up.
+
+inputs:
+  lookup:
+    description: Kinds to look up (check, macos, windows), separated by spaces.
+    required: false
+    default: ""
+  record:
+    description: The kind this job has just passed on this code.
+    required: false
+    default: ""
+
+outputs:
+  check:
+    description: '"true" when the macOS clippy (CI''s check job) already passed on this code.'
+    value: ${{ steps.lookup.outputs.check }}
+  macos:
+    description: '"true" when the macOS tests already passed on this code.'
+    value: ${{ steps.lookup.outputs.macos }}
+  windows:
+    description: '"true" when the Windows tests and clippy already passed on this code.'
+    value: ${{ steps.lookup.outputs.windows }}
+
+runs:
+  using: composite
+  steps:
+    - name: Look up tested code
+      id: lookup
+      if: inputs.lookup != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        KINDS: ${{ inputs.lookup }}
+      run: |
+        tree="$(git rev-parse 'HEAD^{tree}')"
+        for kind in $KINDS; do
+          found="$(gh api "repos/$REPO/actions/artifacts?name=tested-$kind-$tree&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not)] | length')"
+          if [[ "$found" -gt 0 ]]; then
+            echo "$kind=true" >> "$GITHUB_OUTPUT"
+            echo "$kind: already passed on this code (tree $tree)"
+          else
+            echo "$kind: not passed yet on this code (tree $tree)"
+          fi
+        done
+
+    - name: Marker for tested code
+      id: marker
+      if: inputs.record != ''
+      shell: bash
+      env:
+        KIND: ${{ inputs.record }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        tree="$(git rev-parse 'HEAD^{tree}')"
+        mkdir -p .tested-marker
+        echo "$KIND passed on tree $tree (commit $(git rev-parse HEAD)) in $RUN_URL" > .tested-marker/tested.txt
+        echo "name=tested-$KIND-$tree" >> "$GITHUB_OUTPUT"
+
+    - uses: actions/upload-artifact@v7
+      if: inputs.record != ''
+      with:
+        name: ${{ steps.marker.outputs.name }}
+        path: .tested-marker/tested.txt
