@@ -286,8 +286,9 @@ jobs:
           if-no-files-found: error
 
   # A dry run stops before publishing: it still writes and checks latest.json.
+  # (A plain name: GitHub shows a skipped job's name expression unevaluated.)
   release:
-    name: ${{ (github.event_name == 'workflow_dispatch' && inputs.tag == '') && 'Check release manifest (dry run)' || 'Publish release' }}
+    name: Release manifest and publish
     needs: [check, macos, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 30
