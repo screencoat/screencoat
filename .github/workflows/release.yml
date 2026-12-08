@@ -7,10 +7,12 @@ name: Release
 # is published.
 #
 # Shape: a Linux check (version, release scripts, macOS clippy) → one job per
-# OS that tests, then builds and packages every target of that OS →
-# latest.json + GitHub Release. One job per OS keeps the release to a single
-# macOS runner (they are often scarce), and the x86_64 macOS build reuses the
-# host build scripts and proc macros of the aarch64 one.
+# OS that tests, then builds and packages every target of that OS → one
+# publish job per OS. The OSes are independent: each one's packages are
+# published as soon as they are ready, and latest.json grows with them. One
+# job per OS keeps the release to a single macOS runner (they are often
+# scarce), and the x86_64 macOS build reuses the host build scripts and proc
+# macros of the aarch64 one.
 # macOS zip/DMG: ditto + hdiutil ULMO with an /Applications symlink. Windows:
 # NSIS all-users setup.exe (scripts/windows/snapit.nsi). Developer ID /
 # notarytool / stapler run when those secrets are set; otherwise ad-hoc, do not
@@ -285,83 +287,46 @@ jobs:
           path: out/*.exe
           if-no-files-found: error
 
-  # A dry run stops before publishing: it still writes and checks latest.json.
-  # (A plain name: GitHub shows a skipped job's name expression unevaluated.)
-  release:
-    name: Release manifest and publish
-    needs: [check, macos, windows]
+  # Each OS publishes as soon as its own packages are ready, whatever the
+  # other OS does: the first to finish creates the release, and each one
+  # rebuilds latest.json from every package published so far. The shared
+  # concurrency group keeps the two from rewriting latest.json at once.
+  # Re-running a failed OS later adds its packages to the same release.
+  # A dry run writes and checks the manifest for its OS and publishes nothing.
+  publish-macos:
+    name: Publish macOS packages
+    needs: [check, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      VERSION: ${{ needs.check.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
+    concurrency:
+      group: release-publish-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag }}
-          submodules: recursive
 
-      # Keep build artifacts out of the checked-out `assets/` directory: that
-      # directory holds the app icons, and `files: assets/*` would publish them
-      # as release downloads. `dist/` exists only in this job.
-      - uses: actions/download-artifact@v8
+      - uses: ./.github/actions/publish-release
         with:
-          path: dist
-          merge-multiple: true
+          artifact: macos
+          keys: macos-aarch64 macos-aarch64-dmg macos-x86_64 macos-x86_64-dmg
+          version: ${{ needs.check.outputs.version }}
 
-      - name: Release notes
-        run: |
-          if [[ "$DRY_RUN" == "true" ]]; then
-            echo "Dry run of $TAG: no release notes." > notes.md
-          else
-            gh api "repos/${{ github.repository }}/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
-          fi
-          cat notes.md
-
-      - name: latest.json and SHA256SUMS.txt
-        run: |
-          python3 scripts/release-manifest.py --dir dist --version "$VERSION" --tag "$TAG" \
-            --repo "${{ github.repository }}" --notes-file notes.md
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib
-          version = os.environ["VERSION"]
-          expected = {
-              "macos-aarch64": "macos-aarch64.zip",
-              "macos-aarch64-dmg": "macos-aarch64.dmg",
-              "macos-x86_64": "macos-x86_64.zip",
-              "macos-x86_64-dmg": "macos-x86_64.dmg",
-              "windows-x86_64": "windows-x86_64-setup.exe",
-              "windows-aarch64": "windows-aarch64-setup.exe",
-          }
-          assets = json.loads(pathlib.Path("dist/latest.json").read_text())["assets"]
-          if set(assets) != set(expected):
-              raise SystemExit(f"incomplete release asset keys: {sorted(assets)}")
-          for key, suffix in expected.items():
-              name = f"SnapIt-{version}-{suffix}"
-              path = pathlib.Path("dist") / name
-              asset = assets[key]
-              if not path.is_file() or path.stat().st_size == 0:
-                  raise SystemExit(f"missing or empty release asset: {name}")
-              if not asset["url"].endswith("/" + name) or asset["size"] != path.stat().st_size:
-                  raise SystemExit(f"bad manifest entry for {name}")
-              with path.open("rb") as f:
-                  checksum = hashlib.file_digest(f, "sha256").hexdigest()
-              if asset["sha256"] != checksum:
-                  raise SystemExit(f"bad checksum for {name}")
-          PY
-          cat dist/latest.json dist/SHA256SUMS.txt
-          ls -l dist
-
-      # Pre-releases are marked so GitHub does not call them "latest", but the
-      # updater lists releases itself and includes them, so a beta build can
-      # move on to the next beta. The manifest names the macOS disk image
-      # `macos-<arch>-dmg`, which the updater prefers over the zip.
-      - uses: softprops/action-gh-release@v3
-        if: env.DRY_RUN != 'true'
+  publish-windows:
+    name: Publish Windows packages
+    needs: [check, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release-publish-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
         with:
-          tag_name: ${{ env.TAG }}
-          name: SnapIt ${{ env.VERSION }}
-          body_path: notes.md
-          prerelease: ${{ contains(env.TAG, '-') }}
-          files: dist/*
-          fail_on_unmatched_files: true
+          ref: ${{ inputs.tag }}
+
+      - uses: ./.github/actions/publish-release
+        with:
+          artifact: windows
+          keys: windows-x86_64 windows-aarch64
+          version: ${{ needs.check.outputs.version }}
