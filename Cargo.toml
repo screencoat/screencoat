@@ -42,7 +42,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 png = "0.18"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rust-i18n = "4.2"
-sys-locale = "0.3"
 
 # UI paint code is too slow for interactive debugging at -O0.
 [profile.dev]

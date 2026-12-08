@@ -11,9 +11,11 @@ use objc2_vision::{
 
 use crate::{OcrEngine, RgbaImage, TextBlock, TextBounds};
 
-const DEFAULT_LANGUAGES: &[&str] = &["zh-Hans", "zh-Hant", "en-US"];
+/// `auto` order: English first, then Simplified and Traditional Chinese.
+const DEFAULT_LANGUAGES: &[&str] = &["en-US", "zh-Hans", "zh-Hant"];
 
-/// Apple Vision (`VNRecognizeTextRequest`), macOS 11+. Supports Chinese.
+/// Apple Vision (`VNRecognizeTextRequest`), macOS 11+. Recognizes English and
+/// Chinese, among other languages.
 pub struct VisionEngine {
     languages: Vec<String>,
 }
@@ -29,7 +31,8 @@ impl VisionEngine {
         Self::with_languages(Vec::new())
     }
 
-    /// Recognition languages in priority order; empty means Chinese + English.
+    /// Recognition languages in priority order; empty means English, then
+    /// Simplified and Traditional Chinese.
     pub fn with_languages(languages: Vec<String>) -> Self {
         let languages = if languages.is_empty() {
             DEFAULT_LANGUAGES.iter().map(|l| l.to_string()).collect()
@@ -45,7 +48,8 @@ impl OcrEngine for VisionEngine {
         "Apple Vision"
     }
 
-    /// 16×16 白图足以让 Vision 完成一次性的模型编译。
+    /// A 16×16 white image is enough for Vision to finish its one-time model
+    /// compilation.
     fn prewarm(&self) -> Result<()> {
         let image = RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 255]));
         self.recognize(&image).map(|_| ())

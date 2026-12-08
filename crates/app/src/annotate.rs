@@ -23,7 +23,7 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
-/// 可选标注颜色（RGB）。
+/// Selectable annotation colors (RGB).
 pub const COLORS: [u32; 6] = [0xEF4444, 0xF59E0B, 0x22C55E, 0x3B82F6, 0xFFFFFF, 0x1F2937];
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 /// Arrow head length = base + stroke width × per-width. A purely linear rule
@@ -573,7 +573,7 @@ pub struct Layer {
     shapes: Arc<Vec<Shape>>,
     draft: Option<Shape>,
     typing: bool,
-    /// IME 预编辑区，draft 文本中的字节范围。
+    /// IME composition (marked text), as a byte range into the draft text.
     marked: Option<Range<usize>>,
     /// Remembered defaults for the next annotation of each tool.
     defaults: AnnotationConfig,
@@ -1085,7 +1085,7 @@ impl Layer {
         }
     }
 
-    /// 正在输入的文本草稿。
+    /// The text draft being typed.
     pub fn draft_text(&self) -> Option<&str> {
         if !self.typing {
             return None;
@@ -1101,7 +1101,8 @@ impl Layer {
         self.draft.as_ref().map(Shape::style)
     }
 
-    /// 正在输入的文本草稿的插入点，选区局部坐标。
+    /// Insertion point of the text draft being typed, in selection-local
+    /// coordinates.
     pub fn draft_origin(&self) -> Option<[f32; 2]> {
         if !self.typing {
             return None;
@@ -1116,7 +1117,7 @@ impl Layer {
         Some(self.draft_text()?.encode_utf16().count())
     }
 
-    /// 取 UTF-16 范围的文本，并返回按字符边界调整后的范围。
+    /// Text in a UTF-16 range, plus that range adjusted to character boundaries.
     pub fn text_for_range(&self, range: Range<usize>) -> Option<(String, Range<usize>)> {
         let text = self.draft_text()?;
         let range = utf16_range_to_byte(text, range);
@@ -1132,12 +1133,14 @@ impl Layer {
         Some(byte_to_utf16(text, marked.start)..byte_to_utf16(text, marked.end))
     }
 
-    /// 输入法提交或直接输入：替换 `range`（缺省为预编辑区，再缺省为末尾）。
+    /// IME commit or direct input: replaces `range` (defaulting to the marked
+    /// text, then to the end of the draft).
     pub fn replace_text(&mut self, range: Option<Range<usize>>, new_text: &str) {
         self.splice_text(range, new_text, false);
     }
 
-    /// 输入法组合中：替换预编辑区并标记新文本。
+    /// IME composition in progress: replaces the marked text and marks the new
+    /// text.
     pub fn replace_and_mark_text(&mut self, range: Option<Range<usize>>, new_text: &str) {
         self.splice_text(range, new_text, true);
     }
@@ -3503,20 +3506,21 @@ mod tests {
         let mut layer = Layer::default();
         layer.set_tool(Tool::Text);
         layer.pointer_down(1.0, 1.0);
-        layer.replace_and_mark_text(None, "ni");
-        layer.replace_and_mark_text(None, "nihao");
-        assert_eq!(layer.draft_text(), Some("nihao"));
+        layer.replace_and_mark_text(None, "ec");
+        layer.replace_and_mark_text(None, "ecole");
+        assert_eq!(layer.draft_text(), Some("ecole"));
         assert_eq!(layer.marked_text_range(), Some(0..5));
-        layer.replace_text(Some(0..5), "你好");
-        assert_eq!(layer.draft_text(), Some("你好"));
+        // "é" is 2 bytes in UTF-8 but 1 UTF-16 unit, so offsets diverge.
+        layer.replace_text(Some(0..5), "école");
+        assert_eq!(layer.draft_text(), Some("école"));
         assert_eq!(layer.marked_text_range(), None);
 
         let (text, range) = layer.text_for_range(0..1).unwrap();
-        assert_eq!(text, "你");
+        assert_eq!(text, "é");
         assert_eq!(range, 0..1);
 
-        layer.replace_text(None, "！");
-        assert_eq!(layer.draft_text(), Some("你好！"));
+        layer.replace_text(None, "!");
+        assert_eq!(layer.draft_text(), Some("école!"));
         layer.commit();
         assert_eq!(layer.committed().len(), 1);
         assert!(layer.draft_text().is_none());
@@ -3585,7 +3589,7 @@ mod tests {
         layer.set_color(0xFFFFFF);
         layer.set_size(28.0);
         layer.pointer_down(600.0, 500.0);
-        layer.insert_text("SnapIt 标注 1");
+        layer.insert_text("SnapIt note 1");
         layer.commit();
 
         bake(&mut image, layer.committed(), 1.0);

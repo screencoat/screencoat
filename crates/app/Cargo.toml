@@ -26,7 +26,6 @@ snapit-scroll.workspace = true
 snapit-store.workspace = true
 chrono.workspace = true
 rust-i18n.workspace = true
-sys-locale.workspace = true
 tiny-skia = "0.12"
 fontdue = "0.9"
 global-hotkey = "0.10"
@@ -53,9 +52,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# 替换 GPUIPanel 的 constrainFrameRect:toScreen:，让全屏浮层从创建起就不被 AppKit
-# 压到菜单栏下；raw-window-handle 用来取 NSWindow 同步置前。版本都与 gpui-pre-macos
-# 对齐，不引入新依赖版本。
+# Replaces GPUIPanel's constrainFrameRect:toScreen: so AppKit never pushes the
+# full-screen overlay below the menu bar, starting from the moment it is created;
+# raw-window-handle fetches the NSWindow to bring it to the front synchronously.
+# All versions match gpui-pre-macos, so no new dependency versions are pulled in.
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"
 objc2 = "0.6"

@@ -33,6 +33,6 @@
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>SnapIt 需要屏幕录制权限才能截取和录制屏幕内容。</string>
+	<string>SnapIt needs Screen Recording permission to capture and record your screen.</string>
 </dict>
 </plist>

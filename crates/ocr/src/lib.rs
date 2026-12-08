@@ -72,7 +72,7 @@ pub trait OcrEngine: Send + Sync {
     /// Recognize text lines in `image`, in reading order.
     fn recognize(&self, image: &RgbaImage) -> Result<Vec<TextBlock>>;
 
-    /// 提前支付后端的首次调用开销；默认什么都不做。
+    /// Pays the backend's first-call cost ahead of time; does nothing by default.
     fn prewarm(&self) -> Result<()> {
         Ok(())
     }

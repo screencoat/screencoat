@@ -7,7 +7,8 @@ use snapit_store::ThemePreference;
 use crate::settings::AppSettings;
 
 pub fn apply_theme(preference: ThemePreference, window: Option<&mut Window>, cx: &mut App) {
-    // Theme 只换内容配色；标题栏等原生部分跟随 NSApplication 外观，需单独同步。
+    // Theme only recolors the content; native parts such as the title bar follow
+    // the NSApplication appearance, which has to be synced separately.
     cx.set_window_appearance(match preference {
         ThemePreference::System => None,
         ThemePreference::Light => Some(WindowAppearance::Light),
