@@ -33,41 +33,13 @@ pub struct RecordingBar {
     _subscription: Subscription,
 }
 
-/// Keep a control window out of the recording.
-///
-/// Windows honours `WDA_EXCLUDEFROMCAPTURE` for Desktop Duplication. The macOS
-/// recorder drops the process's own windows through ScreenCaptureKit, so it
-/// needs no per-window call.
-pub(crate) fn exclude_from_capture(window: &mut Window) {
-    #[cfg(target_os = "windows")]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
-        };
-
-        let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
-            return;
-        };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return;
-        };
-        let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
-        if unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } == 0 {
-            log::debug!("display affinity is not available on this Windows version");
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = window;
-}
-
 impl RecordingBar {
     pub fn new(
         controller: Entity<Controller>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        exclude_from_capture(window);
+        crate::native_window::exclude_from_capture(window);
         cx.bind_keys([
             // Esc throws the recording away; stopping is an explicit action
             // (the button, Enter, or a global hotkey) and always saves.
@@ -102,164 +74,13 @@ impl RecordingBar {
 
     /// Move the window with the system drag loop.
     fn drag(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        window.start_window_move();
-        #[cfg(target_os = "windows")]
-        native_drag(window);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = window;
-    }
-}
-
-/// The window has no titlebar, so the drag has to start as a caption drag.
-#[cfg(target_os = "windows")]
-pub(crate) fn native_drag(window: &mut Window) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{HTCAPTION, SendMessageW, WM_NCLBUTTONDOWN};
-
-    let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
-        return;
-    };
-    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-        return;
-    };
-    let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
-    unsafe {
-        ReleaseCapture();
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        crate::native_window::begin_drag(window);
     }
 }
 
 fn format_duration(duration: Duration) -> String {
     let secs = duration.as_secs();
     format!("{:02}:{:02}", secs / 60, secs % 60)
-}
-
-/// Let pointer events fall through to whatever is underneath. macOS has a window
-/// flag for this; on Windows the extended style does the hit-testing.
-fn make_click_through(window: &mut Window) {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::msg_send;
-        use objc2::runtime::{AnyObject, Bool};
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-        let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
-            return;
-        };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return;
-        };
-        unsafe {
-            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-            let native_window: *mut AnyObject = msg_send![view, window];
-            if !native_window.is_null() {
-                let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::YES];
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
-            WS_EX_TRANSPARENT,
-        };
-
-        let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
-            return;
-        };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return;
-        };
-        let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                style | WS_EX_TRANSPARENT as isize | WS_EX_NOACTIVATE as isize,
-            );
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-            );
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
-}
-
-pub(crate) fn make_interactive_window(window: &mut Window) {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::msg_send;
-        use objc2::runtime::{AnyObject, Bool};
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-        let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
-            return;
-        };
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return;
-        };
-        unsafe {
-            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-            let native_window: *mut AnyObject = msg_send![view, window];
-            if !native_window.is_null() {
-                let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::NO];
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
-        };
-
-        let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
-            return;
-        };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return;
-        };
-        let hwnd = handle.hwnd.get() as *mut std::ffi::c_void;
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                style & !(WS_EX_TRANSPARENT as isize | WS_EX_NOACTIVATE as isize),
-            );
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-            );
-        }
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
-}
-
-/// Prepare a window that covers the recorded display: keep it out of the
-/// capture and let pointer events reach the app being recorded.
-pub(crate) fn make_recording_window(window: &mut Window) {
-    exclude_from_capture(window);
-    make_click_through(window);
 }
 
 impl Render for RecordingBar {

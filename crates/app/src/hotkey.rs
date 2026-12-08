@@ -16,16 +16,20 @@ pub enum HotkeyAction {
     Gif,
     Video,
     Scroll,
+    /// Start live screen drawing, or switch it between drawing and
+    /// pass-through. Never stops it, and never stops a recording.
+    LiveAnnotation,
 }
 
 impl HotkeyAction {
-    pub const COUNT: usize = 5;
-    pub const ALL: [Self; 5] = [
+    pub const COUNT: usize = 6;
+    pub const ALL: [Self; 6] = [
         Self::Screenshot,
         Self::Ocr,
         Self::Gif,
         Self::Video,
         Self::Scroll,
+        Self::LiveAnnotation,
     ];
 
     pub fn label(self) -> String {
@@ -35,6 +39,7 @@ impl HotkeyAction {
             Self::Gif => t!("action.gif").to_string(),
             Self::Video => t!("action.video").to_string(),
             Self::Scroll => t!("action.scroll").to_string(),
+            Self::LiveAnnotation => t!("action.live_annotation").to_string(),
         }
     }
 
@@ -49,6 +54,7 @@ impl HotkeyAction {
             Self::Gif => &hotkeys.gif,
             Self::Video => &hotkeys.video,
             Self::Scroll => &hotkeys.scroll,
+            Self::LiveAnnotation => &hotkeys.live_annotation,
         }
     }
 
@@ -59,6 +65,7 @@ impl HotkeyAction {
             Self::Gif => hotkeys.gif = binding,
             Self::Video => hotkeys.video = binding,
             Self::Scroll => hotkeys.scroll = binding,
+            Self::LiveAnnotation => hotkeys.live_annotation = binding,
         }
     }
 }

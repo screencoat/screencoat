@@ -100,6 +100,9 @@ pub struct Hotkeys {
     pub gif: String,
     /// Record an MP4 video.
     pub video: String,
+    /// Start live screen drawing, or switch it between drawing and
+    /// pass-through.
+    pub live_annotation: String,
 }
 
 impl Default for Hotkeys {
@@ -110,6 +113,7 @@ impl Default for Hotkeys {
             ocr: "Alt+Shift+O".into(),
             gif: "Alt+Shift+G".into(),
             video: "Alt+Shift+V".into(),
+            live_annotation: "Alt+Shift+D".into(),
         }
     }
 }
@@ -271,10 +275,14 @@ pub enum AnnotationTool {
     Mosaic,
     Text,
     Step,
+    /// Translucent freehand marker.
+    Highlighter,
+    /// Live screen drawing's fading pointer trail.
+    Laser,
 }
 
 impl AnnotationTool {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Rect,
         Self::Arrow,
         Self::Line,
@@ -282,19 +290,29 @@ impl AnnotationTool {
         Self::Mosaic,
         Self::Text,
         Self::Step,
+        Self::Highlighter,
+        Self::Laser,
     ];
 
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// Position in [`Self::ALL`]; per-tool UI state is indexed by it. New tools
+    /// are appended to both the enum and `ALL` so the two orders stay equal.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
     pub fn default_style(self) -> AnnotationStyle {
-        let size = match self {
-            Self::Rect | Self::Arrow | Self::Line | Self::Pen => 4,
-            Self::Mosaic => 12,
-            Self::Text => 16,
-            Self::Step => 12,
+        let (color, size) = match self {
+            Self::Rect | Self::Arrow | Self::Line | Self::Pen => (0xEF4444, 4),
+            Self::Mosaic => (0xEF4444, 12),
+            Self::Text => (0xEF4444, 16),
+            Self::Step => (0xEF4444, 12),
+            // Marker yellow, wide enough to cover a line of text.
+            Self::Highlighter => (0xFACC15, 18),
+            Self::Laser => (0xEF4444, 6),
         };
-        AnnotationStyle {
-            color: 0xEF4444,
-            size,
-        }
+        AnnotationStyle { color, size }
     }
 
     /// Inclusive range accepted by the size slider and by `sanitize`.
@@ -304,6 +322,8 @@ impl AnnotationTool {
             Self::Mosaic => (4, 48),
             Self::Text => (10, 72),
             Self::Step => (8, 40),
+            Self::Highlighter => (6, 48),
+            Self::Laser => (2, 24),
         }
     }
 
@@ -334,6 +354,12 @@ fn default_text() -> AnnotationStyle {
 fn default_step() -> AnnotationStyle {
     AnnotationTool::Step.default_style()
 }
+fn default_highlighter() -> AnnotationStyle {
+    AnnotationTool::Highlighter.default_style()
+}
+fn default_laser() -> AnnotationStyle {
+    AnnotationTool::Laser.default_style()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -353,6 +379,10 @@ pub struct AnnotationConfig {
     pub text: AnnotationStyle,
     #[serde(default = "default_step")]
     pub step: AnnotationStyle,
+    #[serde(default = "default_highlighter")]
+    pub highlighter: AnnotationStyle,
+    #[serde(default = "default_laser")]
+    pub laser: AnnotationStyle,
 }
 
 impl AnnotationConfig {
@@ -365,6 +395,8 @@ impl AnnotationConfig {
             AnnotationTool::Mosaic => self.mosaic,
             AnnotationTool::Text => self.text,
             AnnotationTool::Step => self.step,
+            AnnotationTool::Highlighter => self.highlighter,
+            AnnotationTool::Laser => self.laser,
         }
     }
 
@@ -377,6 +409,8 @@ impl AnnotationConfig {
             AnnotationTool::Mosaic => &mut self.mosaic,
             AnnotationTool::Text => &mut self.text,
             AnnotationTool::Step => &mut self.step,
+            AnnotationTool::Highlighter => &mut self.highlighter,
+            AnnotationTool::Laser => &mut self.laser,
         };
         *slot = style;
     }
@@ -408,6 +442,8 @@ impl Default for AnnotationConfig {
             mosaic: style(AnnotationTool::Mosaic),
             text: style(AnnotationTool::Text),
             step: style(AnnotationTool::Step),
+            highlighter: style(AnnotationTool::Highlighter),
+            laser: style(AnnotationTool::Laser),
         }
     }
 }
@@ -1380,9 +1416,17 @@ mod tests {
     }
 
     #[test]
+    fn annotation_tool_index_matches_its_position_in_all() {
+        for (ix, tool) in AnnotationTool::ALL.into_iter().enumerate() {
+            assert_eq!(tool.index(), ix, "{tool:?}");
+        }
+        assert_eq!(AnnotationTool::COUNT, AnnotationTool::ALL.len());
+    }
+
+    #[test]
     fn annotation_defaults_cover_every_tool() {
         let config = AnnotationConfig::default();
-        assert_eq!(AnnotationTool::ALL.len(), 7);
+        assert_eq!(AnnotationTool::ALL.len(), 9);
         for tool in AnnotationTool::ALL {
             assert_eq!(config.get(tool), tool.default_style());
         }
@@ -1402,6 +1446,40 @@ mod tests {
         }
         changed.sanitize();
         assert_eq!(changed.get(AnnotationTool::Line).size, 9);
+    }
+
+    #[test]
+    fn a_file_from_before_the_highlighter_still_loads_its_defaults() {
+        let config = Config::from_toml(
+            "[annotations.pen]
+color = \"#00FF00\"
+size = 3
+",
+        )
+        .unwrap();
+        assert_eq!(config.annotations.pen.size, 3);
+        assert_eq!(
+            config.annotations.highlighter,
+            AnnotationTool::Highlighter.default_style()
+        );
+        assert_eq!(
+            config.annotations.laser,
+            AnnotationTool::Laser.default_style()
+        );
+    }
+
+    #[test]
+    fn new_tool_sizes_are_clamped_to_their_range() {
+        let config = Config::from_toml(
+            "[annotations.highlighter]
+size = 400
+[annotations.laser]
+size = 0
+",
+        )
+        .unwrap();
+        assert_eq!(config.annotations.highlighter.size, 48);
+        assert_eq!(config.annotations.laser.size, 2);
     }
 
     #[test]
@@ -1446,6 +1524,18 @@ mod tests {
             Config::from_toml("[hotkeys]\ngif = \"Alt+Shift+G\"\nocr = \"Alt+Shift+O\"\n").unwrap();
         assert_eq!(config.hotkeys.video, Hotkeys::default().video);
         assert_eq!(config.hotkeys.gif, "Alt+Shift+G");
+    }
+
+    #[test]
+    fn a_file_from_before_live_drawing_still_binds_it() {
+        let config = Config::from_toml(
+            "[hotkeys]
+screenshot = \"Alt+Shift+Q\"
+",
+        )
+        .unwrap();
+        assert_eq!(config.hotkeys.live_annotation, "Alt+Shift+D");
+        assert_eq!(config.hotkeys.screenshot, "Alt+Shift+Q");
     }
 
     #[test]

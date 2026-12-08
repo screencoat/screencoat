@@ -8,12 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::component::{
-    ActiveTheme as _,
-    color_picker::{ColorPickerEvent, ColorPickerState},
-    slider::{SliderEvent, SliderState, SliderValue},
-    toolbar::Toolbar,
-};
+use gpui_kit::component::{ActiveTheme as _, toolbar::Toolbar};
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncApp, Bounds, BoxShadow, ClipboardItem, Context,
     CursorStyle, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Hsla,
@@ -24,7 +19,8 @@ use gpui_kit::{
     img, point, prelude::FluentBuilder as _, px, rgb, size,
 };
 
-use crate::annotate::{self, Layer};
+use crate::annotate::{self, Layer, Tool};
+use crate::annotation_style::{StyleControls, StyleEvent, ToolSet, wheel_changes_size};
 use crate::capture_toolbar;
 use crate::controller::Controller;
 use crate::session::{
@@ -34,30 +30,18 @@ use crate::settings::AppSettings;
 use gpui_kit::assets::IconName as LucideIcon;
 use snapit_capture::RgbaImage;
 use snapit_recorder::RecordFormat;
-use snapit_store::{AnnotationTool, WatermarkPreset, WatermarkTarget};
+use snapit_store::{WatermarkPreset, WatermarkTarget};
 
 const CONTEXT: &str = "SnapItOverlay";
 
-/// Run after the window has presented a frame with its current content.
-pub(crate) fn after_presented_frame(
-    window: &mut Window,
-    _cx: &mut App,
-    callback: impl FnOnce(&mut Window, &mut App) + 'static,
-) {
-    let pending = Rc::new(RefCell::new(Some(callback)));
-    window.on_next_frame(move |window, _cx| {
-        let pending = pending.clone();
-        window.on_next_frame(move |window, cx| {
-            if let Some(callback) = pending.borrow_mut().take() {
-                callback(window, cx);
-            }
-        });
-        #[cfg(target_os = "macos")]
-        macos_window::request_native_display(window, _cx);
-    });
-    #[cfg(target_os = "macos")]
-    macos_window::request_native_display(window, _cx);
-}
+// Window plumbing shared by every SnapIt window lives in `native_window`; the
+// overlay re-exports the helpers its callers have always used from here.
+pub(crate) use crate::native_window::after_presented_frame;
+#[cfg(target_os = "macos")]
+pub use crate::native_window::{activate_app_single_window, hide};
+pub use crate::native_window::{close_window, frontmost_other_app, restore_frontmost_app};
+#[cfg(target_os = "macos")]
+use crate::native_window::{level, macos as macos_window};
 
 /// Color magnifier: a 13 × 13 block of physical pixels at 9 px per cell.
 const MAGNIFIER_CELLS: u32 = 13;
@@ -66,9 +50,6 @@ const MAGNIFIER_PAD: f32 = 6.0;
 const MAGNIFIER_GAP: f32 = 14.0;
 /// How long the "color copied" pill stays on screen.
 const TOAST_DURATION: Duration = Duration::from_millis(1400);
-/// Palette and slider drags emit a Change per frame; only the settled value
-/// is written to config.toml.
-const STYLE_PERSIST_DELAY: Duration = Duration::from_millis(250);
 
 actions!(
     snapit_overlay,
@@ -105,75 +86,13 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// The selection overlay (including the scroll-annotation state) sits above pins
-/// (101); when it only serves as the recording/scroll outline it drops below the
-/// control bar (101).
-#[cfg(target_os = "macos")]
-const OVERLAY_WINDOW_LEVEL: isize = 102;
-#[cfg(target_os = "macos")]
-const RECORDING_OUTLINE_WINDOW_LEVEL: isize = 100;
-
 /// A pre-placed overlay goes on screen at zero alpha before the frozen frame
 /// arrives (macOS only), so GPUI builds its surface early without flashing the
 /// window background. A Windows window is already visible before its first
 /// frame, so Windows creates the overlays only after the freeze completes.
 #[cfg(target_os = "macos")]
 pub fn pre_place(window: &mut Window, cx: &mut App) {
-    macos_window::pre_place(window, cx);
-}
-
-/// PID of the frontmost other application (when SnapIt itself is not frontmost).
-pub fn frontmost_other_app() -> Option<i32> {
-    #[cfg(target_os = "macos")]
-    {
-        macos_window::frontmost_other_app()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
-}
-
-/// Activates SnapIt alone (on macOS, without NSApplicationActivateAllWindows) so
-/// settings/history/editor windows already open in the background are not pulled
-/// to the front along with it.
-#[cfg(target_os = "macos")]
-pub fn activate_app_single_window() {
-    macos_window::activate_app_single_window();
-}
-
-/// After a capture/recording ends, hands focus back to the previously frontmost
-/// app, so AppKit does not automatically promote another open SnapIt window to
-/// key window on top of the window the user was working in.
-pub fn restore_frontmost_app(pid: i32) {
-    #[cfg(target_os = "macos")]
-    macos_window::restore_frontmost_app(pid);
-    #[cfg(not(target_os = "macos"))]
-    let _ = pid;
-}
-
-/// Removes the overlay from the screen immediately without destroying the GPUI
-/// window. On Copy/Save, destroying a fullscreen overlay costs ~37 ms on the
-/// main thread (Metal layer + renderer drop), which would sit in front of the
-/// clipboard write. `orderOut` makes the overlay vanish instantly, and detaching
-/// the delegate and tracking areas keeps later resign-key or mouse events from
-/// reaching the detached window; the real `remove_window` runs once the write
-/// has finished.
-#[cfg(target_os = "macos")]
-pub fn hide(window: &mut Window) {
-    macos_window::hide(window);
-}
-
-/// Closes and destroys the window. On macOS `Window::remove_window()` defers the
-/// native `[NSWindow close]` to the next foreground task; meanwhile AppKit can
-/// still send mouse-tracking or resign-key callbacks to a `WindowId` GPUI has
-/// already removed (logging `window not found` errors). So first synchronously
-/// detach the delegate/firstResponder/trackingAreas and `orderOut:`, then call
-/// `remove_window()`.
-pub fn close_window(window: &mut Window) {
-    #[cfg(target_os = "macos")]
-    macos_window::hide(window);
-    window.remove_window();
+    macos_window::pre_place(window, cx, level::OVERLAY);
 }
 
 /// Physical state of the Control key, read straight from AppKit rather than
@@ -201,15 +120,8 @@ pub struct OverlayView {
     session: Entity<CaptureSession>,
     frame_ix: usize,
     focus_handle: FocusHandle,
-    color_picker: Entity<ColorPickerState>,
-    /// One slider per drawable tool. Ranges stay fixed, so switching tools
-    /// never rebuilds a `SliderState` (which would drop an in-flight Release).
-    size_sliders: Vec<Entity<SliderState>>,
-    /// Last values pushed into the controls, so render only writes on change.
-    color_shown: u32,
-    size_shown: [f32; 7],
-    /// Invalidates queued debounced writes when a newer edit arrives.
-    persist_generation: u64,
+    /// Colour picker and per-tool size sliders for the annotation style row.
+    style_controls: Entity<StyleControls>,
     /// Whether the inline annotation style bar is expanded.
     style_open: bool,
     /// Resize handle under the idle cursor, used for the window cursor style.
@@ -246,18 +158,18 @@ pub struct OverlayView {
     /// In-progress toolbar drag.
     toolbar_drag: Option<ToolbarDrag>,
     _subscription: Subscription,
-    _color_subscription: Subscription,
-    _size_subscriptions: Vec<Subscription>,
+    _style_subscription: Subscription,
 }
 
 const TOOLBAR_HEIGHT: f32 = 36.;
 const STYLE_ROW_HEIGHT: f32 = TOOLBAR_HEIGHT;
 const STYLE_ROW_GAP: f32 = 4.;
 const STYLE_ROW_WIDTH: f32 = 220.;
-/// Estimate of the one-row toolbar (seven annotation tools, scroll capture, two
-/// record buttons, crop/edit popup and the capture actions), used to
-/// right-align it and keep it inside the viewport.
-const TOOLBAR_WIDTH: f32 = 541.;
+/// Estimate of the one-row toolbar (the `Tool::CAPTURE` annotation tools,
+/// scroll capture, two record buttons, crop/edit popup and the capture
+/// actions), used to right-align it and keep it inside the viewport. Each
+/// toolbar button adds 32 px.
+const TOOLBAR_WIDTH: f32 = 573.;
 const TOOLBAR_GAP: f32 = 8.;
 
 /// The frozen region's pixels and the block colours sampled from them, kept
@@ -379,91 +291,43 @@ impl OverlayView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let subscription = cx.observe(&session, |_, _, cx| cx.notify());
-        let (style_color, defaults) = {
+        let style_controls = {
             let annotations = session.read(cx).annotations();
-            (annotations.style().color, annotations.config().clone())
+            let defaults = annotations.config().clone();
+            let tool = annotations.active_tool();
+            cx.new(|cx| StyleControls::new(&defaults, tool, window, cx))
         };
-        let color_picker = cx.new(|cx| {
-            ColorPickerState::new(window, cx).default_value(Hsla::from(rgb(style_color)))
-        });
-        let color_subscription =
-            cx.subscribe(&color_picker, |this, _, event: &ColorPickerEvent, cx| {
-                let ColorPickerEvent::Change(Some(color)) = event else {
-                    return;
-                };
-                let color = capture_toolbar::color_to_rgb(*color);
-                if let Some(controller) = this.scroll_controller() {
-                    controller.update(cx, |controller, cx| {
-                        controller.set_scroll_annotation_color(color, cx)
-                    });
-                } else {
-                    this.session
-                        .update(cx, |session, cx| session.set_annotation_color(color, cx));
-                }
-                this.schedule_style_persist(cx);
-            });
-        let mut size_sliders = Vec::new();
-        let mut size_subscriptions = Vec::new();
-        let mut size_shown = [0.0; 7];
-        for (ix, key) in AnnotationTool::ALL.into_iter().enumerate() {
-            let (min, max) = key.size_range();
-            let value = defaults.get(key).size as f32;
-            size_shown[ix] = value;
-            let state = cx.new(|_| {
-                SliderState::new()
-                    .min(min as f32)
-                    .max(max as f32)
-                    .step(1.)
-                    .default_value(value)
-            });
-            let size_subscription =
-                cx.subscribe(&state, move |this, _, event: &SliderEvent, cx| {
-                    let (value, release) = match event {
-                        SliderEvent::Change(SliderValue::Single(value)) => (*value, false),
-                        SliderEvent::Release(SliderValue::Single(value)) => (*value, true),
-                        _ => return,
-                    };
-                    let active = this
-                        .scroll_layer(cx)
-                        .map(|layer| layer.active_tool().style_index())
-                        .unwrap_or_else(|| {
-                            this.session
-                                .read(cx)
-                                .annotations()
-                                .active_tool()
-                                .style_index()
-                        });
-                    if active != ix {
-                        return;
-                    }
+        let style_subscription = cx.subscribe(
+            &style_controls,
+            |this, _, event: &StyleEvent, cx| match *event {
+                StyleEvent::Color(color) => {
                     if let Some(controller) = this.scroll_controller() {
                         controller.update(cx, |controller, cx| {
-                            controller.set_scroll_annotation_size(value, cx)
+                            controller.set_scroll_annotation_color(color, cx)
                         });
                     } else {
                         this.session
-                            .update(cx, |session, cx| session.set_annotation_size(value, cx));
+                            .update(cx, |session, cx| session.set_annotation_color(color, cx));
                     }
-                    if release {
-                        this.flush_style_persist(cx);
+                }
+                StyleEvent::Size(size) => {
+                    if let Some(controller) = this.scroll_controller() {
+                        controller.update(cx, |controller, cx| {
+                            controller.set_scroll_annotation_size(size, cx)
+                        });
                     } else {
-                        // Keyboard/a11y changes never emit Release; the debounce
-                        // still saves them a moment later.
-                        this.schedule_style_persist(cx);
+                        this.session
+                            .update(cx, |session, cx| session.set_annotation_size(size, cx));
                     }
-                });
-            size_sliders.push(state);
-            size_subscriptions.push(size_subscription);
-        }
+                }
+                StyleEvent::Persist(tools) => this.persist_style(tools, cx),
+            },
+        );
         Self {
             session,
             frame_ix,
             focus_handle,
-            color_picker,
-            size_sliders,
-            color_shown: style_color,
-            size_shown,
-            persist_generation: 0,
+            style_controls,
             style_open: false,
             hover_handle: None,
             hover_shape: false,
@@ -481,72 +345,71 @@ impl OverlayView {
             style_bounds: Rc::new(Cell::new(None)),
             toolbar_drag: None,
             _subscription: subscription,
-            _color_subscription: color_subscription,
-            _size_subscriptions: size_subscriptions,
+            _style_subscription: style_subscription,
         }
     }
 
-    /// Debounce palette/slider drags. Every queued write carries a generation
-    /// so a newer edit (or the slider Release) cancels the earlier one.
-    fn schedule_style_persist(&mut self, cx: &mut Context<Self>) {
-        self.persist_generation = self.persist_generation.wrapping_add(1);
-        // Restyling a picked shape changes no defaults: skip the disk write.
-        if self
-            .scroll_layer(cx)
-            .is_some_and(|layer| layer.selected().is_some())
-        {
+    /// Save the listed tools' defaults from whichever layer the overlay edits.
+    fn persist_style(&mut self, tools: ToolSet, cx: &mut Context<Self>) {
+        if tools.is_empty() {
             return;
         }
-        let generation = self.persist_generation;
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            cx.background_executor().timer(STYLE_PERSIST_DELAY).await;
-            this.update(cx, |this, cx| {
-                if this.persist_generation == generation {
-                    this.flush_style_persist(cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn flush_style_persist(&mut self, cx: &mut Context<Self>) {
-        // Always flush on release/exit: a default edited just before a shape
-        // was picked may still be waiting in its debounce window.
-        self.persist_generation = self.persist_generation.wrapping_add(1);
         if let Some(controller) = self.scroll_controller() {
             controller.update(cx, |controller, cx| {
-                controller.persist_scroll_annotation_defaults(cx)
+                controller.persist_scroll_annotation_defaults(tools, cx)
             });
         } else {
-            self.session
-                .update(cx, |session, cx| session.persist_annotation_defaults(cx));
+            self.session.update(cx, |session, cx| {
+                session.persist_annotation_defaults(tools, cx)
+            });
         }
+    }
+
+    /// Save a style edit still waiting in its debounce window, synchronously,
+    /// before the overlay leaves the layer it belongs to.
+    fn flush_style_persist(&mut self, cx: &mut Context<Self>) {
+        let tools = self
+            .style_controls
+            .update(cx, |controls, _| controls.take_pending());
+        self.persist_style(tools, cx);
     }
 
     /// Keep the palette chip and the active tool's slider in sync with the
-    /// shape the toolbar is currently editing. `set_value` preserves the
-    /// slider's drag state, so this is safe during a drag.
+    /// shape the toolbar is currently editing.
     fn sync_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (style, active_tool) = if let Some(layer) = self.scroll_layer(cx) {
+        let (style, active_tool) = self.annotation_style(cx);
+        self.style_controls.update(cx, |controls, cx| {
+            controls.sync(active_tool, style, window, cx)
+        });
+    }
+
+    /// The style and tool the toolbar edits, on whichever layer is annotated.
+    fn annotation_style(&self, cx: &App) -> (annotate::Style, Tool) {
+        if let Some(layer) = self.scroll_layer(cx) {
             (layer.style(), layer.active_tool())
         } else {
             let annotations = self.session.read(cx).annotations();
             (annotations.style(), annotations.active_tool())
-        };
-        let ix = active_tool.style_index();
-        if self.color_shown != style.color {
-            self.color_shown = style.color;
-            let color = Hsla::from(rgb(style.color));
-            self.color_picker
-                .update(cx, |state, cx| state.set_value(color, window, cx));
         }
-        if self.size_shown[ix] != style.size {
-            self.size_shown[ix] = style.size;
-            self.size_sliders[ix].update(cx, |state, cx| {
-                state.set_value(style.size, window, cx);
-            });
-        }
+    }
+
+    /// The mouse wheel while annotating, as in every annotation view.
+    fn wheel_size(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) {
+        let (style, _) = self.annotation_style(cx);
+        self.style_controls.update(cx, |controls, cx| {
+            controls.wheel_size(style.size, delta, cx)
+        });
+    }
+
+    /// Whether this overlay shows the annotation toolbar: a finished
+    /// selection on its display, to annotate before choosing what to do.
+    fn annotating(&self, cx: &App) -> bool {
+        let session = self.session.read(cx);
+        session.intent() == CaptureIntent::Choose
+            && !session.collecting()
+            && session.selection().is_some_and(|selection| {
+                selection.frame_ix() == self.frame_ix && !selection.is_dragging()
+            })
     }
 
     /// Reveal the window once its frame is ready, with keyboard focus.
@@ -561,7 +424,7 @@ impl OverlayView {
             let asked = Instant::now();
             after_presented_frame(window, cx, move |window, _| {
                 let showing = Instant::now();
-                macos_window::reveal(window);
+                macos_window::reveal(window, level::OVERLAY);
                 window.activate_window();
                 log::info!(
                     target: "timing",
@@ -601,8 +464,8 @@ impl OverlayView {
             cx.notify();
         });
         #[cfg(target_os = "macos")]
-        macos_window::set_window_level(window, RECORDING_OUTLINE_WINDOW_LEVEL);
-        crate::recording_bar::make_recording_window(window);
+        macos_window::set_window_level(window, level::RECORDING_OUTLINE);
+        crate::native_window::make_recording_window(window);
         cx.notify();
     }
 
@@ -629,30 +492,32 @@ impl OverlayView {
         self.scroll_annotation = Some(controller.downgrade());
         #[cfg(target_os = "macos")]
         {
-            macos_window::set_window_level(window, OVERLAY_WINDOW_LEVEL);
+            macos_window::set_window_level(window, level::OVERLAY);
             macos_window::activate_app_single_window();
         }
-        crate::recording_bar::make_interactive_window(window);
+        crate::native_window::make_interactive_window(window);
         self.focus_handle.focus(window, cx);
         window.activate_window();
         cx.notify();
     }
 
     pub fn exit_scroll_annotation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The pending style edits belong to the scroll layer that is going away.
+        self.flush_style_persist(cx);
         self._scroll_subscription = None;
         self.scroll_annotation = None;
         self.scroll_pause_render = None;
         self.style_open = false;
-        self.color_picker
-            .update(cx, |state, cx| state.set_open(false, cx));
+        self.style_controls
+            .update(cx, |controls, cx| controls.close_picker(cx));
         self.toolbar_position = None;
         self.toolbar_bounds.set(None);
         self.style_bounds.set(None);
         self.toolbar_drag = None;
         self.focus_handle.focus(window, cx);
         #[cfg(target_os = "macos")]
-        macos_window::set_window_level(window, RECORDING_OUTLINE_WINDOW_LEVEL);
-        crate::recording_bar::make_recording_window(window);
+        macos_window::set_window_level(window, level::RECORDING_OUTLINE);
+        crate::native_window::make_recording_window(window);
         cx.notify();
     }
 
@@ -1123,6 +988,12 @@ impl OverlayView {
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.scroll_annotation.is_some() {
             cx.stop_propagation();
+            // The plain wheel scrolls the capture; Alt+wheel changes the size,
+            // as in every annotation view.
+            if wheel_changes_size(&event.modifiers, true) {
+                self.wheel_size(event.delta, cx);
+                return;
+            }
             let delta = event.delta.pixel_delta(window.line_height()).y.as_f32();
             if delta != 0.0
                 && let Some(controller) = self.scroll_controller()
@@ -1131,6 +1002,14 @@ impl OverlayView {
                 controller.update(cx, |controller, cx| {
                     controller.shift_scroll_annotation_origin(-(delta * scale) as i64, cx);
                 });
+            }
+            return;
+        }
+        // Annotating, the wheel changes the size, as in every annotation view.
+        if self.annotating(cx) {
+            if wheel_changes_size(&event.modifiers, false) {
+                cx.stop_propagation();
+                self.wheel_size(event.delta, cx);
             }
             return;
         }
@@ -1529,9 +1408,11 @@ impl OverlayView {
                                 let this = capture_toolbar::append_annotation_tools(
                                     this,
                                     "sel",
+                                    &Tool::CAPTURE,
                                     Some(current),
                                     can_undo,
                                     false,
+                                    None,
                                     &theme,
                                     move |tool, _, _, cx| {
                                         select_overlay.update(cx, |this, cx| {
@@ -1684,33 +1565,21 @@ impl OverlayView {
                 });
                 let style_offset = style_origin - origin;
                 this.child(
-                    capture_toolbar::toolbar_card(&theme)
-                        .absolute()
-                        .h(px(STYLE_ROW_HEIGHT))
-                        .left(style_offset.x)
-                        .top(style_offset.y)
-                        .occlude()
-                        .cursor_default()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            canvas(
-                                move |bounds, _, _| style_bounds.set(Some(bounds)),
-                                |_, _, _, _| (),
-                            )
-                            .absolute()
-                            .inset_0()
-                            .size_full(),
-                        )
-                        .child(capture_toolbar::render_annotation_style_bar(
+                    capture_toolbar::style_card(
+                        &theme,
+                        Some(style_bounds),
+                        self.style_controls.read(cx).render_bar(
                             "sel-style",
                             active_tool,
                             style_size,
-                            &self.color_picker,
-                            &self.size_sliders[active_tool.style_index()],
                             on_delete,
                             &theme,
-                        )),
+                        ),
+                    )
+                    .absolute()
+                    .h(px(STYLE_ROW_HEIGHT))
+                    .left(style_offset.x)
+                    .top(style_offset.y),
                 )
             })
     }
@@ -2315,33 +2184,21 @@ impl OverlayView {
                 controller.update(cx, |controller, cx| controller.delete_scroll_annotation(cx));
             })
         });
-        let style_card = capture_toolbar::toolbar_card(&theme)
-            .absolute()
-            .h(px(STYLE_ROW_HEIGHT))
-            .left(style_offset.x)
-            .top(style_offset.y)
-            .occlude()
-            .cursor_default()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(
-                canvas(
-                    move |bounds, _, _| style_bounds.set(Some(bounds)),
-                    |_, _, _, _| (),
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
-            .child(capture_toolbar::render_annotation_style_bar(
+        let style_card = capture_toolbar::style_card(
+            &theme,
+            Some(style_bounds),
+            self.style_controls.read(cx).render_bar(
                 "scroll-ann-style",
                 active,
                 style.size,
-                &self.color_picker,
-                &self.size_sliders[active.style_index()],
                 on_delete,
                 &theme,
-            ));
+            ),
+        )
+        .absolute()
+        .h(px(STYLE_ROW_HEIGHT))
+        .left(style_offset.x)
+        .top(style_offset.y);
         let bar_card = crate::scroll_bar::render_scroll_bar_card(
             controller.clone(),
             &snap,
@@ -3022,335 +2879,6 @@ impl Render for OverlayView {
                 )
             })
             .into_any_element()
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod macos_window {
-    use std::sync::{Once, OnceLock};
-
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
-    use objc2::{ffi, msg_send, sel};
-    use objc2_foundation::NSRect;
-
-    use gpui_kit::{App, Window};
-
-    type ConstrainFn =
-        unsafe extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
-
-    static ORIGINAL: OnceLock<Imp> = OnceLock::new();
-
-    /// Display-sized frames are returned unchanged so AppKit does not push them
-    /// below the menu bar; small windows (pins/recording bar) still go through the
-    /// original constraint. While the window is being created it is not on screen
-    /// yet and `screen` is nil, so the frame must also be matched against the full
-    /// size of every screen; otherwise the original constraint would already shift
-    /// the fullscreen frame down at this step and the whole overlay would sit low.
-    unsafe extern "C-unwind" fn constrain_frame_rect(
-        this: &AnyObject,
-        selector: Sel,
-        frame: NSRect,
-        screen: *mut AnyObject,
-    ) -> NSRect {
-        let full = unsafe { is_full_screen_frame(frame, screen) };
-        if full {
-            return frame;
-        }
-        match ORIGINAL.get() {
-            Some(&imp) => unsafe {
-                std::mem::transmute::<Imp, ConstrainFn>(imp)(this, selector, frame, screen)
-            },
-            None => frame,
-        }
-    }
-
-    unsafe fn is_full_screen_frame(frame: NSRect, screen: *mut AnyObject) -> bool {
-        let full = |screen_frame: NSRect| {
-            (frame.size.width - screen_frame.size.width).abs() < 1.0
-                && (frame.size.height - screen_frame.size.height).abs() < 1.0
-        };
-        if !screen.is_null() {
-            return full(unsafe { msg_send![screen, frame] });
-        }
-        let Some(class) = AnyClass::get(c"NSScreen") else {
-            return false;
-        };
-        let screens: *mut AnyObject = unsafe { msg_send![class, screens] };
-        let count: usize = unsafe { msg_send![screens, count] };
-        for index in 0..count {
-            let screen: *mut AnyObject = unsafe { msg_send![screens, objectAtIndex: index] };
-            if full(unsafe { msg_send![screen, frame] }) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn native_view_and_window(window: &Window) -> Option<(*mut AnyObject, *mut AnyObject)> {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-        let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return None;
-        };
-        unsafe {
-            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-            let native_window: *mut AnyObject = msg_send![view, window];
-            (!native_window.is_null()).then_some((view, native_window))
-        }
-    }
-
-    fn native_window(window: &Window) -> Option<*mut AnyObject> {
-        native_view_and_window(window).map(|(_, native_window)| native_window)
-    }
-
-    unsafe fn remove_tracking_areas(view: *mut AnyObject) {
-        if view.is_null() {
-            return;
-        }
-        let areas: *mut AnyObject = unsafe { msg_send![view, trackingAreas] };
-        if areas.is_null() {
-            return;
-        }
-        let count: usize = unsafe { msg_send![areas, count] };
-        let mut list = Vec::with_capacity(count);
-        for index in 0..count {
-            let area: *mut AnyObject = unsafe { msg_send![areas, objectAtIndex: index] };
-            if !area.is_null() {
-                list.push(area);
-            }
-        }
-        for area in list {
-            unsafe {
-                let _: () = msg_send![view, removeTrackingArea: area];
-            }
-        }
-    }
-
-    unsafe fn detach_native_window(native_window: *mut AnyObject, ns_view: *mut AnyObject) {
-        unsafe {
-            // The delegate must be cleared before orderOut; otherwise hiding the
-            // window fires windowDidResignKey and delivers activate_callback to a
-            // GPUI WindowId that is about to be, or has already been, removed.
-            let _: () = msg_send![native_window, setDelegate: std::ptr::null_mut::<AnyObject>()];
-            let _: Bool =
-                msg_send![native_window, makeFirstResponder: std::ptr::null_mut::<AnyObject>()];
-            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::YES];
-            remove_tracking_areas(ns_view);
-            let content_view: *mut AnyObject = msg_send![native_window, contentView];
-            if !content_view.is_null() {
-                remove_tracking_areas(content_view);
-                let subviews: *mut AnyObject = msg_send![content_view, subviews];
-                if !subviews.is_null() {
-                    let count: usize = msg_send![subviews, count];
-                    let mut list = Vec::with_capacity(count);
-                    for index in 0..count {
-                        let subview: *mut AnyObject = msg_send![subviews, objectAtIndex: index];
-                        if !subview.is_null() {
-                            list.push(subview);
-                        }
-                    }
-                    for subview in list {
-                        remove_tracking_areas(subview);
-                    }
-                }
-            }
-            let _: () = msg_send![native_window, orderOut: std::ptr::null_mut::<AnyObject>()];
-        }
-    }
-
-    /// Pre-placed overlays are ordered front at zero alpha: GPUI can build the
-    /// surface and draw the transparent first frame during the freeze, while
-    /// AppKit's opaque default background never shows. When GPUI creates a window
-    /// it calls `orderFront` before applying `window_background`, so a plain
-    /// `show: true` flashes the whole screen white. A zero-alpha window also takes
-    /// no part in screenshot compositing, so the frozen frame still contains only
-    /// the real desktop, and it blocks stray clicks during the freeze.
-    ///
-    /// A `CAMetalLayer` that has never presented a frame is opaque black by
-    /// default, so `reveal` would flash one black frame as soon as alpha is
-    /// restored. Clearing the layer background to transparent here means that what
-    /// shows through when the window comes to the front is the desktop itself.
-    pub(super) fn request_native_display(window: &Window, cx: &mut App) {
-        let Some((native_view, native_window)) = native_view_and_window(window) else {
-            return;
-        };
-        // GPUI's frame source can remain stopped for a window created hidden.
-        // Run its AppKit display callback after the current update releases App.
-        let _native_window =
-            unsafe { Retained::retain(native_window) }.expect("live overlay window");
-        cx.foreground_executor()
-            .spawn(async move {
-                unsafe {
-                    let _: () = msg_send![
-                        native_view,
-                        displayLayer: std::ptr::null_mut::<AnyObject>()
-                    ];
-                }
-            })
-            .detach();
-    }
-
-    pub fn pre_place(window: &mut Window, cx: &mut App) {
-        let Some(native_window) = native_window(window) else {
-            return;
-        };
-        unsafe {
-            let occlusion: usize = msg_send![native_window, occlusionState];
-            log::info!(target: "timing", "overlay pre-place: occlusion={occlusion}");
-            let _: () = msg_send![native_window, setLevel: super::OVERLAY_WINDOW_LEVEL];
-            let _: () = msg_send![native_window, setAlphaValue: 0.0f64];
-            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::YES];
-            clear_layer_background(native_window);
-            let _: () = msg_send![
-                native_window,
-                orderFront: std::ptr::null_mut::<AnyObject>()
-            ];
-        }
-        request_native_display(window, cx);
-    }
-
-    pub fn set_window_level(window: &mut Window, level: isize) {
-        let Some(native_window) = native_window(window) else {
-            return;
-        };
-        unsafe {
-            let _: () = msg_send![native_window, setLevel: level];
-        }
-    }
-
-    pub fn frontmost_other_app() -> Option<i32> {
-        let workspace_class = AnyClass::get(c"NSWorkspace")?;
-        unsafe {
-            let workspace: *mut AnyObject = msg_send![workspace_class, sharedWorkspace];
-            if workspace.is_null() {
-                return None;
-            }
-            let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
-            if app.is_null() {
-                return None;
-            }
-            let pid: i32 = msg_send![app, processIdentifier];
-            (pid > 0 && pid != std::process::id() as i32).then_some(pid)
-        }
-    }
-
-    pub fn activate_app_single_window() {
-        // NSApplicationActivateIgnoringOtherApps = 1 << 1; deliberately omit
-        // NSApplicationActivateAllWindows (1 << 0) so other background panels are
-        // not pulled to the front.
-        const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
-        let Some(app_class) = AnyClass::get(c"NSRunningApplication") else {
-            return;
-        };
-        unsafe {
-            let app: *mut AnyObject = msg_send![app_class, currentApplication];
-            if !app.is_null() {
-                let _: Bool = msg_send![app, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS];
-            }
-        }
-    }
-
-    pub fn restore_frontmost_app(pid: i32) {
-        const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
-        let Some(app_class) = AnyClass::get(c"NSRunningApplication") else {
-            return;
-        };
-        unsafe {
-            let app: *mut AnyObject =
-                msg_send![app_class, runningApplicationWithProcessIdentifier: pid];
-            if !app.is_null() {
-                let _: Bool = msg_send![app, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS];
-            }
-        }
-    }
-
-    unsafe fn clear_layer_background(native_window: *mut AnyObject) {
-        let content_view: *mut AnyObject = unsafe { msg_send![native_window, contentView] };
-        if content_view.is_null() {
-            return;
-        }
-        let layer: *mut AnyObject = unsafe { msg_send![content_view, layer] };
-        if layer.is_null() {
-            return;
-        }
-        let Some(color_class) = AnyClass::get(c"NSColor") else {
-            return;
-        };
-        let clear: *mut AnyObject = unsafe { msg_send![color_class, clearColor] };
-        let cg_color: *mut AnyObject = unsafe { msg_send![clear, CGColor] };
-        unsafe {
-            let _: () = msg_send![layer, setBackgroundColor: cg_color];
-            let _: () = msg_send![layer, setOpaque: Bool::NO];
-        }
-    }
-
-    /// Removes the window from the screen and detaches its event callbacks,
-    /// keeping the GPUI state for a later `remove_window` to destroy. `orderOut`
-    /// is synchronous and nearly free; the expensive part is the 37 ms GPUI spends
-    /// releasing the fullscreen layer.
-    pub fn hide(window: &mut Window) {
-        let Some((ns_view, native_window)) = native_view_and_window(window) else {
-            return;
-        };
-        unsafe {
-            detach_native_window(native_window, ns_view);
-        }
-    }
-
-    /// Brings the window to the front and makes it key immediately. GPUI's
-    /// `activate_window` hands activation to the async executor, and the
-    /// pre-placed transparent overlay only needs keyboard input once the frozen
-    /// frame has been written; ordering it front synchronously guarantees key
-    /// focus from the first frame, so no keystrokes are lost between app
-    /// activation and rendering. The window only becomes visible once alpha is
-    /// restored to 1.
-    pub fn reveal(window: &mut Window) {
-        let Some(native_window) = native_window(window) else {
-            return;
-        };
-        activate_app_single_window();
-        unsafe {
-            let _: () = msg_send![native_window, setLevel: super::OVERLAY_WINDOW_LEVEL];
-            let _: () = msg_send![native_window, setAlphaValue: 1.0f64];
-            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::NO];
-            let _: () = msg_send![
-                native_window,
-                makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()
-            ];
-        }
-    }
-
-    /// GPUI creates overlays as titled panels, which AppKit pushes below the menu
-    /// bar by default; switching them to borderless asynchronously and moving them
-    /// back to fullscreen then flickers. Replacing GPUIPanel's
-    /// constrainFrameRect:toScreen: keeps the fullscreen frame from being pushed
-    /// down from creation onward (the titled panel has no chrome left, and level
-    /// 101 covers the menu bar), so no asynchronous style change is needed.
-    pub fn install() {
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| unsafe {
-            let Some(class) = AnyClass::get(c"GPUIPanel") else {
-                log::warn!("constrain override: GPUIPanel class not found");
-                return;
-            };
-            let selector = sel!(constrainFrameRect:toScreen:);
-            let Some(method) = class.instance_method(selector) else {
-                log::warn!("constrain override: constrainFrameRect method not found");
-                return;
-            };
-            let _ = ORIGINAL.set(method.implementation());
-            let types = ffi::method_getTypeEncoding(method);
-            let imp = std::mem::transmute::<ConstrainFn, Imp>(constrain_frame_rect as ConstrainFn);
-            ffi::class_replaceMethod(
-                class as *const AnyClass as *mut AnyClass,
-                selector,
-                imp,
-                types,
-            );
-            log::info!("constrain override installed on GPUIPanel");
-        });
     }
 }
 

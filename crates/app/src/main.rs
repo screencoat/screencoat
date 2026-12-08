@@ -14,6 +14,7 @@ extern crate rust_i18n;
 rust_i18n::i18n!("locales", fallback = "en");
 
 mod annotate;
+mod annotation_style;
 mod appearance;
 mod assets;
 mod autostart;
@@ -28,7 +29,9 @@ mod hotkey;
 mod i18n;
 mod image_editor;
 mod instance;
+mod live_annotate;
 mod logging;
+mod native_window;
 mod ocr_view;
 mod overlay;
 mod permission_view;
@@ -200,6 +203,7 @@ fn main() {
             Some(instance::LaunchRequest::Capture) => {
                 controller.start_capture(CaptureIntent::Choose, cx)
             }
+            Some(instance::LaunchRequest::Draw) => controller.toggle_live_annotation(cx),
             Some(instance::LaunchRequest::Settings) => controller.open_panel(Panel::Settings, cx),
             Some(instance::LaunchRequest::History) => controller.open_panel(Panel::History, cx),
             None => controller.check_permissions_on_launch(!background, cx),

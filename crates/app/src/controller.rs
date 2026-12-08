@@ -28,13 +28,15 @@ use snapit_scroll::{
 };
 use snapit_store::{EntryKind, ImageFormat as SaveFormat, WatermarkTarget};
 
-use crate::annotate::{Layer, Shape};
+use crate::annotate::{self, Layer, Shape};
+use crate::annotation_style::ToolSet;
 use crate::appearance;
 use crate::clipboard;
 use crate::export::ExportComposition;
 use crate::history_store::HistoryStore;
 use crate::history_view::HistoryView;
 use crate::hotkey::HotkeyAction;
+use crate::live_annotate::{LiveEvent, LiveSession};
 use crate::ocr_view::OcrView;
 use crate::overlay::{OverlayView, after_presented_frame};
 use crate::permission_view::PermissionView;
@@ -91,6 +93,42 @@ struct OverlayWindow {
     view: Entity<OverlayView>,
 }
 
+/// Live screen drawing while it runs. It coexists with captures, recordings
+/// and scroll capture, so it is deliberately not part of `is_busy`.
+struct ActiveLive {
+    session: Entity<LiveSession>,
+    _subscription: Subscription,
+}
+
+/// What a global shortcut does, given what is running. Live drawing comes
+/// first: its shortcut toggles drawing and must never stop a recording or
+/// finish a scroll capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HotkeyRoute {
+    Live,
+    /// Stop the recording, then run the action.
+    StopRecording,
+    /// Finish the scroll capture; `queue` runs the action afterwards.
+    FinishScroll {
+        queue: bool,
+    },
+    Capture,
+}
+
+fn hotkey_route(action: HotkeyAction, recording: bool, scrolling: bool) -> HotkeyRoute {
+    if action == HotkeyAction::LiveAnnotation {
+        HotkeyRoute::Live
+    } else if recording {
+        HotkeyRoute::StopRecording
+    } else if scrolling {
+        HotkeyRoute::FinishScroll {
+            queue: action != HotkeyAction::Scroll,
+        }
+    } else {
+        HotkeyRoute::Capture
+    }
+}
+
 struct ActiveRecording {
     /// Distinguishes delayed callbacks from an older recording session.
     id: u64,
@@ -109,6 +147,8 @@ struct ActiveRecording {
     dest: PathBuf,
     /// The file the recorder is writing; removed if encoding fails.
     part: PathBuf,
+    /// The live drawing canvases the recorder keeps (macOS window numbers).
+    kept_windows: Vec<u32>,
 }
 
 struct ScrollAnnotationMode {
@@ -306,6 +346,7 @@ pub struct Controller {
     pending_restore_app: Option<i32>,
     /// The user chose to capture without element snapping for this run.
     element_permission_acknowledged: bool,
+    live: Option<ActiveLive>,
 }
 
 struct GlobalController(Entity<Controller>);
@@ -343,6 +384,7 @@ impl Controller {
             queued_capture: None,
             pending_restore_app: None,
             element_permission_acknowledged: false,
+            live: None,
         });
         cx.set_global(GlobalController(controller.clone()));
         cx.on_window_closed(|cx, window_id| {
@@ -392,6 +434,8 @@ impl Controller {
         self.ocr_revision
     }
 
+    /// Whether a capture, recording or scroll capture is running. Live drawing
+    /// is not: it runs alongside all of them.
     pub fn is_busy(&self) -> bool {
         self.busy.is_some()
             || self.selection.is_some()
@@ -762,15 +806,7 @@ impl Controller {
             }
             Arc::make_mut(&mut active.snapshot).auto_scrolling = false;
         }
-        if active.annotations.select_at(x, y) {
-            if double_click && active.annotations.begin_text_edit(x, y) {
-                cx.notify();
-                return;
-            }
-            active.annotations.begin_edit(x, y);
-        } else {
-            active.annotations.pointer_down(x, y);
-        }
+        annotate::input::press(&mut active.annotations, [x, y], double_click);
         cx.notify();
     }
 
@@ -789,15 +825,7 @@ impl Controller {
                 active.snapshot.height as f32 / active.scale,
             ]
         };
-        let changed = if active.annotations.is_editing() {
-            active.annotations.drag_edit(x, y, viewport)
-        } else if active.annotations.is_dragging() {
-            active.annotations.pointer_move(x, y);
-            true
-        } else {
-            false
-        };
-        if changed {
+        if annotate::input::drag(&mut active.annotations, [x, y], viewport) {
             cx.notify();
         }
     }
@@ -806,11 +834,7 @@ impl Controller {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
-        if active.annotations.is_editing() {
-            active.annotations.end_edit();
-        } else if active.annotations.is_dragging() {
-            active.annotations.pointer_up();
-        }
+        annotate::input::release(&mut active.annotations);
         if !active.annotations.is_typing() {
             Self::resume_scroll_annotation_auto(active);
         }
@@ -872,7 +896,7 @@ impl Controller {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
-        active.annotations.clear();
+        active.annotations.clear_undoable();
         Self::resume_scroll_annotation_auto(active);
         cx.notify();
     }
@@ -902,9 +926,9 @@ impl Controller {
         cx.notify();
     }
 
-    pub fn persist_scroll_annotation_defaults(&self, cx: &mut Context<Self>) {
+    pub fn persist_scroll_annotation_defaults(&self, tools: ToolSet, cx: &mut Context<Self>) {
         if let Some(defaults) = self.scroll_annotations().map(Layer::config) {
-            AppSettings::update(cx, |config| config.annotations = defaults.clone());
+            crate::annotation_style::persist_tool_defaults(defaults, tools, cx);
         }
     }
 
@@ -1076,31 +1100,154 @@ impl Controller {
 
     /// Hotkey entry point: start a capture, or stop an ongoing recording.
     ///
-    /// Any shortcut still stops a recording (it is the only global way out of
-    /// fullscreen capture), but the pressed action is no longer swallowed: it
-    /// runs once the encoder has flushed. Pressing the GIF shortcut while a GIF
-    /// is recording therefore starts the next one instead of just stopping.
+    /// Any capture shortcut still stops a recording (it is the only global way
+    /// out of fullscreen capture), but the pressed action is no longer
+    /// swallowed: it runs once the encoder has flushed. Pressing the GIF
+    /// shortcut while a GIF is recording therefore starts the next one instead
+    /// of just stopping. The live drawing shortcut is routed first and never
+    /// stops anything (see [`hotkey_route`]).
     pub fn on_hotkey(&mut self, action: HotkeyAction, cx: &mut Context<Self>) {
+        let route = hotkey_route(action, self.recording.is_some(), self.scroll.is_some());
         let intent = match action {
-            HotkeyAction::Screenshot => CaptureIntent::Choose,
-            HotkeyAction::Scroll => CaptureIntent::Scroll,
-            HotkeyAction::Ocr => CaptureIntent::Recognize,
-            HotkeyAction::Gif => CaptureIntent::Record(last_animation_format(cx)),
-            HotkeyAction::Video => CaptureIntent::Record(RecordFormat::Mp4),
+            HotkeyAction::Screenshot => Some(CaptureIntent::Choose),
+            HotkeyAction::Scroll => Some(CaptureIntent::Scroll),
+            HotkeyAction::Ocr => Some(CaptureIntent::Recognize),
+            HotkeyAction::Gif => Some(CaptureIntent::Record(last_animation_format(cx))),
+            HotkeyAction::Video => Some(CaptureIntent::Record(RecordFormat::Mp4)),
+            HotkeyAction::LiveAnnotation => None,
         };
-        if self.recording.is_some() {
-            self.queued_capture = Some(intent);
-            self.stop_recording(cx);
-            return;
-        }
-        if self.scroll.is_some() {
-            if action != HotkeyAction::Scroll {
+        match (route, intent) {
+            (HotkeyRoute::Live, _) | (_, None) => self.toggle_live_annotation(cx),
+            (HotkeyRoute::StopRecording, Some(intent)) => {
                 self.queued_capture = Some(intent);
+                self.stop_recording(cx);
             }
-            self.finish_scroll(ScrollFinishAction::Copy, cx);
+            (HotkeyRoute::FinishScroll { queue }, Some(intent)) => {
+                if queue {
+                    self.queued_capture = Some(intent);
+                }
+                self.finish_scroll(ScrollFinishAction::Copy, cx);
+            }
+            (HotkeyRoute::Capture, Some(intent)) => self.start_capture(intent, cx),
+        }
+    }
+
+    pub fn is_live_annotating(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// The live drawing shortcut, `--draw` and the tray: start live drawing
+    /// in Drawing mode, or switch it between Drawing and pass-through. Only a
+    /// capture selection on screen refuses it.
+    pub fn toggle_live_annotation(&mut self, cx: &mut Context<Self>) {
+        if self.selection.is_some() {
+            self.hint_busy(cx);
             return;
         }
-        self.start_capture(intent, cx);
+        if let Some(live) = &self.live {
+            live.session.update(cx, |live, cx| live.toggle(cx));
+            return;
+        }
+        let session = cx.new(LiveSession::new);
+        let subscription = cx.subscribe(&session, |this, _, event: &LiveEvent, cx| {
+            this.on_live_event(*event, cx)
+        });
+        let scrolling = self.scroll.is_some();
+        session.update(cx, |live, cx| {
+            live.set_scroll_capture(scrolling, cx);
+            live.open(cx);
+        });
+        self.live = Some(ActiveLive {
+            session,
+            _subscription: subscription,
+        });
+        crate::tray::set_live_annotation(true, cx);
+        cx.notify();
+    }
+
+    /// The tray's "Stop Drawing on Screen": close every canvas.
+    pub fn stop_live_annotation(&mut self, cx: &mut Context<Self>) {
+        if let Some(live) = &self.live {
+            live.session.update(cx, |live, cx| live.close(cx));
+        }
+    }
+
+    fn on_live_event(&mut self, event: LiveEvent, cx: &mut Context<Self>) {
+        match event {
+            LiveEvent::ModeChanged(_) => {}
+            LiveEvent::CanvasActivated => self.raise_control_windows(cx),
+            LiveEvent::ToolbarShown => self.refresh_recording_kept_windows(cx),
+            LiveEvent::Closed => {
+                self.live = None;
+                crate::tray::set_live_annotation(false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Windows raises an activated topmost window above every other topmost
+    /// one; put the recording / scroll outline and their bars back on top of
+    /// the live drawing canvas. macOS orders them by level instead.
+    fn raise_control_windows(&mut self, cx: &mut Context<Self>) {
+        let mut windows = Vec::new();
+        if let Some(active) = &self.recording {
+            windows.extend([active.frame, active.bar].into_iter().flatten());
+        }
+        if let Some(active) = &self.scroll {
+            windows.extend(active.frame.as_ref().map(|frame| frame.window));
+            windows.extend([active.bar, active.preview].into_iter().flatten());
+        }
+        for handle in windows {
+            handle
+                .update(cx, |_, window, _| {
+                    crate::native_window::raise_topmost(window)
+                })
+                .ok();
+        }
+    }
+
+    /// The live drawing canvases' window numbers, which SnapIt's own macOS
+    /// recordings and HDR screenshots keep while leaving its other windows
+    /// out. Read at the time of use: a canvas reopens when its display changes.
+    fn live_kept_window_numbers(&mut self, cx: &mut Context<Self>) -> Vec<u32> {
+        let Some(live) = &self.live else {
+            return Vec::new();
+        };
+        live.session
+            .update(cx, |live, cx| live.kept_window_numbers(cx))
+    }
+
+    /// Live drawing opened during a recording, or while its recorder started:
+    /// keep the canvases and leave the toolbar out. On macOS the recorder
+    /// fixes the list of excluded windows when it starts, so windows opened
+    /// later would be recorded. Windows needs nothing (the list stays empty).
+    fn refresh_recording_kept_windows(&mut self, cx: &mut Context<Self>) {
+        let kept = self.live_kept_window_numbers(cx);
+        let Some(active) = self.recording.as_mut() else {
+            return;
+        };
+        let Some(recorder) = active.recorder.as_ref() else {
+            // Still starting: checked again once the recorder is ready.
+            return;
+        };
+        if kept == active.kept_windows {
+            return;
+        }
+        log::info!(
+            "live annotation: recording keep-list {:?} -> {kept:?}",
+            active.kept_windows
+        );
+        recorder.refresh_kept_windows(kept.clone());
+        active.kept_windows = kept;
+    }
+
+    /// Let scroll capture start or end around the live drawing canvases.
+    fn sync_live_scroll_capture(&mut self, cx: &mut Context<Self>) {
+        let scrolling = self.scroll.is_some();
+        if let Some(live) = &self.live {
+            live.session
+                .update(cx, |live, cx| live.set_scroll_capture(scrolling, cx));
+        }
     }
 
     pub fn reset_ocr_engine(&mut self) {
@@ -1245,11 +1392,51 @@ impl Controller {
         self.start_capture_now(intent, cx);
     }
 
+    /// Screenshots of live drawing are what-you-see: the strokes stay on
+    /// screen and are frozen with it. Drafts are committed and the canvases
+    /// stop taking the pointer first, and when that changed pixels (a caret,
+    /// a half-drawn shape) the freeze waits for the canvases to present.
     fn start_capture_now(&mut self, intent: CaptureIntent, cx: &mut Context<Self>) {
         if self.is_busy() {
             return;
         }
-        self.pending_restore_app = crate::overlay::frontmost_other_app();
+        let Some(live) = self.live.as_ref().map(|live| live.session.clone()) else {
+            self.freeze_and_capture(intent, None, cx);
+            return;
+        };
+        let (repaint, focus) = live.update(cx, |live, cx| {
+            (live.prepare_for_capture(cx), live.take_focus_target())
+        });
+        let restore_app = focus.and_then(|focus| focus.pid());
+        log::info!(
+            "live annotation: capture includes the strokes (repaint={repaint} restore_app={restore_app:?})"
+        );
+        if !repaint {
+            self.freeze_and_capture(intent, restore_app, cx);
+            return;
+        }
+        let controller = cx.entity();
+        live.update(cx, |live, cx| {
+            live.when_presented(cx, move |cx| {
+                controller.update(cx, |this, cx| {
+                    this.freeze_and_capture(intent, restore_app, cx)
+                });
+            });
+        });
+    }
+
+    /// `restore_app`: who had focus before live drawing took it, since SnapIt
+    /// itself is frontmost in that case.
+    fn freeze_and_capture(
+        &mut self,
+        intent: CaptureIntent,
+        restore_app: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
+        self.pending_restore_app = crate::overlay::frontmost_other_app().or(restore_app);
         self.workflow_serial = self.workflow_serial.wrapping_add(1);
         self.log_operation = Some(crate::logging::begin_capture());
         log::info!("capture start: intent={intent:?}");
@@ -1264,9 +1451,14 @@ impl Controller {
         let hdr = snapit_capture::hdr_candidates();
         let hdr_ms = ms(hdr_started.elapsed());
         log::info!("HDR candidates: {:?} ({} ms)", hdr, hdr_ms);
+        let keep = self.live_kept_window_numbers(cx);
+        if self.live.is_some() {
+            log::info!("live annotation: HDR capture keeps canvases {keep:?}");
+        }
+        self.set_live_toolbar_hidden(true, cx);
         let capture = cx.background_spawn(async move {
             let capture_started = Instant::now();
-            let shots = session::capture_shots(&hdr)?;
+            let shots = session::capture_shots(&hdr, &keep)?;
             let captured = capture_started.elapsed();
             let convert_started = Instant::now();
             let frames = shots
@@ -1302,6 +1494,7 @@ impl Controller {
             let frames = capture.await;
             let frozen = started.elapsed();
             this.update(cx, |this, cx| {
+                this.set_live_toolbar_hidden(false, cx);
                 if !this.finish_busy(capture_busy) {
                     // A newer workflow owns the app now. Tear down only this
                     // capture's pre-placed overlays, never the new selection.
@@ -1351,6 +1544,13 @@ impl Controller {
             .ok();
         })
         .detach();
+    }
+
+    fn set_live_toolbar_hidden(&self, hidden: bool, cx: &mut Context<Self>) {
+        if let Some(live) = &self.live {
+            live.session
+                .update(cx, |live, cx| live.set_toolbar_hidden(hidden, cx));
+        }
     }
 
     fn restore_previous_app(&mut self) {
@@ -2199,6 +2399,13 @@ impl Controller {
     ) {
         self.log_operation = Some(crate::logging::begin_recording());
         log::info!("recording start: format={format:?} display={monitor_id} region={region:?}");
+        let kept_windows = self.live_kept_window_numbers(cx);
+        if let Some(live) = &self.live {
+            log::info!(
+                "live annotation: recording includes the canvases (mode={:?} kept={kept_windows:?})",
+                live.session.read(cx).mode()
+            );
+        }
         self.busy = Some(Busy::Capturing);
         self.last_display_id = display_id;
         let recording = AppSettings::get(cx).recording.clone();
@@ -2254,7 +2461,8 @@ impl Controller {
             // The recorder ignores this for GIF/APNG, which have no extended range.
             .with_hdr(hdr_requested)
             .with_mp4_bitrate_kbps(recording.mp4_bitrate_kbps)
-            .with_watermark(watermark);
+            .with_watermark(watermark)
+            .with_kept_windows(kept_windows.clone());
         log::info!(
             "recording options: fps={fps} hdr_requested={hdr_requested} captures_cursor={} \
              click_effects={} click_effect={:?} mp4_bitrate_kbps={:?} watermark={}",
@@ -2293,6 +2501,7 @@ impl Controller {
             format,
             dest,
             part: output.clone(),
+            kept_windows,
         });
         self.open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
@@ -2400,6 +2609,7 @@ impl Controller {
                         active.start = None;
                         active.recorder = Some(recorder);
                         active.started = true;
+                        this.refresh_recording_kept_windows(cx);
                         cx.notify();
                         Self::tick_recording(cx);
                     }
@@ -2906,6 +3116,7 @@ impl Controller {
             pending_finish: None,
             last_warning: false,
         });
+        self.sync_live_scroll_capture(cx);
         self.open_scroll_bar(scroll_id, display_id, display_bounds, selection, None, cx);
         self.open_scroll_preview(scroll_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
@@ -3534,6 +3745,7 @@ impl Controller {
             .scroll
             .take()
             .map(|active| (active.bar, active.preview, active.frame.map(|f| f.window)));
+        self.sync_live_scroll_capture(cx);
         if let Some((bar, preview, frame)) = windows {
             cx.defer(move |cx| {
                 for handle in [bar, preview, frame].into_iter().flatten() {
@@ -3810,10 +4022,15 @@ impl Controller {
         // `open_window` renders immediately and the views read the controller,
         // so it must run after this update has released the controller.
         cx.defer(move |cx| {
-            let opened =
-                open_panel_window(panel, controller.clone(), display_id, initial_settings_page, cx)
-                    .inspect_err(|err| log::error!("failed to open {panel:?} window: {err:#}"))
-                    .ok();
+            let opened = open_panel_window(
+                panel,
+                controller.clone(),
+                display_id,
+                initial_settings_page,
+                cx,
+            )
+            .inspect_err(|err| log::error!("failed to open {panel:?} window: {err:#}"))
+            .ok();
             controller.update(cx, |this, cx| {
                 this.pending_restore_app = None;
                 let slot = &mut this.panels[panel as usize];
@@ -4107,6 +4324,36 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_live_drawing_shortcut_never_stops_a_recording_or_scroll() {
+        for (recording, scrolling) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                hotkey_route(HotkeyAction::LiveAnnotation, recording, scrolling),
+                HotkeyRoute::Live
+            );
+        }
+    }
+
+    #[test]
+    fn capture_shortcuts_keep_their_routes() {
+        assert_eq!(
+            hotkey_route(HotkeyAction::Screenshot, false, false),
+            HotkeyRoute::Capture
+        );
+        assert_eq!(
+            hotkey_route(HotkeyAction::Gif, true, false),
+            HotkeyRoute::StopRecording
+        );
+        assert_eq!(
+            hotkey_route(HotkeyAction::Ocr, false, true),
+            HotkeyRoute::FinishScroll { queue: true }
+        );
+        assert_eq!(
+            hotkey_route(HotkeyAction::Scroll, false, true),
+            HotkeyRoute::FinishScroll { queue: false }
+        );
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()

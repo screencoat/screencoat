@@ -15,6 +15,7 @@ use snapit_recorder::RecordFormat;
 use snapit_store::AnnotationConfig;
 
 use crate::annotate::{self, Layer, Tool};
+use crate::annotation_style::ToolSet;
 
 /// Selections smaller than this (in logical px) count as a click.
 const MIN_SELECTION: f32 = 4.0;
@@ -43,9 +44,9 @@ impl CapturedFrame {
 
 /// Freeze every monitor. BGRA conversion happens before overlay windows map.
 /// `hdr` comes from [`snapit_capture::hdr_candidates`], which needs the main
-/// thread (AppKit).
-pub fn capture_shots(hdr: &[u32]) -> Result<Vec<Screenshot>> {
-    snapit_capture::capture_all(hdr)
+/// thread (AppKit). `keep` are the live drawing canvases' window numbers.
+pub fn capture_shots(hdr: &[u32], keep: &[u32]) -> Result<Vec<Screenshot>> {
+    snapit_capture::capture_all(hdr, keep)
 }
 
 /// GPUI renders BGRA, captures are RGBA.
@@ -634,17 +635,7 @@ impl Selection {
 }
 
 /// What a pointer press inside the captured region landed on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnnotationPick {
-    /// Empty space: the pick was cleared.
-    None,
-    /// A shape was picked and is now being dragged.
-    Shape,
-    /// A resize handle of the picked shape is being dragged.
-    Handle,
-    /// A text annotation was reopened for editing.
-    Text,
-}
+pub use crate::annotate::input::Pick as AnnotationPick;
 
 /// What the user asked to do with the current selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1769,20 +1760,18 @@ impl CaptureSession {
         cx.notify();
     }
 
-    /// Only the remembered defaults are durable. A picked shape's style lives
-    /// with this capture and is baked into the exported image: restyling a
-    /// selection never touches `config()`, so this is safe even while a shape
-    /// is selected. The overlay debounces this while a control is dragged.
-    pub fn persist_annotation_defaults(&self, cx: &mut Context<Self>) {
-        let defaults = self.annotations.config().clone();
-        crate::settings::AppSettings::update(cx, |config| config.annotations = defaults);
+    /// Only the remembered defaults are durable; a picked shape's style lives
+    /// with this capture and is baked into the exported image. Restyling a
+    /// picked shape also sets its tool's default, which this writes. The
+    /// overlay debounces this while a control is dragged, and only the tools
+    /// the user edited here are written.
+    pub fn persist_annotation_defaults(&self, tools: ToolSet, cx: &mut Context<Self>) {
+        crate::annotation_style::persist_tool_defaults(self.annotations.config(), tools, cx);
     }
 
     /// Pick an annotation, grab one of its handles, or reopen a text
-    /// annotation for editing. Picking is independent of the armed tool: any
-    /// press inside the region tries this before drawing. Finishes any
-    /// in-progress text draft first, and a picked shape starts moving right
-    /// away, so press-and-drag works in one gesture.
+    /// annotation for editing (see [`annotate::input::pick`]). Any press inside
+    /// the region tries this before drawing.
     pub fn pick_annotation_at(
         &mut self,
         position: Point<Pixels>,
@@ -1796,15 +1785,7 @@ impl CaptureSession {
             return AnnotationPick::None;
         };
         let local = local_point(bounds, position);
-        let pick = if double_click && self.annotations.begin_text_edit(local[0], local[1]) {
-            AnnotationPick::Text
-        } else {
-            match self.annotations.begin_edit(local[0], local[1]) {
-                annotate::EditStart::Handle => AnnotationPick::Handle,
-                annotate::EditStart::Shape => AnnotationPick::Shape,
-                annotate::EditStart::None => AnnotationPick::None,
-            }
-        };
+        let pick = annotate::input::pick(&mut self.annotations, local, double_click);
         cx.notify();
         pick
     }
@@ -1926,8 +1907,9 @@ impl CaptureSession {
         cx.notify();
     }
 
+    /// The toolbar's Clear: one undoable step.
     pub fn clear_annotations(&mut self, cx: &mut Context<Self>) {
-        self.annotations.clear();
+        self.annotations.clear_undoable();
         cx.notify();
     }
 

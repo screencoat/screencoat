@@ -23,6 +23,9 @@ use tiny_skia::{
     Stroke, Transform,
 };
 
+pub(crate) mod input;
+pub(crate) mod laser;
+
 /// Selectable annotation colors (RGB).
 pub const COLORS: [u32; 6] = [0xEF4444, 0xF59E0B, 0x22C55E, 0x3B82F6, 0xFFFFFF, 0x1F2937];
 const WHITE: [u8; 4] = [255, 255, 255, 255];
@@ -40,6 +43,8 @@ const HANDLE_HIT: f32 = 7.0;
 const HANDLE_SIZE: f32 = 7.0;
 /// Bounded snapshot history; each entry is one pre-edit copy of the shapes.
 const HISTORY_LIMIT: usize = 64;
+/// Highlighter strokes are translucent so the text under them stays readable.
+pub const HIGHLIGHT_ALPHA: f32 = 0.35;
 
 /// 5×7 digit bitmaps (rows; low 5 bits, MSB = left).
 const DIGITS: [[u8; 7]; 10] = [
@@ -82,22 +87,58 @@ pub enum Tool {
     Arrow,
     Line,
     Pen,
+    Highlighter,
     Mosaic,
     Text,
     Step,
+    /// A pointer trail that fades out by itself; it never becomes a shape.
+    Laser,
 }
 
 impl Tool {
+    /// Tools of the screenshot annotation hosts (capture overlay, scroll
+    /// annotation, image editor), in toolbar order.
+    pub const CAPTURE: [Tool; 8] = [
+        Tool::Rect,
+        Tool::Arrow,
+        Tool::Line,
+        Tool::Pen,
+        Tool::Highlighter,
+        Tool::Mosaic,
+        Tool::Text,
+        Tool::Step,
+    ];
+
+    /// Tools of live screen drawing, in toolbar order. Mosaic needs captured
+    /// pixels, so it is absent.
+    pub const LIVE: [Tool; 8] = [
+        Tool::Pen,
+        Tool::Highlighter,
+        Tool::Arrow,
+        Tool::Line,
+        Tool::Rect,
+        Tool::Text,
+        Tool::Step,
+        Tool::Laser,
+    ];
+
     pub fn key(self) -> AnnotationTool {
         match self {
             Self::Rect => AnnotationTool::Rect,
             Self::Arrow => AnnotationTool::Arrow,
             Self::Line => AnnotationTool::Line,
             Self::Pen => AnnotationTool::Pen,
+            Self::Highlighter => AnnotationTool::Highlighter,
             Self::Mosaic => AnnotationTool::Mosaic,
             Self::Text => AnnotationTool::Text,
             Self::Step => AnnotationTool::Step,
+            Self::Laser => AnnotationTool::Laser,
         }
+    }
+
+    /// The tool draws a trail the host animates instead of a layer shape.
+    pub fn is_ephemeral(self) -> bool {
+        matches!(self, Self::Laser)
     }
 
     pub fn uses_color(self) -> bool {
@@ -106,19 +147,6 @@ impl Tool {
 
     pub fn size_range(self) -> (u32, u32) {
         self.key().size_range()
-    }
-
-    /// Index into the per-tool slider states; matches `AnnotationTool::ALL`.
-    pub fn style_index(self) -> usize {
-        match self {
-            Self::Rect => 0,
-            Self::Arrow => 1,
-            Self::Line => 2,
-            Self::Pen => 3,
-            Self::Mosaic => 4,
-            Self::Text => 5,
-            Self::Step => 6,
-        }
     }
 }
 
@@ -131,7 +159,7 @@ pub struct Style {
 }
 
 impl Style {
-    fn from_config(style: AnnotationStyle) -> Self {
+    pub(crate) fn from_config(style: AnnotationStyle) -> Self {
         Self {
             color: style.color,
             size: style.size as f32,
@@ -234,6 +262,11 @@ pub enum Shape {
         points: Vec<[f32; 2]>,
         style: Style,
     },
+    /// A translucent freehand stroke (see [`HIGHLIGHT_ALPHA`]).
+    Highlight {
+        points: Vec<[f32; 2]>,
+        style: Style,
+    },
     Mosaic {
         from: [f32; 2],
         to: [f32; 2],
@@ -261,7 +294,7 @@ impl Shape {
             Self::Arrow { from, to, .. } | Self::Line { from, to, .. } => {
                 length(*from, *to) >= MIN_SPAN * 2.0
             }
-            Self::Pen { points, .. } => !points.is_empty(),
+            Self::Pen { points, .. } | Self::Highlight { points, .. } => !points.is_empty(),
             Self::Text { text, .. } => !text.is_empty(),
             Self::Step { .. } => true,
         }
@@ -273,6 +306,7 @@ impl Shape {
             Self::Arrow { .. } => Tool::Arrow,
             Self::Line { .. } => Tool::Line,
             Self::Pen { .. } => Tool::Pen,
+            Self::Highlight { .. } => Tool::Highlighter,
             Self::Mosaic { .. } => Tool::Mosaic,
             Self::Text { .. } => Tool::Text,
             Self::Step { .. } => Tool::Step,
@@ -285,6 +319,7 @@ impl Shape {
             | Self::Arrow { style, .. }
             | Self::Line { style, .. }
             | Self::Pen { style, .. }
+            | Self::Highlight { style, .. }
             | Self::Mosaic { style, .. }
             | Self::Text { style, .. }
             | Self::Step { style, .. } => *style,
@@ -297,6 +332,7 @@ impl Shape {
             | Self::Arrow { style, .. }
             | Self::Line { style, .. }
             | Self::Pen { style, .. }
+            | Self::Highlight { style, .. }
             | Self::Mosaic { style, .. }
             | Self::Text { style, .. }
             | Self::Step { style, .. } => style,
@@ -311,7 +347,7 @@ impl Shape {
             | Self::Arrow { from, to, .. }
             | Self::Line { from, to, .. }
             | Self::Mosaic { from, to, .. } => aabb(*from, *to),
-            Self::Pen { points, .. } => {
+            Self::Pen { points, .. } | Self::Highlight { points, .. } => {
                 let (mut x0, mut y0, mut x1, mut y1) = match points.first() {
                     Some(p) => (p[0], p[1], p[0], p[1]),
                     None => return (0.0, 0.0, 0.0, 0.0),
@@ -356,7 +392,7 @@ impl Shape {
                 to[0] += dx;
                 to[1] += dy;
             }
-            Self::Pen { points, .. } => {
+            Self::Pen { points, .. } | Self::Highlight { points, .. } => {
                 for p in points {
                     p[0] += dx;
                     p[1] += dy;
@@ -408,7 +444,10 @@ impl Shape {
     /// own rectangle, and a numbered badge sits under the style panel. Pen
     /// strokes and text are irregular, so they keep the frame.
     fn shows_bounds_outline(&self) -> bool {
-        matches!(self, Self::Pen { .. } | Self::Text { .. })
+        matches!(
+            self,
+            Self::Pen { .. } | Self::Highlight { .. } | Self::Text { .. }
+        )
     }
 
     fn handle_at(&self, x: f32, y: f32) -> Option<Handle> {
@@ -483,7 +522,7 @@ impl Shape {
                 let pad = arrow_head(style.size) * 0.45 + style.size / 2.0 + 4.0;
                 (x - pad, y - pad, w + pad * 2.0, h + pad * 2.0)
             }
-            Self::Pen { points, style } => {
+            Self::Pen { points, style } | Self::Highlight { points, style } => {
                 let (mut x0, mut y0, mut x1, mut y1) = match points.first() {
                     Some(p) => (p[0], p[1], p[0], p[1]),
                     None => return (0.0, 0.0, 0.0, 0.0),
@@ -549,7 +588,7 @@ impl Shape {
             Self::Line { from, to, style } => {
                 point_to_segment(x, y, *from, *to) <= style.size / 2.0 + HIT_SLACK
             }
-            Self::Pen { points, style } => {
+            Self::Pen { points, style } | Self::Highlight { points, style } => {
                 let slack = style.size / 2.0 + HIT_SLACK;
                 points
                     .windows(2)
@@ -577,7 +616,8 @@ pub struct Layer {
     marked: Option<Range<usize>>,
     /// Remembered defaults for the next annotation of each tool.
     defaults: AnnotationConfig,
-    /// A picked shape; color and size edits then apply to it alone.
+    /// A picked shape; color and size edits restyle it (and become its tool's
+    /// default).
     selected: Option<usize>,
     /// The text annotation being re-edited. It stays in `shapes` as the
     /// pre-edit copy but is hidden from painting until the draft is committed.
@@ -591,6 +631,17 @@ pub struct Layer {
     /// slider drag emits one change per pixel, and each of those must not cost
     /// its own undo step: the run shares the snapshot taken by its first edit.
     style_run: Option<usize>,
+    /// Presenter layer (live screen drawing): presses always draw and never
+    /// pick, and no pick chrome is painted, because everything on that canvas
+    /// is broadcast. The last shape drawn stays picked, as on every layer, so
+    /// the toolbar's colour and size restyle it; here the pick is invisible.
+    draw_only: bool,
+    /// Bumped on every history push, so a host can tell whether a gesture
+    /// changed anything undoable.
+    revision: u64,
+    /// The next numbered step is at least this + 1 (steps continue across the
+    /// layers of several displays).
+    step_floor: u32,
 }
 
 /// Absolute drag state: every move rebuilds the shape from `original`, so the
@@ -623,6 +674,49 @@ impl Layer {
         }
     }
 
+    /// A presenter layer: see the `draw_only` field.
+    pub fn draw_only(defaults: AnnotationConfig) -> Self {
+        Self {
+            defaults,
+            draw_only: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn is_draw_only(&self) -> bool {
+        self.draw_only
+    }
+
+    /// Replace the remembered per-tool defaults; existing shapes keep theirs.
+    /// A style run on the picked shape goes on: a presenter host restyles the
+    /// picked shape and then sets the same style as the default, once per
+    /// slider tick.
+    pub fn set_defaults(&mut self, defaults: AnnotationConfig) {
+        self.defaults = defaults;
+    }
+
+    /// Changes whenever an undoable edit lands.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Highest step number on this layer, 0 without steps.
+    pub fn max_step(&self) -> u32 {
+        self.shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Step { number, .. } => Some(*number),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Continue numbering after `floor`, e.g. the highest step on another display.
+    pub fn set_step_floor(&mut self, floor: u32) {
+        self.step_floor = floor;
+    }
+
     pub fn tool(&self) -> Tool {
         self.tool
     }
@@ -630,9 +724,20 @@ impl Layer {
     /// The tool whose style the toolbar currently edits: the picked shape's
     /// tool when one is selected, otherwise the active drawing tool.
     pub fn active_tool(&self) -> Tool {
-        self.selected
-            .and_then(|ix| self.shapes.get(ix))
-            .map_or(self.tool, Shape::tool)
+        self.styled_shape().map_or(self.tool, Shape::tool)
+    }
+
+    /// The shape style edits apply to: the one being drawn or typed (a text
+    /// draft stays open while the user types), else the picked one.
+    fn styled_shape(&self) -> Option<&Shape> {
+        self.draft
+            .as_ref()
+            .or_else(|| self.selected.and_then(|ix| self.shapes.get(ix)))
+    }
+
+    /// Whether a style edit restyles a shape, not only the next one.
+    pub fn has_styled_shape(&self) -> bool {
+        self.styled_shape().is_some()
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -649,12 +754,11 @@ impl Layer {
     /// Whether an annotation is picked. Picking is independent of the armed
     /// drawing tool: the outline and the grab handles follow the pick alone.
     fn shows_pick(&self) -> bool {
-        self.selected.is_some()
+        !self.draw_only && self.selected.is_some()
     }
 
     pub fn style(&self) -> Style {
-        self.selected
-            .and_then(|ix| self.shapes.get(ix))
+        self.styled_shape()
             .map_or_else(|| self.default_style(self.tool), Shape::style)
     }
 
@@ -666,46 +770,46 @@ impl Layer {
         Style::from_config(self.defaults.get(tool.key()))
     }
 
-    /// Restyle the picked shape, or change the remembered default for the
-    /// active tool. Existing shapes keep the style they were created with.
+    /// Restyle the shape being drawn or typed, or else the picked one, and
+    /// make the colour the default for the next shape of its tool (of the
+    /// active tool when there is no such shape). Other shapes keep the style
+    /// they were created with.
     pub fn set_color(&mut self, color: u32) {
         if !self.active_tool().uses_color() {
             return;
         }
         let color = color & 0x00FF_FFFF;
-        if self.selected.is_some() {
-            if self.style().color == color {
-                return;
-            }
+        if let Some(draft) = self.draft.as_mut() {
+            // Not committed yet, so not an undo step of its own.
+            draft.style_mut().color = color;
+        } else if self.selected.is_some() && self.style().color != color {
             self.push_style_undo();
             if let Some(shape) = self.selected_mut() {
                 shape.style_mut().color = color;
             }
-        } else {
-            let key = self.tool.key();
-            let mut style = self.defaults.get(key);
-            style.color = color;
-            self.defaults.set(key, style);
         }
+        let key = self.active_tool().key();
+        let mut style = self.defaults.get(key);
+        style.color = color;
+        self.defaults.set(key, style);
     }
 
+    /// Like [`Self::set_color`], for the size.
     pub fn set_size(&mut self, size: f32) {
         let (min, max) = self.size_range();
         let clamped = size.round().clamp(min as f32, max as f32);
-        if self.selected.is_some() {
-            if self.style().size == clamped {
-                return;
-            }
+        if let Some(draft) = self.draft.as_mut() {
+            draft.style_mut().size = clamped;
+        } else if self.selected.is_some() && self.style().size != clamped {
             self.push_style_undo();
             if let Some(shape) = self.selected_mut() {
                 shape.style_mut().size = clamped;
             }
-        } else {
-            let key = self.tool.key();
-            let mut style = self.defaults.get(key);
-            style.size = clamped as u32;
-            self.defaults.set(key, style);
         }
+        let key = self.active_tool().key();
+        let mut style = self.defaults.get(key);
+        style.size = clamped as u32;
+        self.defaults.set(key, style);
     }
 
     /// One undo step per style gesture. A palette click and every tick of a
@@ -782,10 +886,14 @@ impl Layer {
             self.history.remove(0);
         }
         self.history.push(Arc::clone(&self.shapes));
+        self.revision = self.revision.wrapping_add(1);
     }
 
+    /// Drop the snapshot just taken for an edit that changed nothing.
     fn discard_snapshot(&mut self) {
-        self.history.pop();
+        if self.history.pop().is_some() {
+            self.revision = self.revision.wrapping_sub(1);
+        }
     }
 
     pub fn is_editing(&self) -> bool {
@@ -794,6 +902,9 @@ impl Layer {
 
     /// Handles drawn on the picked shape (live preview only).
     pub fn selected_handles(&self) -> Handles {
+        if !self.shows_pick() {
+            return Handles::new();
+        }
         self.selected
             .and_then(|ix| self.shapes.get(ix))
             .map(Shape::handles)
@@ -961,6 +1072,7 @@ impl Layer {
                         | Shape::Arrow { .. }
                         | Shape::Line { .. }
                         | Shape::Pen { .. }
+                        | Shape::Highlight { .. }
                         | Shape::Mosaic { .. }
                 )
             )
@@ -1008,6 +1120,14 @@ impl Layer {
                     style,
                 })
             }
+            Tool::Highlighter => {
+                self.draft = Some(Shape::Highlight {
+                    points: vec![p],
+                    style,
+                })
+            }
+            // The host draws laser trails itself; they never enter the layer.
+            Tool::Laser => {}
             Tool::Mosaic => {
                 self.draft = Some(Shape::Mosaic {
                     from: p,
@@ -1034,6 +1154,7 @@ impl Layer {
                 });
                 // A stamp is finished the moment it lands: pick it like the
                 // drag-drawn shapes so it can be restyled or deleted at once.
+                self.style_run = None;
                 self.selected = Some(self.shapes.len() - 1);
             }
         }
@@ -1049,7 +1170,7 @@ impl Layer {
             ) => {
                 *to = [x, y];
             }
-            Some(Shape::Pen { points, .. }) => {
+            Some(Shape::Pen { points, .. } | Shape::Highlight { points, .. }) => {
                 let p = [x, y];
                 if points.last().is_none_or(|last| length(*last, p) >= 1.0) {
                     points.push(p);
@@ -1205,6 +1326,21 @@ impl Layer {
         self.style_run = None;
     }
 
+    /// The toolbar's Clear: remove every annotation as one undoable step. The
+    /// plain [`Self::clear`] is a reset that also drops the history.
+    pub fn clear_undoable(&mut self) -> bool {
+        self.end_edit();
+        self.cancel_draft();
+        if self.shapes.is_empty() {
+            return false;
+        }
+        self.snapshot();
+        self.shapes = Arc::default();
+        self.selected = None;
+        self.style_run = None;
+        true
+    }
+
     /// Shift every stroke so annotations stay anchored to the frozen screen
     /// when the selection's top-left corner moves.
     pub fn translate(&mut self, dx: f32, dy: f32) {
@@ -1254,10 +1390,13 @@ impl Layer {
             return;
         }
         if shape.is_meaningful() {
-            self.snapshot();
-            Arc::make_mut(&mut self.shapes).push(shape);
             // The last annotation is picked as soon as it is finished, so its
             // style can be tweaked or it can be deleted right away.
+            self.snapshot();
+            Arc::make_mut(&mut self.shapes).push(shape);
+            // A new shape starts its own style run, even at an index that an
+            // earlier run used.
+            self.style_run = None;
             self.selected = Some(self.shapes.len() - 1);
         }
     }
@@ -1274,15 +1413,7 @@ impl Layer {
     }
 
     fn next_step(&self) -> u32 {
-        self.shapes
-            .iter()
-            .filter_map(|shape| match shape {
-                Shape::Step { number, .. } => Some(*number),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0)
-            + 1
+        self.max_step().max(self.step_floor) + 1
     }
 
     fn visible(&self) -> impl Iterator<Item = &Shape> {
@@ -1348,6 +1479,9 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
                 stroke_pen(&mut pixmap, &[*from, *to], scale, *style)
             }
             Shape::Pen { points, style } => stroke_pen(&mut pixmap, points, scale, *style),
+            Shape::Highlight { points, style } => {
+                stroke_pen_alpha(&mut pixmap, points, scale, *style, HIGHLIGHT_ALPHA)
+            }
             Shape::Text { at, text, style } => {
                 draw_text(&mut pixmap, *at, text, scale, style.size, rgba(style.color))
             }
@@ -1389,7 +1523,8 @@ pub(crate) fn bake_strip(
                 Shape::Rect { style, .. }
                 | Shape::Arrow { style, .. }
                 | Shape::Line { style, .. }
-                | Shape::Pen { style, .. } => style.size * scale * 4.0 + 32.0,
+                | Shape::Pen { style, .. }
+                | Shape::Highlight { style, .. } => style.size * scale * 4.0 + 32.0,
                 Shape::Mosaic { .. } => 0.0,
             };
             size.ceil().max(64.0) as u32
@@ -1508,6 +1643,9 @@ pub fn bake_hdr(
             Shape::Arrow { from, to, style } => stroke_arrow(&mut layer, *from, *to, scale, *style),
             Shape::Line { from, to, style } => stroke_pen(&mut layer, &[*from, *to], scale, *style),
             Shape::Pen { points, style } => stroke_pen(&mut layer, points, scale, *style),
+            Shape::Highlight { points, style } => {
+                stroke_pen_alpha(&mut layer, points, scale, *style, HIGHLIGHT_ALPHA)
+            }
             Shape::Text { at, text, style } => {
                 draw_text(&mut layer, *at, text, scale, style.size, rgba(style.color))
             }
@@ -1922,6 +2060,14 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 px(style.size * zoom),
                 rgb(style.color),
             ),
+            Shape::Highlight { points, style } => paint_gpui_pen(
+                window,
+                origin,
+                points,
+                zoom,
+                px(style.size * zoom),
+                rgba_gpui(style.color, HIGHLIGHT_ALPHA),
+            ),
             Shape::Mosaic { from, to, style } => {
                 if let Some(source) = source {
                     let (x, y, w, h) = aabb(*from, *to);
@@ -1950,6 +2096,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
                     z(*at),
                     text,
                     typing && ix == last,
+                    !layer.draw_only,
                     scaled,
                 );
             }
@@ -2256,6 +2403,7 @@ fn paint_gpui_mosaic_zoomed(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_gpui_text(
     window: &mut Window,
     cx: &mut App,
@@ -2263,6 +2411,7 @@ fn paint_gpui_text(
     at: [f32; 2],
     text: &str,
     caret: bool,
+    frame: bool,
     style: Style,
 ) {
     let pos = gpui_pt(origin, at);
@@ -2288,8 +2437,9 @@ fn paint_gpui_text(
         None,
     );
     // The frame is drawn under the glyphs and only while this draft is being
-    // edited; it is never part of the exported image.
-    if caret {
+    // edited; it is never part of the exported image. Presenter layers skip it
+    // because their canvas is broadcast.
+    if caret && frame {
         stroke_gpui_box(
             window,
             text_edit_box(pos, line.width(), font_size),
@@ -2397,11 +2547,22 @@ fn stroke_style(scale: f32, width: f32) -> Stroke {
 }
 
 fn paint_color(color: u32) -> SkiaPaint<'static> {
-    let [r, g, b, a] = rgba(color);
+    paint_color_alpha(color, 1.0)
+}
+
+fn paint_color_alpha(color: u32, alpha: f32) -> SkiaPaint<'static> {
+    let [r, g, b, _] = rgba(color);
     let mut paint = SkiaPaint::default();
-    paint.set_color_rgba8(r, g, b, a);
+    paint.set_color_rgba8(r, g, b, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
     paint.anti_alias = true;
     paint
+}
+
+/// A GPUI colour with the annotation RGB and the given opacity.
+fn rgba_gpui(color: u32, alpha: f32) -> gpui_kit::Rgba {
+    let mut rgba = rgb(color);
+    rgba.a = alpha;
+    rgba
 }
 
 fn rgba(color: u32) -> [u8; 4] {
@@ -2466,6 +2627,18 @@ fn stroke_arrow(pixmap: &mut Pixmap, from: [f32; 2], to: [f32; 2], scale: f32, s
 }
 
 fn stroke_pen(pixmap: &mut Pixmap, points: &[[f32; 2]], scale: f32, style: Style) {
+    stroke_pen_alpha(pixmap, points, scale, style, 1.0);
+}
+
+/// One path per stroke, so a translucent stroke that crosses itself is not
+/// darker where it overlaps.
+fn stroke_pen_alpha(
+    pixmap: &mut Pixmap,
+    points: &[[f32; 2]],
+    scale: f32,
+    style: Style,
+    alpha: f32,
+) {
     match points {
         [] => {}
         [only] => {
@@ -2473,7 +2646,7 @@ fn stroke_pen(pixmap: &mut Pixmap, points: &[[f32; 2]], scale: f32, style: Style
             if let Some(path) = SkiaPath::from_circle(only[0] * scale, only[1] * scale, r) {
                 pixmap.fill_path(
                     &path,
-                    &paint_color(style.color),
+                    &paint_color_alpha(style.color, alpha),
                     FillRule::Winding,
                     Transform::identity(),
                     None,
@@ -2489,7 +2662,7 @@ fn stroke_pen(pixmap: &mut Pixmap, points: &[[f32; 2]], scale: f32, style: Style
             if let Some(path) = path.finish() {
                 pixmap.stroke_path(
                     &path,
-                    &paint_color(style.color),
+                    &paint_color_alpha(style.color, alpha),
                     &stroke_style(scale, style.size),
                     Transform::identity(),
                     None,
@@ -3573,6 +3746,11 @@ mod tests {
         }
         layer.pointer_up();
 
+        layer.set_tool(Tool::Highlighter);
+        layer.set_color(0xFACC15);
+        layer.set_size(18.0);
+        rect(&mut layer, (60.0, 440.0), (420.0, 440.0));
+
         layer.set_tool(Tool::Mosaic);
         layer.set_size(14.0);
         rect(&mut layer, (60.0, 480.0), (420.0, 600.0));
@@ -3593,7 +3771,7 @@ mod tests {
         layer.commit();
 
         bake(&mut image, layer.committed(), 1.0);
-        assert_eq!(layer.committed().len(), 8);
+        assert_eq!(layer.committed().len(), 9);
         let changed = image
             .pixels()
             .zip(before.pixels())
@@ -3605,6 +3783,232 @@ mod tests {
         );
     }
 
+    fn highlight(points: &[[f32; 2]], size: f32) -> Shape {
+        Shape::Highlight {
+            points: points.to_vec(),
+            style: Style {
+                color: 0xFFFFFF,
+                size,
+            },
+        }
+    }
+
+    #[test]
+    fn highlighter_bakes_translucent() {
+        let mut image = solid(40, 20, [0, 0, 0, 255]);
+        // Crosses itself: the overlap must not get darker than the rest.
+        let shape = highlight(&[[2.0, 10.0], [38.0, 10.0], [20.0, 2.0], [20.0, 18.0]], 6.0);
+        bake(&mut image, &[shape], 1.0);
+        let expected = (HIGHLIGHT_ALPHA * 255.0).round() as i32;
+        for (x, y) in [(8, 10), (20, 10), (20, 15)] {
+            let value = i32::from(image.get_pixel(x, y).0[0]);
+            assert!(
+                (value - expected).abs() <= 2,
+                "({x}, {y}) is {value}, expected about {expected}"
+            );
+        }
+        assert_eq!(image.get_pixel(2, 2).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn hdr_highlighter_is_lighter_than_a_pen_stroke() {
+        let black = || hdr_sample(16, 16, &vec![[0.0; 3]; 16 * 16]);
+        let points = [[0.0, 8.0], [16.0, 8.0]];
+        let marked = bake_hdr(black(), &[highlight(&points, 6.0)], 1.0).unwrap();
+        let pen = bake_hdr(
+            black(),
+            &[Shape::Pen {
+                points: points.to_vec(),
+                style: Style {
+                    color: 0xFFFFFF,
+                    size: 6.0,
+                },
+            }],
+            1.0,
+        )
+        .unwrap();
+        // Red channel of the centre pixel; three f16 samples per pixel, and a
+        // positive f16 orders like its bits.
+        let sample = |image: &HdrImage| {
+            let ix = (8 * 16 + 8) * 6;
+            u16::from_le_bytes([image.as_bytes()[ix], image.as_bytes()[ix + 1]])
+        };
+        assert!(sample(&marked) > 0, "the highlight is visible");
+        assert!(sample(&marked) < sample(&pen), "and translucent");
+    }
+
+    #[test]
+    fn laser_tool_never_creates_shapes_or_history() {
+        let mut layer = Layer::default();
+        layer.set_tool(Tool::Laser);
+        rect(&mut layer, (10.0, 10.0), (60.0, 60.0));
+        assert!(layer.committed().is_empty());
+        assert!(!layer.can_undo());
+        assert_eq!(layer.revision(), 0);
+    }
+
+    #[test]
+    fn draw_only_layer_keeps_the_last_shape_picked_but_never_shows_it() {
+        let mut layer = Layer::draw_only(AnnotationConfig::default());
+        rect(&mut layer, (4.0, 4.0), (20.0, 20.0));
+        assert_eq!(layer.selected(), Some(0), "the rectangle stays picked");
+        assert!(!layer.shows_pick());
+        assert!(layer.selected_handles().is_empty());
+        layer.set_tool(Tool::Step);
+        layer.pointer_down(40.0, 40.0);
+        layer.pointer_up();
+        assert_eq!(layer.selected(), Some(1), "the step is picked");
+        layer.set_tool(Tool::Text);
+        layer.pointer_down(60.0, 60.0);
+        layer.insert_text("hi");
+        layer.commit();
+        assert_eq!(layer.committed().len(), 3);
+        assert_eq!(layer.selected(), Some(2), "the text is picked");
+        assert!(!layer.shows_pick());
+        assert!(layer.selected_handles().is_empty());
+    }
+
+    #[test]
+    fn style_edits_resize_the_text_being_typed() {
+        let mut layer = Layer::new(AnnotationConfig::default());
+        layer.set_tool(Tool::Text);
+        layer.pointer_down(10.0, 10.0);
+        layer.insert_text("hi");
+        assert!(layer.has_styled_shape());
+        layer.set_size(40.0);
+        layer.set_color(0x0012_3456);
+        assert_eq!(layer.style().size, 40.0, "the toolbar shows the draft");
+        assert_eq!(layer.draft_style().map(|style| style.size), Some(40.0));
+        layer.commit();
+        assert_eq!(layer.committed()[0].style().size, 40.0);
+        assert_eq!(layer.committed()[0].style().color, 0x0012_3456);
+        assert_eq!(layer.config().text.size, 40);
+
+        // Re-editing a text while the pen is armed uses the text's own range.
+        layer.set_tool(Tool::Pen);
+        assert!(layer.begin_text_edit(12.0, 12.0));
+        assert_eq!(layer.active_tool(), Tool::Text);
+        layer.set_size(60.0);
+        layer.commit();
+        assert_eq!(layer.committed()[0].style().size, 60.0);
+    }
+
+    #[test]
+    fn restyling_the_picked_shape_sets_the_next_shapes_style_too() {
+        let mut layer = Layer::new(AnnotationConfig::default());
+        rect(&mut layer, (4.0, 4.0), (40.0, 40.0));
+        layer.set_size(9.0);
+        layer.set_color(0x0012_3456);
+        assert_eq!(layer.committed()[0].style().size, 9.0);
+        let next = layer.config().get(Tool::Rect.key());
+        assert_eq!((next.size, next.color), (9, 0x0012_3456));
+        // An older shape of another tool picked while the pen is armed sets
+        // the default of its own tool.
+        layer.set_tool(Tool::Pen);
+        let pen = layer.config().get(Tool::Pen.key());
+        assert!(layer.select_at(4.0, 20.0));
+        layer.set_size(3.0);
+        assert_eq!(layer.config().get(Tool::Rect.key()).size, 3);
+        assert_eq!(layer.config().get(Tool::Pen.key()), pen);
+    }
+
+    #[test]
+    fn draw_only_restyle_of_the_last_stroke_is_one_undo_step() {
+        let mut layer = Layer::draw_only(AnnotationConfig::default());
+        layer.set_tool(Tool::Pen);
+        layer.pointer_down(0.0, 0.0);
+        layer.pointer_move(30.0, 30.0);
+        layer.pointer_up();
+        let drawn = layer.style();
+        let revision = layer.revision();
+        // A slider drag: every tick restyles the stroke, then the host sets
+        // the same size as the default.
+        for size in [5.0, 6.0, 7.0] {
+            layer.set_size(size);
+            let mut defaults = layer.config().clone();
+            let mut style = defaults.get(Tool::Pen.key());
+            style.size = size as u32;
+            defaults.set(Tool::Pen.key(), style);
+            layer.set_defaults(defaults);
+        }
+        layer.set_color(0x00FF_0000);
+        assert_eq!(layer.style().size, 7.0);
+        assert_eq!(layer.style().color, 0x00FF_0000);
+        assert_eq!(layer.revision(), revision + 1, "one undo step for the run");
+        layer.undo();
+        assert_eq!(layer.committed()[0].style(), drawn);
+        assert_eq!(layer.committed().len(), 1);
+        assert_eq!(layer.selected(), None);
+    }
+
+    #[test]
+    fn step_floor_continues_numbering() {
+        let mut layer = Layer::default();
+        layer.set_tool(Tool::Step);
+        layer.set_step_floor(4);
+        layer.pointer_down(10.0, 10.0);
+        layer.pointer_up();
+        assert_eq!(layer.max_step(), 5);
+        // A floor below the layer's own steps changes nothing.
+        layer.set_step_floor(1);
+        layer.pointer_down(30.0, 10.0);
+        layer.pointer_up();
+        assert_eq!(layer.max_step(), 6);
+    }
+
+    #[test]
+    fn revision_changes_only_on_history_push() {
+        let mut layer = Layer::default();
+        let start = layer.revision();
+        layer.pointer_down(4.0, 4.0);
+        layer.pointer_move(5.0, 5.0);
+        assert_eq!(layer.revision(), start, "a draft is not an edit yet");
+        layer.pointer_up();
+        assert_eq!(layer.revision(), start, "too small to keep");
+        rect(&mut layer, (4.0, 4.0), (40.0, 40.0));
+        let drawn = layer.revision();
+        assert_ne!(drawn, start);
+        // Clicking the shape without moving it adds no step.
+        let _ = layer.begin_edit(4.0, 20.0);
+        layer.end_edit();
+        assert_eq!(layer.revision(), drawn);
+    }
+
+    #[test]
+    fn clear_undoable_can_be_undone() {
+        let mut layer = Layer::default();
+        rect(&mut layer, (4.0, 4.0), (40.0, 40.0));
+        rect(&mut layer, (50.0, 50.0), (90.0, 90.0));
+        assert!(layer.clear_undoable());
+        assert!(layer.committed().is_empty());
+        assert!(layer.can_undo());
+        layer.undo();
+        assert_eq!(layer.committed().len(), 2);
+        let mut empty = Layer::default();
+        assert!(!empty.clear_undoable(), "nothing to clear");
+        assert!(!empty.can_undo());
+    }
+
+    #[test]
+    fn tool_lists_fit_their_hosts() {
+        assert!(!Tool::LIVE.contains(&Tool::Mosaic), "needs captured pixels");
+        assert!(
+            !Tool::CAPTURE.contains(&Tool::Laser),
+            "nothing to fade on a still"
+        );
+        assert!(Tool::CAPTURE.contains(&Tool::Highlighter));
+        assert!(Tool::LIVE.contains(&Tool::Highlighter));
+        for key in AnnotationTool::ALL {
+            assert!(
+                Tool::CAPTURE
+                    .iter()
+                    .chain(&Tool::LIVE)
+                    .any(|tool| tool.key() == key),
+                "{key:?} is on no toolbar"
+            );
+        }
+    }
+
     #[test]
     fn the_last_drawn_shape_stays_picked() {
         let mut layer = Layer::default();
@@ -3613,11 +4017,12 @@ mod tests {
         rect(&mut layer, (60.0, 60.0), (80.0, 80.0));
         assert_eq!(layer.selected(), Some(1));
 
-        // The style controls now restyle the shape just drawn.
+        // The style controls now restyle the shape just drawn, and the next
+        // rectangle gets the same size.
         layer.set_size(12.0);
         assert_eq!(layer.committed()[1].style().size, 12.0);
         assert_eq!(layer.committed()[0].style(), Style::default());
-        assert_eq!(layer.config().rect, AnnotationTool::Rect.default_style());
+        assert_eq!(layer.config().rect.size, 12);
 
         // Starting the next shape drops the pick, so its own drag is clean.
         layer.pointer_down(200.0, 200.0);
@@ -3685,7 +4090,11 @@ mod tests {
         assert_eq!(layer.committed()[0].style().color, 0x3B82F6);
         assert_eq!(layer.committed()[0].style().size, 12.0);
         assert_eq!(layer.committed()[1].style(), Style::default());
-        assert_eq!(layer.config().rect, AnnotationTool::Rect.default_style());
+        // The restyle is the style of the next rectangle too.
+        assert_eq!(
+            (layer.config().rect.color, layer.config().rect.size),
+            (0x3B82F6, 12)
+        );
 
         assert!(layer.delete_selected());
         assert_eq!(layer.committed().len(), 1);
@@ -3957,7 +4366,7 @@ mod tests {
         assert!(layer.select_at(20.0, 10.0));
         layer.set_size(9.0);
         assert_eq!(layer.committed()[0].style().size, 9.0);
-        assert_eq!(layer.config().line, AnnotationTool::Line.default_style());
+        assert_eq!(layer.config().line.size, 9);
 
         layer.translate(3.0, 4.0);
         let Shape::Line { from, to, .. } = &layer.committed()[0] else {
@@ -4197,6 +4606,13 @@ mod tests {
                 style: Style {
                     color: 0,
                     size: 4.0,
+                },
+            },
+            Shape::Highlight {
+                points: vec![[2.0, 18.0], [60.0, 22.0], [30.0, 90.0]],
+                style: Style {
+                    color: 0xFACC15,
+                    size: 10.0,
                 },
             },
         ];

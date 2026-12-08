@@ -1,6 +1,12 @@
 //! Shared floating toolbar building blocks for capture, scrolling-capture
-//! annotation, scroll control bar, and long-image editor.
+//! annotation, scroll control bar, long-image editor and live drawing.
+//!
+//! Every annotation host builds its toolbar row from the same pieces: the tool
+//! group ([`append_annotation_tools`]) and the style section
+//! ([`render_style_section`]), shown either inline in that row (live drawing)
+//! or in an on-demand [`style_card`] next to it (overlay, image editor).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as LucideIcon;
@@ -13,63 +19,45 @@ use gpui_kit::component::{
     toolbar::Toolbar,
 };
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, Entity, Hsla, ParentElement as _, SharedString, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px, rgb,
+    App, Bounds, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
+    px, rgb,
 };
 
 use crate::annotate::{self, Tool};
 
-struct ToolDescriptor {
-    tool: Tool,
-    slug: &'static str,
-    icon: LucideIcon,
-    label_key: &'static str,
+/// How a tool appears on a toolbar: element-id slug, icon and label key.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolDescriptor {
+    pub slug: &'static str,
+    pub icon: LucideIcon,
+    pub label_key: &'static str,
 }
 
-const ANNOTATION_TOOLS: [ToolDescriptor; 7] = [
+/// Exhaustive, so a new [`Tool`] cannot ship without its toolbar button.
+pub fn descriptor(tool: Tool) -> ToolDescriptor {
+    let (slug, icon, label_key) = match tool {
+        Tool::Rect => ("rect", LucideIcon::Square, "overlay.tool.rect"),
+        Tool::Arrow => ("arrow", LucideIcon::ArrowUpRight, "overlay.tool.arrow"),
+        Tool::Line => ("line", LucideIcon::Minus, "overlay.tool.line"),
+        Tool::Pen => ("pen", LucideIcon::Pencil, "overlay.tool.pen"),
+        Tool::Highlighter => (
+            "highlighter",
+            LucideIcon::Highlighter,
+            "overlay.tool.highlighter",
+        ),
+        Tool::Mosaic => ("mosaic", LucideIcon::Grid3x3, "overlay.tool.mosaic"),
+        Tool::Text => ("text", LucideIcon::Type, "overlay.tool.text"),
+        Tool::Step => ("step", LucideIcon::ListOrdered, "overlay.tool.step"),
+        Tool::Laser => ("laser", LucideIcon::WandSparkles, "overlay.tool.laser"),
+    };
     ToolDescriptor {
-        tool: Tool::Rect,
-        slug: "rect",
-        icon: LucideIcon::Square,
-        label_key: "overlay.tool.rect",
-    },
-    ToolDescriptor {
-        tool: Tool::Arrow,
-        slug: "arrow",
-        icon: LucideIcon::ArrowUpRight,
-        label_key: "overlay.tool.arrow",
-    },
-    ToolDescriptor {
-        tool: Tool::Line,
-        slug: "line",
-        icon: LucideIcon::Minus,
-        label_key: "overlay.tool.line",
-    },
-    ToolDescriptor {
-        tool: Tool::Pen,
-        slug: "pen",
-        icon: LucideIcon::Pencil,
-        label_key: "overlay.tool.pen",
-    },
-    ToolDescriptor {
-        tool: Tool::Mosaic,
-        slug: "mosaic",
-        icon: LucideIcon::Grid3x3,
-        label_key: "overlay.tool.mosaic",
-    },
-    ToolDescriptor {
-        tool: Tool::Text,
-        slug: "text",
-        icon: LucideIcon::Type,
-        label_key: "overlay.tool.text",
-    },
-    ToolDescriptor {
-        tool: Tool::Step,
-        slug: "step",
-        icon: LucideIcon::ListOrdered,
-        label_key: "overlay.tool.step",
-    },
-];
+        slug,
+        icon,
+        label_key,
+    }
+}
 
 /// Localized tooltips and accessibility labels for the trailing export actions.
 pub struct ExportActionLabels {
@@ -145,23 +133,27 @@ pub fn toolbar_button(
         .disabled(disabled)
 }
 
-/// Appends the 7 annotation tools plus Undo and Clear onto `toolbar`.
+/// Appends `tools` (e.g. [`Tool::CAPTURE`]) plus Undo and Clear onto `toolbar`,
+/// then the style section when the host shows it inline in the same row
+/// (`inline_style`, from [`render_style_section`]).
 #[allow(clippy::too_many_arguments)]
 pub fn append_annotation_tools(
     mut toolbar: Toolbar,
     id_prefix: &'static str,
+    tools: &[Tool],
     current: Option<Tool>,
     can_undo: bool,
     disabled: bool,
+    inline_style: Option<Div>,
     theme: &Theme,
     on_select: impl Fn(Tool, &ClickEvent, &mut Window, &mut App) + 'static,
     on_undo: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Toolbar {
     let on_select = Rc::new(on_select);
-    for spec in ANNOTATION_TOOLS {
+    for &tool in tools {
         let on_select = on_select.clone();
-        let tool = spec.tool;
+        let spec = descriptor(tool);
         let label = t!(spec.label_key).to_string();
         toolbar = toolbar.child(
             toolbar_button(
@@ -196,6 +188,11 @@ pub fn append_annotation_tools(
             )
             .on_click(on_clear),
         )
+        .when_some(inline_style, |toolbar, style| {
+            toolbar
+                .content(toolbar_divider(theme))
+                .content(style.px_1())
+        })
 }
 
 /// Appends the trailing OCR, Pin, Save, Cancel, and primary Copy actions.
@@ -265,10 +262,104 @@ pub fn append_export_actions(
         )
 }
 
-/// Compact inline style strip matching the live scroll-annotation bar:
-/// ColorPicker + 88 px Slider + value label + optional Delete button.
-pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+/// The annotation palette as round swatches, the current colour ringed. Used
+/// where a colour picker popover would not fit, e.g. the live drawing toolbar
+/// whose window is exactly the size of its card.
+fn render_swatch_row(
+    id_prefix: &'static str,
+    current: u32,
+    theme: &Theme,
+    on_pick: impl Fn(u32, &ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_pick = Rc::new(on_pick);
+    h_flex()
+        .gap_1p5()
+        .items_center()
+        .children(annotate::COLORS.map(|color| {
+            let on_pick = on_pick.clone();
+            let selected = current == color;
+            div()
+                .id(SharedString::from(format!(
+                    "{id_prefix}-swatch-{color:06x}"
+                )))
+                .size(px(18.))
+                .rounded_full()
+                .border_2()
+                .border_color(if selected {
+                    theme.foreground
+                } else {
+                    theme.transparent
+                })
+                .p(px(2.))
+                .cursor_pointer()
+                .child(div().size_full().rounded_full().bg(rgb(color)))
+                .on_click(move |event, window, cx| on_pick(color, event, window, cx))
+        }))
+}
 
+pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type ColorPickHandler = Rc<dyn Fn(u32, &ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// How a style section offers colours.
+pub enum ColorControl<'a> {
+    /// The palette chip; its popover needs room around the toolbar, so hosts
+    /// that draw inside a large window use it (overlay, image editor).
+    Picker(&'a Entity<ColorPickerState>),
+    /// The palette as inline swatches, for a toolbar whose window is exactly
+    /// the size of its card (live drawing): a popover would be clipped there.
+    Swatches {
+        current: u32,
+        on_pick: ColorPickHandler,
+    },
+}
+
+/// The one style section every annotation host shows for its active tool:
+/// colour (unless the tool has none), the 88 px size slider and the size
+/// value, which keeps a fixed width so the row does not shift while dragging.
+pub fn render_style_section(
+    id_prefix: &'static str,
+    active_tool: Tool,
+    size_value: f32,
+    color: ColorControl<'_>,
+    size_slider: &Entity<SliderState>,
+    theme: &Theme,
+) -> Div {
+    let color = active_tool.uses_color().then(|| match color {
+        ColorControl::Picker(state) => ColorPicker::new(state)
+            .with_size(px(14.))
+            .accessibility_label(t!("overlay.style").to_string())
+            .featured_colors(
+                annotate::COLORS
+                    .into_iter()
+                    .map(|color| Hsla::from(rgb(color)))
+                    .collect(),
+            )
+            .into_any_element(),
+        ColorControl::Swatches { current, on_pick } => render_swatch_row(
+            id_prefix,
+            current,
+            theme,
+            move |color, event, window, cx| on_pick(color, event, window, cx),
+        )
+        .into_any_element(),
+    });
+    let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
+    h_flex()
+        .gap_2()
+        .items_center()
+        .when_some(color, |this, color| this.child(color))
+        .child(div().w(px(88.)).flex_none().child(Slider::new(size_slider)))
+        .child(
+            div()
+                .min_w(px(36.))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(value_label),
+        )
+}
+
+/// The on-demand style card's content: the style section with the colour
+/// picker, plus Delete while a shape is picked.
 pub fn render_annotation_style_bar(
     id_prefix: &'static str,
     active_tool: Tool,
@@ -278,18 +369,7 @@ pub fn render_annotation_style_bar(
     on_delete: Option<DeleteHandler>,
     theme: &Theme,
 ) -> Div {
-    let picker = ColorPicker::new(color_picker)
-        .with_size(px(14.))
-        .accessibility_label(t!("overlay.style").to_string())
-        .featured_colors(
-            annotate::COLORS
-                .into_iter()
-                .map(|color| Hsla::from(rgb(color)))
-                .collect(),
-        );
-    let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
     let delete_label = t!("overlay.delete").to_string();
-
     h_flex()
         .h_full()
         .justify_center()
@@ -297,14 +377,14 @@ pub fn render_annotation_style_bar(
         .py_1()
         .gap_2()
         .items_center()
-        .when(active_tool.uses_color(), |this| this.child(picker))
-        .child(div().w(px(88.)).flex_none().child(Slider::new(size_slider)))
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(value_label),
-        )
+        .child(render_style_section(
+            id_prefix,
+            active_tool,
+            size_value,
+            ColorControl::Picker(color_picker),
+            size_slider,
+            theme,
+        ))
         .when_some(on_delete, |this, on_delete| {
             this.child(
                 Button::new(SharedString::from(format!("{id_prefix}-delete")))
@@ -316,4 +396,32 @@ pub fn render_annotation_style_bar(
                     .on_click(move |event, window, cx| on_delete(event, window, cx)),
             )
         })
+}
+
+/// The card that holds an on-demand style section next to a toolbar. It keeps
+/// clicks from reaching the surface below (a selection, the editor canvas) and,
+/// when `measured` is given, records its bounds so the host can place it.
+pub fn style_card(
+    theme: &Theme,
+    measured: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+    content: Div,
+) -> Div {
+    toolbar_card(theme)
+        .occlude()
+        .cursor_default()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .when_some(measured, |card, measured| {
+            card.child(
+                canvas(
+                    move |bounds, _, _| measured.set(Some(bounds)),
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
+            )
+        })
+        .child(content)
 }

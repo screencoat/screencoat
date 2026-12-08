@@ -20,15 +20,16 @@ SnapIt is a native screenshot tool for macOS and Windows, written in Rust with [
 - **Multi-monitor region capture**: the whole desktop freezes and each display gets a fullscreen overlay. Drag a region, or hover a window / UI element and click to snap to it.
 - **Multiple regions and quick keys**: `F` selects the whole current display, `C` copies the color under the cursor (`#RRGGBB`). Hold `Shift` to collect: click or drag to add regions, click a selected region to remove it. Releasing `Shift` combines same-display regions into one selection that can be annotated; copy / save / pin use the combined image with each region at its original on-screen position and the rest transparent in PNG.
 - **Window and element snapping**: highlight the window under the cursor; with element snapping on, the smallest control is highlighted and the wheel moves up through its containers.
-- **Annotations & free crop**: rectangle, arrow, line, pen, mosaic, text and numbered steps, with 6 colors and adjustable widths; `⌘Z` / `Ctrl+Z` to undo, plus one-click clear. Press `E` or click Crop in the overlay toolbar to open the crop & edit window for 2D free cropping, further annotation and zoom before Copy / Save / Pin / OCR (preserving HDR when unannotated).
+- **Annotations & free crop**: rectangle, arrow, line, pen, highlighter, mosaic, text and numbered steps, with 6 colors and adjustable widths; `⌘Z` / `Ctrl+Z` to undo, plus one-click clear. Press `E` or click Crop in the overlay toolbar to open the crop & edit window for 2D free cropping, further annotation and zoom before Copy / Save / Pin / OCR (preserving HDR when unannotated).
 - **Watermarks**: design multi-element stamps in a dedicated three-pane designer window combining multi-line text (with `{date}` / `{time}` / `{datetime}` / `{year}` variables, bold, drop shadow, outline stroke and pill background) and multiple PNG / JPEG images (with rounded corners). Drag, corner-resize, top-handle rotate (`Shift` snaps 15°), align with snap guides, undo/redo, drop files or paste clipboard images directly over a theme-following transparent checkerboard, or start from 5 built-in starters. Settings offers one watermark dropdown per output (Screenshots / Animations / Videos, including "Don't use"); the Manage button at the page header's right edge opens the designer, whose top template bar switches, creates, duplicates, renames and deletes templates. Watermarks are off by default (all outputs set to "Don't use"); OCR always recognizes the clean image without annotations or watermarks.
 - **Copy and save**: copy as PNG; save as PNG or JPEG (with adjustable JPG quality), or change the extension in the save dialog.
 - **HDR capture**: when the display is in HDR and the frame actually exceeds SDR white, Save, Copy and the history original keep the same 16-bit PNG tagged with cICP (BT.2020 / PQ). Annotations and watermarks on a single-region capture are composited in linear HDR and preserve HDR; selection previews, pins, OCR, GIF and history thumbnails use SDR. Cross-display multi-region stitching remains 8-bit, and JPEG does not carry HDR. With HDR recording enabled and supported, MP4 is encoded as HDR10 (HEVC Main 10, PQ / BT.2020), and watermarks never silently downgrade it; only an unavailable encoder falls back to SDR / H.264 with the watermark retained. macOS HDR stills need 15+ on Apple Silicon and use ScreenCaptureKit's native HDR screenshot API; HDR recording also needs 15+ on Apple Silicon. Windows needs an HDR-enabled display.
+- **Draw on screen**: annotate the live desktop without taking a screenshot, for example during a stream or a screen share. One shortcut switches between drawing and click-through, so strokes stay on screen while you keep working in other apps; a laser pointer fades by itself. The strokes show up in OBS Display Capture, in SnapIt's own recordings and in screenshots.
 - **Pins**: keep a capture on screen, movable, zoomable and translucent; multiple pins are supported, and tall captures automatically open as scrollable tiled pins.
 - **Scrolling screenshot**: stitch manually upward or downward right after selecting a region, or use the control bar's Up / Down buttons to start or switch adaptive auto-scroll. Sustained reverse manual scrolling takes over and stops auto-scroll. The stitcher keeps textured sticky headers/footers only once (ignoring plain whitespace), detects static left/right sidebars (keeping them once at the top and seamlessly extending their background and divider below while restricting motion matching to the scrolling center), excludes scrollbar margins and aligns cleanly across overlaps. The live preview requests only its visible range instead of accumulating tiles, and all annotation tools work during capture; existing annotations stay anchored when content is prepended. Finish with Copy / Save / Pin / OCR, or press `E` to open the crop & edit window for 2D free cropping and further annotation (auto-saved to history on close). Images taller than 4096 px use striped OCR with seam deduplication; history thumbnails of images taller than 2:1 show a cropped section.
 - **Text recognition**: recognizes the selection and copies the text when it can; the results panel lets you copy again, and the text is stored in history.
 - **Video / animation recording (GIF and APNG)**: the overlay toolbar and tray expose separate Animation and Video actions. Animation uses the format chosen in Settings (GIF by default), with no repeated format picker at the recording entry points. GIF drops straight into a chat and uses an adaptive palette with ordered dithering to reduce banding in gradients and text edges, APNG keeps full lossless RGBA quality in a `.png` animation that loops forever, and MP4 goes through the system hardware encoder and stays small and smooth. The cursor and click effects are on by default. Settings offers 22 effects in Basic, Motion, Particles and Glow groups, including a diamond outline, corner brackets, orbiting dots, radar sweep, stardust, a micro rocket, nebula glow and a rainbow ring. Compact category tabs save vertical space, and clicking a style card plays a one-shot preview at the clicked position, hides the static thumbnail while it plays, and restores the thumbnail after 1.2 seconds without another click. Click effects require cursor capture and are drawn before duplicate-frame detection, so they still animate over a static screen. Recording captures, encodes and writes on a dedicated thread; GIF / APNG use a bounded queue sized for the physical resolution, and changed frames get a sampled prefilter before exact deduplication without reducing output pixels. Every format shows a control bar with pause / resume, cancel and stop; the shortcut, Stop or the duration limit saves the recording, while `Esc` or Cancel discards it.
-- **Tray and global shortcuts**: `⌥⇧A` capture, `⌥⇧S` scrolling screenshot, `⌥⇧O` recognize text, `⌥⇧G` record an animation, `⌥⇧V` record a video by default. Rebind them in settings; conflicts are reported.
+- **Tray and global shortcuts**: `⌥⇧A` capture, `⌥⇧S` scrolling screenshot, `⌥⇧O` recognize text, `⌥⇧G` record an animation, `⌥⇧V` record a video, `⌥⇧D` draw on screen by default. Rebind them in settings; conflicts are reported.
 - **History**: copy, save, pin, OCR and recorded GIFs / APNGs / videos are all saved automatically, pruned by item count (0 keeps everything).
 - **Permission guidance**: when macOS screen recording or accessibility access is missing (at launch or when you start a capture), SnapIt opens a permissions panel that explains what each one is for and links to System Settings.
 - **Small and native**: a single executable with light / dark themes that follow the system.
@@ -79,7 +80,7 @@ Each release also includes `SHA256SUMS.txt` with the checksums of all files and 
 
 ### Tray and global shortcuts
 
-On launch SnapIt only shows a tray icon (the menu bar on macOS). The tray menu contains Screenshot, Scrolling Screenshot, Record Animation, Record Video, Recognize Text, Pin Last Capture, History, Settings, Check for Updates… and Quit SnapIt. The animation format is configured in Settings and defaults to GIF. Closing settings, history, OCR results, a pin or the overlay never quits the app. On macOS there is normally no Dock icon; it appears only while the settings, history, OCR panel or long-image editor is open.
+On launch SnapIt only shows a tray icon (the menu bar on macOS). The tray menu contains Screenshot, Scrolling Screenshot, Record Animation, Record Video, Recognize Text, Draw on Screen, Pin Last Capture, History, Settings, Check for Updates… and Quit SnapIt. The animation format is configured in Settings and defaults to GIF. Closing settings, history, OCR results, a pin or the overlay never quits the app. On macOS there is normally no Dock icon; it appears only while the settings, history, OCR panel or long-image editor is open.
 
 Default global shortcuts:
 
@@ -90,10 +91,11 @@ Default global shortcuts:
 | Recognize text | `⌥⇧O` (`Alt+Shift+O`) |
 | Record animation | `⌥⇧G` (`Alt+Shift+G`) |
 | Record video | `⌥⇧V` (`Alt+Shift+V`) |
+| Draw on screen | `⌥⇧D` (`Alt+Shift+D`) |
 
-Rebind them in **Settings → Shortcuts** by clicking and pressing a new combination; `Esc` aborts the rebinding and `Backspace` / `⌫` clears (disables) a binding. Unsupported combinations, conflicts with another action and shortcuts the system refuses to register are reported. While recording or capturing a scrolling screenshot, any global shortcut finishes the current task (scrolling capture completes and copies), and pressing a different shortcut queues and runs its action once done.
+Rebind them in **Settings → Shortcuts** by clicking and pressing a new combination; `Esc` aborts the rebinding and `Backspace` / `⌫` clears (disables) a binding. Unsupported combinations, conflicts with another action and shortcuts the system refuses to register are reported. While recording or capturing a scrolling screenshot, any global shortcut except Draw on Screen finishes the current task (scrolling capture completes and copies), and pressing a different shortcut queues and runs its action once done. The Draw on Screen shortcut never stops anything: it only starts drawing or switches its mode.
 
-Only one SnapIt process runs per data directory, so the tray icon and global hotkeys are never duplicated. A second launch without flags simply exits; `--capture` / `--settings` / `--history` are forwarded to the running instance through `snapit.request` in the data directory and executed there (within about 50 ms) instead of being silently dropped. The login item's `--background` launch has no request and does not open another window.
+Only one SnapIt process runs per data directory, so the tray icon and global hotkeys are never duplicated. A second launch without flags simply exits; `--capture` / `--settings` / `--history` / `--draw` are forwarded to the running instance through `snapit.request` in the data directory and executed there (within about 50 ms) instead of being silently dropped. The login item's `--background` launch has no request and does not open another window.
 
 ### Capturing
 
@@ -118,8 +120,8 @@ With no selection, hovering highlights the window under the cursor; with element
 1. Press the scrolling screenshot shortcut (`⌥⇧S` / `Alt+Shift+S` by default), choose **Scrolling Screenshot** in the tray, or click the scroll capture button on the selection overlay toolbar (single-display, single-region selections only).
 2. The overlay immediately switches to a click-through live border while opening a compact floating control bar and a live long-image preview (togglable from the bar or in Settings). Scroll manually with the mouse wheel or trackpad in either direction, or click the control bar's Up / Down buttons to auto-scroll in that direction. While auto-scroll is active, click the other direction to switch; `Space` toggles the current direction. Sustained reverse manual scrolling takes over and stops auto-scroll, as does reaching the current boundary. There is no fixed pixel-height limit.
 3. The stitcher ignores scrollbar margins, automatically keeps textured sticky headers and footers only once (never misclassifying blank whitespace), and cuts seams near the middle of overlap bands. If you scroll too fast or hit a blank low-texture stretch, the live outline switches to a warning color, prompts you to slow down and pauses stitching until you scroll back into overlap.
-4. Choose **Annotate in the scrolling region** to pause scrolling and draw directly in the real selection with rectangle, arrow, line, pen, mosaic, text and numbered-step tools, including undo, deletion and style controls. **Done** restores the previous auto-scroll direction; a manually paused capture stays paused. Prepending content or resizing fixed bars keeps existing annotation anchors attached to their content. The live preview remains read-only. The control bar provides **Reset**, **auto-scroll direction**, **Live Preview**, and direct **Copy** (`Enter`), **Save** (`⌘S` / `Ctrl+S`), **Pin** and **OCR** actions. Press `E` for the **Long-Image Editor**; `Esc` or Cancel discards the capture.
-5. **Long-image editor**: lazily loads visible GPU tiles under a byte budget, with draggable top/bottom trim handles, all 7 annotation tools, wheel zoom plus `Fit width` / `100%`, and direct Copy / Save / Pin / OCR actions.
+4. Choose **Annotate in the scrolling region** to pause scrolling and draw directly in the real selection with rectangle, arrow, line, pen, highlighter, mosaic, text and numbered-step tools, including undo, deletion and style controls. **Done** restores the previous auto-scroll direction; a manually paused capture stays paused. Prepending content or resizing fixed bars keeps existing annotation anchors attached to their content. The live preview remains read-only. The control bar provides **Reset**, **auto-scroll direction**, **Live Preview**, and direct **Copy** (`Enter`), **Save** (`⌘S` / `Ctrl+S`), **Pin** and **OCR** actions. Press `E` for the **Long-Image Editor**; `Esc` or Cancel discards the capture.
+5. **Long-image editor**: lazily loads visible GPU tiles under a byte budget, with draggable top/bottom trim handles, all 8 annotation tools, wheel zoom plus `Fit width` / `100%`, and direct Copy / Save / Pin / OCR actions.
 
 <p align="center">
   <img src="assets/screenshots/en/scrolling.png" width="820" alt="Live scrolling capture preview and control bar">
@@ -140,6 +142,7 @@ Once a region is selected, annotation tools appear on the left of the toolbar:
 | Rectangle | Line width 2 / 4 / 8 px |
 | Arrow | Line width 2 / 4 / 8 px |
 | Pen | Freehand |
+| Highlighter | Wide translucent freehand stroke |
 | Mosaic | Real pixelation; no color |
 | Text | Click to place, then type; `Enter` confirms, `Esc` cancels |
 | Step | Places numbered circles 1, 2, 3… |
@@ -149,7 +152,7 @@ Once a region is selected, annotation tools appear on the left of the toolbar:
 </p>
 <p align="center"><sub>Rectangle, arrow, pen, mosaic, text and step annotations, with color and line width</sub></p>
 
-Everything except mosaic takes a color; rectangle, arrow and pen also take a line width. Undo and clear buttons sit on the same toolbar, which can be dragged and stays where you drop it. Annotations live on the frozen screenshot: copy, save and pin bake them into the image, while OCR and recording use the unannotated selection. Watermarks sit above annotations, and Copy, Save, Pin and the history original share one frozen composed result.
+Everything except mosaic takes a color; rectangle, arrow, pen and highlighter also take a line width. The annotation you just drew (or the one you click) stays selected: changing the color or size restyles it, and the next annotation of that tool uses the same style. The mouse wheel changes the size while you annotate (up is bigger); where the wheel scrolls (the image editor, scroll annotation), use `Alt` + wheel, which works in every annotation view, Draw on Screen included. Undo and clear buttons sit on the same toolbar, which can be dragged and stays where you drop it. Annotations live on the frozen screenshot: copy, save and pin bake them into the image, while OCR and recording use the unannotated selection. Watermarks sit above annotations, and Copy, Save, Pin and the history original share one frozen composed result.
 
 ### Watermarks
 
@@ -194,10 +197,31 @@ Choose the language of the text in your captures in **Settings → Text Recognit
 </p>
 <p align="center"><sub>Results panel: a result is copied automatically and can be copied again</sub></p>
 
+### Draw on screen
+
+Draw over the live desktop, with no screenshot involved: for a stream, a screen share, a lesson or a recording.
+
+1. Press `⌥⇧D` / `Alt+Shift+D`, choose **Draw on Screen** in the tray, or launch `snapit --draw` (handy for a Stream Deck button). Every display gets a transparent canvas and a one-row toolbar opens at the top of the display under the pointer: the same bar as when annotating a screenshot, with the colors as swatches next to the size.
+2. **Drawing** mode: the canvases take the mouse. Pick pen, highlighter, arrow, line, rectangle, text, numbered steps or the laser pointer, a color and a size on the toolbar. As in screenshot annotation, the last thing you drew stays selected until you draw something else or pick another tool: changing the color or size (also with the mouse wheel over the screen) restyles it, and the next one uses the same style.
+3. Pick the **pointer**, the first tool on the toolbar (or press `Esc` on a canvas, or the same shortcut again), for **click-through** mode: the strokes stay on screen, but clicks, scrolling and the keyboard go to the apps underneath. The highlighted tool always shows which mode you are in. The shortcut switches back to the last drawing tool, and focus returns to the app you were using.
+4. Strokes stay until you undo (`⌘Z` / `Ctrl+Z`, or the toolbar) or clear them; Clear can be undone too. Undo follows the order you drew across displays, and numbered steps keep counting from one display to the next. The **laser pointer** never leaves a mark: its trail fades out about two seconds after it is drawn.
+5. Close the toolbar (×) or choose **Stop Drawing on Screen** in the tray to finish. The strokes are discarded.
+
+Shapes cannot be picked or moved here, and the selection of the last one is never shown, so no handles or outlines ever end up in a stream; restyling the last stroke, undo and clear are the way to correct. The toolbar can be dragged and remembers its place per display while SnapIt runs.
+
+What sees the strokes:
+
+- **OBS and other streaming apps**: use **Display Capture** (screen capture). A window capture of another app does not include windows drawn over it.
+- **SnapIt recordings**: strokes are recorded, including the laser fading out; the toolbar is not. Drawing can start before or during a recording.
+- **SnapIt screenshots**: what you see is what you get. Starting a capture finishes any text being typed, switches to click-through and freezes the strokes with the screen; the toolbar stays out.
+- **Scrolling screenshots** keep the canvases out of the stitched page; drawing is paused (click-through) until the scroll capture ends.
+
+Plugging in or removing a display, changing its resolution and waking from sleep switch to click-through and move the canvases to the new layout, keeping their strokes.
+
 ### Video / animation recording (GIF / APNG)
 
 1. Press the animation or video shortcut, choose Record Animation or Record Video in the tray, or click the matching overlay toolbar button. Every animation entry uses the GIF or APNG format selected in **Settings → Recording → Animation format**, defaulting to GIF.
-2. Recording starts as soon as the region is committed: an outline frames the selection (it sits just outside the captured area, so it never appears in the recording) and a control bar beside it shows the elapsed time and, when set, the duration limit. The bar has three icon-only buttons — pause / resume, cancel and stop (hover for a tooltip); it can be dragged and stays where you drop it. SnapIt's own windows never appear in the recording, so dropping it over the selection is fine.
+2. Recording starts as soon as the region is committed: an outline frames the selection (it sits just outside the captured area, so it never appears in the recording) and a control bar beside it shows the elapsed time and, when set, the duration limit. The bar has three icon-only buttons — pause / resume, cancel and stop (hover for a tooltip); it can be dragged and stays where you drop it. SnapIt's own windows never appear in the recording, so dropping it over the selection is fine; the only exception is the canvases of [Draw on screen](#draw-on-screen), whose strokes are recorded on purpose.
 3. `Space` pauses or resumes: paused frames are not encoded, and the paused stretch is left out of both the file's timeline and the duration limit. Any global shortcut, the bar's stop icon (or `Enter`), or reaching the limit ends and saves the recording; the bar then shows the selected format while encoding. When a shortcut stopped it, that shortcut's action starts automatically after encoding. `Esc` or the cancel icon discards the recording outright: no file, no history entry, no clipboard write.
 4. When encoding finishes, the file is saved automatically to the default save directory as `SnapIt <date> <time>.gif`, `.png` (APNG) or `.mp4`, added to history, and a notification shows the path, frame count and duration. GIF and APNG are copied as images (APNG as PNG data); MP4 is copied as a file — ready to paste right away.
 
@@ -250,7 +274,7 @@ The history panel has **All / Screenshots / Recordings** filters at the top; the
 | Page | Options |
 | --- | --- |
 | General | Theme (follow system / light / dark), launch at login, automatic update checks |
-| Shortcuts | Global shortcuts for capture, scrolling screenshot, text recognition, GIF and video recording |
+| Shortcuts | Global shortcuts for capture, scrolling screenshot, text recognition, GIF and video recording, and drawing on screen |
 | Capture | Default save directory, image format (PNG / JPEG), JPG quality, window snapping, element snapping, dim mask strength, selection drop shadow, and scrolling capture options (auto-scroll speed, live preview) |
 | Watermark | One watermark dropdown per output (including "Don't use"), Manage button and designer template bar (switch / new / duplicate / rename / delete), rotation / scale / opacity, placement / margins / tiling / spacing, image import, instant preview |
 | Recording | Animation format (GIF / APNG), GIF / APNG and MP4 frame rates, MP4 target bitrate, maximum duration, cursor, click effects and style, HDR recording |
@@ -282,6 +306,8 @@ Global shortcuts are listed above and can be changed in settings. The following 
 | Pause / resume while recording | <kbd>Space</kbd> | <kbd>Space</kbd> |
 | Stop and save while recording | <kbd>Enter</kbd> | <kbd>Enter</kbd> |
 | Discard while recording | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
+| Drawing on screen: undo | <kbd>⌘Z</kbd> | <kbd>Ctrl+Z</kbd> |
+| Drawing on screen: switch to click-through | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
 | Toggle auto-scroll in the current direction | <kbd>Space</kbd> | <kbd>Space</kbd> |
 | Finish scrolling capture (copy / save / edit) | <kbd>Enter</kbd> / <kbd>⌘S</kbd> / <kbd>E</kbd> | <kbd>Enter</kbd> / <kbd>Ctrl+S</kbd> / <kbd>E</kbd> |
 | Cancel scrolling capture | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
@@ -339,6 +365,7 @@ cargo run -p snapit                      # tray + global shortcuts only
 cargo run -p snapit -- --capture         # start and capture immediately
 cargo run -p snapit -- --settings        # open the settings window
 cargo run -p snapit -- --history         # open the history window
+cargo run -p snapit -- --draw            # start drawing on screen (or switch its mode)
 cargo run -p snapit -- --background      # login launch (same tray-only mode)
 ```
 
@@ -363,7 +390,7 @@ crates/
 └── app       # snapit: gpui-kit UI, tray, global shortcuts, selection overlays, annotations, long-image editor, pins, control bars
 ```
 
-Main modules in `crates/app`: `controller.rs` (the global workflow), `session.rs` (frozen frames and selection), `overlay.rs` (selection UI and toolbar), `annotate.rs` (annotation model and baking), `scroll_bar.rs` (scrolling control bar and live preview), `image_editor.rs` (image crop and annotation editor), `pin.rs`, `recording_bar.rs`, `tray.rs`, `settings*`, `history*`, `hotkey.rs`, `permissions*`, `appearance.rs` and `autostart.rs`.
+Main modules in `crates/app`: `controller.rs` (the global workflow), `session.rs` (frozen frames and selection), `overlay.rs` (selection UI and toolbar), `annotate.rs` (annotation model and baking), `scroll_bar.rs` (scrolling control bar and live preview), `image_editor.rs` (image crop and annotation editor), `live_annotate.rs` (drawing on screen), `native_window.rs` (platform window flags), `pin.rs`, `recording_bar.rs`, `tray.rs`, `settings*`, `history*`, `hotkey.rs`, `permissions*`, `appearance.rs` and `autostart.rs`.
 
 ## macOS app bundle
 
@@ -460,7 +487,8 @@ Model lookup order: the `SNAPIT_OCR_MODELS` environment variable → `models/` n
 
 - **Element snapping** works only on macOS and Windows, and only with Accessibility permission; it also requires window snapping to be enabled.
 - **Recording** (GIF / APNG / MP4) covers the selection only and has no audio; the default limit is 0 (unlimited) and the maximum is 600 seconds. Recording entries in history use a first-frame PNG thumbnail and are pinned as that still image; videos open in the system player rather than inside the app. APNG support depends on the app receiving the PNG image data.
-- **Recording bar and cursor**: SnapIt's own windows (the selection outline and the bar) are always left out of the recording — through ScreenCaptureKit on macOS and display affinity on Windows — so the bar can sit anywhere. ScreenCaptureKit supplies the macOS cursor; because DXGI does not, Windows composites the current system cursor in SnapIt. Click detection polls the current mouse state and needs no global input hook or extra macOS permission.
+- **Recording bar and cursor**: SnapIt's own windows (the selection outline and the bar) are always left out of the recording — through ScreenCaptureKit on macOS and display affinity on Windows — so the bar can sit anywhere. Only the Draw on Screen canvases are recorded. ScreenCaptureKit supplies the macOS cursor; because DXGI does not, Windows composites the current system cursor in SnapIt. Click detection polls the current mouse state and needs no global input hook or extra macOS permission.
+- **Drawing on screen**: OBS sees the strokes through Display Capture only. On macOS the toolbar is kept out of SnapIt's own captures, but other capture apps may still show it. Strokes are discarded when drawing stops.
 - **Copying a video file**: macOS writes a file reference (pasteable); Windows falls back to copying the path as text.
 - **OCR**: the ocrs backend is Latin-only; the language setting only affects Vision and Windows.Media.Ocr.
 - **Auto-updates**: macOS asks for a download folder, saves the DMG there and reveals it in Finder; installing it (drag into `/Applications`) is left to you, because an app cannot reliably replace itself while running. A development build run from `target/debug` cannot update itself. Windows updates run `setup.exe` elevated and restart afterwards.

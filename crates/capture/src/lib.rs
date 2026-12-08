@@ -299,9 +299,13 @@ pub fn hdr_candidates() -> Vec<u32> {
 ///
 /// `hdr_monitors` is the [`hdr_candidates`] list: only those monitors are
 /// tried with an extended-range capture before the ordinary SDR freeze.
-pub fn capture_all(hdr_monitors: &[u32]) -> Result<Vec<Screenshot>> {
+///
+/// `keep` lists window numbers of this process that belong in the image (a
+/// live drawing canvas). Only the macOS HDR path needs it, because it leaves
+/// the process's windows out; the SDR freezes and Windows include them.
+pub fn capture_all(hdr_monitors: &[u32], keep: &[u32]) -> Result<Vec<Screenshot>> {
     let monitors = Monitor::all().context("failed to enumerate monitors")?;
-    let (images, mut windows) = capture_monitors(&monitors, hdr_monitors);
+    let (images, mut windows) = capture_monitors(&monitors, hdr_monitors, keep);
     // Overlay windows can already exist during the freeze, so never let this
     // process's own windows become snap targets.
     let own_pid = std::process::id();
@@ -341,6 +345,7 @@ pub fn capture_all(hdr_monitors: &[u32]) -> Result<Vec<Screenshot>> {
 fn capture_monitors(
     monitors: &[Monitor],
     hdr_monitors: &[u32],
+    keep: &[u32],
 ) -> (Vec<Result<MonitorCapture>>, Vec<WindowInfo>) {
     // A 5K frame takes long enough that multi-monitor freezes should overlap;
     // the window list is independent and runs alongside them.
@@ -351,7 +356,7 @@ fn capture_monitors(
             .map(|monitor| {
                 let display = monitor.id().ok();
                 let try_hdr = display.is_some_and(|id| hdr_monitors.contains(&id));
-                let capture = scope.spawn(move || capture_one(monitor, try_hdr));
+                let capture = scope.spawn(move || capture_one(monitor, try_hdr, keep));
                 (display, capture)
             })
             .collect();
@@ -379,12 +384,13 @@ fn capture_monitors(
 fn capture_monitors(
     monitors: &[Monitor],
     hdr_monitors: &[u32],
+    keep: &[u32],
 ) -> (Vec<Result<MonitorCapture>>, Vec<WindowInfo>) {
     let images = monitors
         .iter()
         .map(|monitor| {
             let try_hdr = monitor.id().is_ok_and(|id| hdr_monitors.contains(&id));
-            capture_one(monitor, try_hdr)
+            capture_one(monitor, try_hdr, keep)
         })
         .collect();
     (images, windows::all())
@@ -435,7 +441,9 @@ fn log_hdr_frame(hdr: &HdrImage, highlights: bool) {
     );
 }
 
-fn capture_one(monitor: &Monitor, try_hdr: bool) -> Result<MonitorCapture> {
+fn capture_one(monitor: &Monitor, try_hdr: bool, keep: &[u32]) -> Result<MonitorCapture> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = keep;
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     let _ = try_hdr;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -444,7 +452,7 @@ fn capture_one(monitor: &Monitor, try_hdr: bool) -> Result<MonitorCapture> {
         if try_hdr {
             #[cfg(target_os = "macos")]
             let captured = monitor
-                .capture_image_hdr_with_preview()
+                .capture_image_hdr_with_preview_keeping(keep)
                 .map(MonitorCapture::from_hdr_capture);
             #[cfg(target_os = "windows")]
             let captured = monitor.capture_image_hdr().map(MonitorCapture::from_hdr);
@@ -584,6 +592,7 @@ impl LiveRecorder {
             false,
             OutputSize::Native,
             DynamicRange::Sdr,
+            &[],
         )
     }
 
@@ -599,6 +608,11 @@ impl LiveRecorder {
     /// `dynamic_range` is best-effort the same way: `Hdr` asks for extended
     /// range frames where the display and platform support them, and the
     /// recorder silently delivers SDR frames otherwise.
+    ///
+    /// `kept_windows` are window numbers of this process to record anyway (a
+    /// live drawing canvas); every other window of the process is left out.
+    /// macOS only: on Windows the process's windows are captured unless they
+    /// exclude themselves.
     pub fn start_with(
         monitor_id: u32,
         region: Region,
@@ -606,6 +620,7 @@ impl LiveRecorder {
         captures_cursor: bool,
         output_size: OutputSize,
         dynamic_range: DynamicRange,
+        kept_windows: &[u32],
     ) -> Result<Self> {
         Self::start_with_tuning(
             monitor_id,
@@ -614,6 +629,7 @@ impl LiveRecorder {
             captures_cursor,
             output_size,
             dynamic_range,
+            kept_windows,
             None,
             None,
         )
@@ -627,6 +643,7 @@ impl LiveRecorder {
         captures_cursor: bool,
         output_size: OutputSize,
         dynamic_range: DynamicRange,
+        kept_windows: &[u32],
         channel_capacity: Option<usize>,
         buffer_pool: Option<FrameBufferPool>,
     ) -> Result<Self> {
@@ -643,6 +660,7 @@ impl LiveRecorder {
             // The overlay and the recording bar belong to this process; the
             // platform recorder must leave them out of the frames.
             .excludes_own_windows(true)
+            .keep_own_windows(kept_windows.iter().copied())
             .output_size(output_size)
             .dynamic_range(dynamic_range);
         if let Some(capacity) = channel_capacity {
@@ -677,6 +695,17 @@ impl LiveRecorder {
             Err(RecvTimeoutError::Timeout) => LiveFrameWait::Timeout,
             Err(RecvTimeoutError::Disconnected) => LiveFrameWait::Disconnected,
         }
+    }
+
+    /// Leave out the process's windows that are on screen now, except
+    /// `kept_windows`: windows opened after the recording started (a live
+    /// drawing toolbar) are otherwise recorded. A no-op off macOS.
+    pub fn refresh_kept_windows(&self, kept_windows: &[u32]) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        self.recorder.refresh_own_window_exclusion(kept_windows)?;
+        #[cfg(not(target_os = "macos"))]
+        let _ = kept_windows;
+        Ok(())
     }
 
     /// Stop the platform capture. Dropping the receiver also releases a

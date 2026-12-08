@@ -29,7 +29,7 @@ use snapit_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning
 use crate::annotate::{self, Tool};
 use crate::capture_toolbar::{self, ExportActionLabels};
 use crate::controller::{Controller, ScrollFinishAction};
-use crate::recording_bar::exclude_from_capture;
+use crate::native_window::exclude_from_capture;
 use crate::session;
 
 actions!(
@@ -45,7 +45,8 @@ actions!(
     ]
 );
 
-pub const SCROLL_BAR_SIZE: (f32, f32) = (586., 36.);
+/// Fits the `Tool::CAPTURE` annotation tools; each toolbar button adds 32 px.
+pub const SCROLL_BAR_SIZE: (f32, f32) = (618., 36.);
 const SCROLL_BAR_WARNING_HEIGHT: f32 = 28.;
 pub const SCROLL_BAR_EXPANDED_HEIGHT: f32 = SCROLL_BAR_SIZE.1 + SCROLL_BAR_WARNING_HEIGHT;
 pub const PREVIEW_WINDOW_WIDTH: f32 = 280.;
@@ -238,12 +239,7 @@ pub struct ScrollBar {
 }
 
 fn drag_window(window: &mut Window) {
-    #[cfg(target_os = "macos")]
-    window.start_window_move();
-    #[cfg(target_os = "windows")]
-    crate::recording_bar::native_drag(window);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
+    crate::native_window::begin_drag(window);
 }
 
 /// Unified scrolling-capture control bar card shared by the floating
@@ -296,9 +292,11 @@ pub(crate) fn render_scroll_bar_card(
         capture_toolbar::append_annotation_tools(
             Toolbar::new(SharedString::from(format!("{id_prefix}-actions"))).p_0(),
             id_prefix,
+            &Tool::CAPTURE,
             active_tool,
             can_undo,
             !can_export,
+            None,
             theme,
             on_select_tool,
             move |_, _, cx| {
@@ -405,13 +403,10 @@ pub(crate) fn render_scroll_bar_card(
         },
     );
 
-    v_flex()
+    capture_toolbar::toolbar_card(theme)
+        .flex()
+        .flex_col()
         .w(px(SCROLL_BAR_SIZE.0))
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
         .child(
             h_flex()
                 .w_full()
@@ -625,8 +620,12 @@ fn desired_preview_request(
         let viewport_rows = (viewport_height / logical_per_source).ceil().max(1.0) as u32;
         (0, viewport_rows.saturating_mul(3).max(1), true)
     } else {
-        let (start, rows) =
-            preview_tile_range(target_top, viewport_height, logical_per_source, display_height);
+        let (start, rows) = preview_tile_range(
+            target_top,
+            viewport_height,
+            logical_per_source,
+            display_height,
+        );
         (start, rows, false)
     }
 }
@@ -753,12 +752,7 @@ impl ScrollPreview {
     }
 
     fn drag(&mut self, window: &mut Window) {
-        #[cfg(target_os = "macos")]
-        window.start_window_move();
-        #[cfg(target_os = "windows")]
-        crate::recording_bar::native_drag(window);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = window;
+        crate::native_window::begin_drag(window);
     }
 
     fn content_width(&self) -> f32 {
