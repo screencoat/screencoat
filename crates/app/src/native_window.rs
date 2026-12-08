@@ -8,7 +8,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{App, DisplayId, Window};
+use gpui_kit::{App, Bounds, DisplayId, Pixels, Window};
 
 /// macOS window levels, lowest first. GPUI's `PopUp` default (pins, the
 /// recording bar, the scroll bar, the live drawing toolbar) sits at 101,
@@ -200,6 +200,82 @@ pub(crate) fn remove_window_border(window: &mut Window) {
     }
     #[cfg(not(target_os = "windows"))]
     let _ = window;
+}
+
+/// Drop the shadow Windows draws around a popup window: around a window with
+/// transparent room beside its content it shows as a grey box.
+pub(crate) fn remove_window_shadow(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMNCRP_DISABLED, DWMWA_NCRENDERING_POLICY, DwmSetWindowAttribute,
+        };
+
+        let Some(hwnd) = win::hwnd(window) else {
+            return;
+        };
+        let policy = DWMNCRP_DISABLED;
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY as u32,
+                (&raw const policy).cast(),
+                size_of_val(&policy) as u32,
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
+/// Limit the part of the window that takes the mouse (and is shown) to
+/// `area`, in window coordinates; `None` gives the whole window back. Windows
+/// gives a window every click on its rectangle, transparent pixels included,
+/// so a window with transparent room beside its content sets the content as
+/// its region. Nothing to do elsewhere: macOS hit-tests a window that is not
+/// opaque by its pixels.
+pub(crate) fn set_hit_area(window: &mut Window, area: Option<Bounds<Pixels>>) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, SetWindowRgn};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+        let Some(hwnd) = win::hwnd(window) else {
+            return;
+        };
+        let scale = window.scale_factor();
+        let device = |value: Pixels| (value.as_f32() * scale).round() as i32;
+        unsafe {
+            let region = match area {
+                None => std::ptr::null_mut(),
+                Some(area) => {
+                    // The region is relative to the window rectangle, which
+                    // includes GPUI's invisible resize borders.
+                    let mut frame = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    let mut client = POINT { x: 0, y: 0 };
+                    GetWindowRect(hwnd, &mut frame);
+                    ClientToScreen(hwnd, &mut client);
+                    let (dx, dy) = (client.x - frame.left, client.y - frame.top);
+                    CreateRectRgn(
+                        dx + device(area.left()),
+                        dy + device(area.top()),
+                        dx + device(area.right()),
+                        dy + device(area.bottom()),
+                    )
+                }
+            };
+            // The system owns the region from here on.
+            SetWindowRgn(hwnd, region, 1);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, area);
 }
 
 /// The display under the mouse pointer, as a GPUI display id.

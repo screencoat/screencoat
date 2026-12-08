@@ -29,10 +29,10 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, CursorStyle, DisplayId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, Size, Styled as _,
-    Subscription, UTF16Selection, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, canvas, div, point, prelude::FluentBuilder as _, px,
-    size,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, Size,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UTF16Selection, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div,
+    point, prelude::FluentBuilder as _, px, size,
 };
 use snapit_store::{AnnotationConfig, AnnotationStyle};
 
@@ -44,14 +44,19 @@ use crate::capture_toolbar;
 use crate::native_window::{self, FocusTarget};
 use crate::settings::AppSettings;
 
-/// Toolbar window size in logical px: two rows (mode, tools and actions; then
-/// the tool's name, colour swatches and size). The window is exactly the card,
-/// so no transparent margin exposes the system window border.
-/// The toolbar window is exactly the size of its single-row card (transparent
-/// pixels would still take clicks on Windows). This is the first guess; the
-/// toolbar measures its row and corrects the window once (see
-/// `LiveToolbar::fit_window`).
-pub const LIVE_TOOLBAR_SIZE: (f32, f32) = (720., 36.);
+/// The toolbar card's size in logical px, a first guess: the toolbar measures
+/// its row and fits the window to it (see `LiveToolbar::fit_window`).
+pub const LIVE_TOOLBAR_SIZE: (f32, f32) = (686., 34.);
+/// Transparent room around the card inside the toolbar window: its shadow on
+/// the sides and above, and below it the tooltips, which GPUI draws inside
+/// the window. Only the card and its shadow take the mouse, unless the pointer
+/// is on the card (see `LiveToolbar::apply_hit_area`).
+const CARD_INSET_X: f32 = 6.;
+const CARD_INSET_TOP: f32 = 2.;
+const CARD_INSET_BOTTOM: f32 = 40.;
+/// The card's shadow below it, inside `CARD_INSET_BOTTOM`.
+const CARD_SHADOW_BELOW: f32 = 6.;
+/// The card's distance from the top of the display.
 const TOOLBAR_MARGIN: f32 = 12.;
 const CANVAS_CONTEXT: &str = "SnapItLiveCanvas";
 /// Display changes arrive in bursts (resolution, arrangement, wake); one
@@ -813,37 +818,48 @@ fn display_key(display: &dyn gpui_kit::PlatformDisplay) -> String {
         .unwrap_or_else(|_| format!("{:?}", display.id()))
 }
 
-/// Top centre of the display under the pointer, or where the user left it.
+/// The card's offset inside the toolbar window.
+fn card_offset() -> Point<Pixels> {
+    point(px(CARD_INSET_X), px(CARD_INSET_TOP))
+}
+
+/// The toolbar window's size for a card of `card` size.
+fn toolbar_window_size(card: Size<Pixels>) -> Size<Pixels> {
+    size(
+        card.width + px(2. * CARD_INSET_X),
+        card.height + px(CARD_INSET_TOP + CARD_INSET_BOTTOM),
+    )
+}
+
+/// The toolbar window with its card at the top centre of the display under
+/// the pointer, or where the user left it.
 fn toolbar_bounds(display: &dyn gpui_kit::PlatformDisplay, cx: &App) -> Bounds<Pixels> {
-    let bar = size(px(LIVE_TOOLBAR_SIZE.0), px(LIVE_TOOLBAR_SIZE.1));
+    let card = size(px(LIVE_TOOLBAR_SIZE.0), px(LIVE_TOOLBAR_SIZE.1));
     let visible = display.visible_bounds();
     let remembered = cx
         .try_global::<ToolbarPlacements>()
         .and_then(|placements| placements.0.get(&display_key(display)).copied())
-        .map(|offset| display.bounds().origin + offset);
+        .map(|offset| display.bounds().origin + offset + card_offset());
     let origin = remembered.unwrap_or_else(|| {
         point(
-            visible.origin.x + (visible.size.width - bar.width) / 2.,
+            visible.origin.x + (visible.size.width - card.width) / 2.,
             visible.origin.y + px(TOOLBAR_MARGIN),
         )
     });
-    // Keep it fully inside the usable area, e.g. after a resolution change.
-    let max_x = visible.origin.x + (visible.size.width - bar.width).max(px(0.));
-    let max_y = visible.origin.y + (visible.size.height - bar.height).max(px(0.));
-    Bounds::new(
-        point(
-            origin.x.clamp(visible.origin.x, max_x),
-            origin.y.clamp(visible.origin.y, max_y),
-        ),
-        bar,
-    )
+    // Keep the card fully inside the usable area, e.g. after a resolution
+    // change; the transparent room around it may stick out.
+    let max_x = visible.origin.x + (visible.size.width - card.width).max(px(0.));
+    let max_y = visible.origin.y + (visible.size.height - card.height).max(px(0.));
+    let card_origin = point(
+        origin.x.clamp(visible.origin.x, max_x),
+        origin.y.clamp(visible.origin.y, max_y),
+    );
+    Bounds::new(card_origin - card_offset(), toolbar_window_size(card))
 }
 
-/// The toolbar's window and its view. A plain window, without gpui-kit's
-/// `Root`: `Root` paints the theme background behind the card's rounded
-/// corners, and the tooltips it enables would be squeezed onto the bar itself
-/// in a window exactly the bar's size. The buttons keep their names as
-/// accessibility labels.
+/// The toolbar's window and its style controls. The window root is gpui-kit's
+/// `Root` (tooltips, the theme's font) with a transparent background, so the
+/// card is all that shows.
 #[derive(Clone)]
 struct ToolbarWindow {
     window: AnyWindowHandle,
@@ -872,18 +888,22 @@ fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<ToolbarWi
         ..Default::default()
     };
     let session = session.clone();
-    let mut style_controls = None;
-    let window = cx
-        .open_window(options, |window, cx| {
-            let toolbar = cx.new(|cx| LiveToolbar::new(session, window, cx));
-            style_controls = Some(toolbar.read(cx).style_controls.clone());
-            toolbar
+    let (window, view) = gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| LiveToolbar::new(session, window, cx))
+    })
+    .inspect_err(|err| log::error!("live annotation: failed to open the toolbar: {err:#}"))
+    .ok()?;
+    window
+        .update(cx, |_, window, cx| {
+            gpui_kit::base::Root::update(window, cx, |root, _, cx| {
+                root.style().background = Some(gpui_kit::transparent_black().into());
+                cx.notify();
+            });
         })
-        .inspect_err(|err| log::error!("live annotation: failed to open the toolbar: {err:#}"))
-        .ok()?;
+        .ok();
     Some(ToolbarWindow {
-        window: window.into(),
-        style_controls: style_controls?,
+        window,
+        style_controls: view.read(cx).style_controls.clone(),
     })
 }
 
@@ -1285,6 +1305,10 @@ pub struct LiveToolbar {
     /// The window size the row last asked for, so it is corrected only once
     /// per change.
     fitted: Option<Size<Pixels>>,
+    /// Whether the pointer is on the card.
+    card_hovered: bool,
+    /// The part of the window that last took the mouse (`None`: all of it).
+    hit_area: Option<Option<Bounds<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1292,6 +1316,8 @@ impl LiveToolbar {
     fn new(session: Entity<LiveSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         native_window::exclude_from_capture(window);
         native_window::make_non_activating(window);
+        native_window::remove_window_border(window);
+        native_window::remove_window_shadow(window);
         #[cfg(target_os = "macos")]
         crate::native_window::macos::set_collection_behavior(window);
         let (defaults, tool) = {
@@ -1325,35 +1351,60 @@ impl LiveToolbar {
             style_controls,
             measured: Rc::new(Cell::new(None)),
             fitted: None,
+            card_hovered: false,
+            hit_area: None,
             _subscriptions: subscriptions,
         }
     }
 
     /// Size the window to the row it laid out: `LIVE_TOOLBAR_SIZE` is only a
-    /// guess, and a window wider or taller than the card would show an empty
-    /// strip (and, on Windows, swallow clicks there).
+    /// guess, and the card has to sit at the same offset from every edge.
     fn fit_window(&mut self, window: &mut Window) {
         let Some(row) = self.measured.get() else {
             return;
         };
         // The card's 1 px border on each side.
-        let wanted = size(
+        let wanted = toolbar_window_size(size(
             (row.size.width + px(2.)).ceil(),
             (row.size.height + px(2.)).ceil(),
-        );
+        ));
         let current = window.bounds().size;
-        if self.fitted == Some(wanted) || current == wanted {
-            self.fitted = Some(wanted);
-            return;
+        if self.fitted != Some(wanted) && current != wanted {
+            log::info!(
+                "live annotation: toolbar row {:?} -> window {:?} (was {:?})",
+                row.size,
+                wanted,
+                current
+            );
+            window.resize(wanted);
         }
-        log::info!(
-            "live annotation: toolbar row {:?} -> window {:?} (was {:?})",
-            row.size,
-            wanted,
-            current
-        );
         self.fitted = Some(wanted);
-        window.resize(wanted);
+        self.apply_hit_area(wanted, row.size.height + px(2.), window);
+    }
+
+    /// Windows gives the whole window rectangle the mouse, transparent room
+    /// included. Only the card and its shadow take it, then, and the tooltip
+    /// room below only while the pointer is on the card, where the tooltips
+    /// come from.
+    fn apply_hit_area(
+        &mut self,
+        window_size: Size<Pixels>,
+        card_height: Pixels,
+        window: &mut Window,
+    ) {
+        let area = (!self.card_hovered).then(|| {
+            Bounds::new(
+                point(px(0.), px(0.)),
+                size(
+                    window_size.width,
+                    px(CARD_INSET_TOP) + card_height + px(CARD_SHADOW_BELOW),
+                ),
+            )
+        });
+        if self.hit_area != Some(area) {
+            self.hit_area = Some(area);
+            native_window::set_hit_area(window, area);
+        }
     }
 }
 
@@ -1465,13 +1516,18 @@ impl Render for LiveToolbar {
         );
 
         let measured = self.measured.clone();
-        // The same card and row as every other annotation toolbar. It fills
-        // the window, which `fit_window` keeps at the row's size.
-        capture_toolbar::toolbar_card(&theme)
+        // The same card and row as every other annotation toolbar, at a fixed
+        // offset in a transparent window that `fit_window` keeps at the row's
+        // size plus the room for the shadow and tooltips.
+        let card = capture_toolbar::toolbar_card(&theme)
             .id("live-toolbar")
-            .size_full()
-            .flex()
-            .items_center()
+            .flex_none()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.card_hovered != *hovered {
+                    this.card_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
             .child(
                 div().relative().flex_none().child(toolbar).child(
                     canvas(
@@ -1482,7 +1538,14 @@ impl Render for LiveToolbar {
                     .inset_0()
                     .size_full(),
                 ),
-            )
+            );
+        div()
+            .size_full()
+            .flex()
+            .items_start()
+            .pl(px(CARD_INSET_X))
+            .pt(px(CARD_INSET_TOP))
+            .child(card)
     }
 }
 
