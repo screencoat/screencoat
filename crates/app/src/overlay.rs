@@ -1382,6 +1382,7 @@ impl OverlayView {
                                     Some(current),
                                     can_undo,
                                     false,
+                                    None,
                                     &theme,
                                     move |tool, _, _, cx| {
                                         select_overlay.update(cx, |this, cx| {
@@ -1534,31 +1535,21 @@ impl OverlayView {
                 });
                 let style_offset = style_origin - origin;
                 this.child(
-                    capture_toolbar::toolbar_card(&theme)
-                        .absolute()
-                        .h(px(STYLE_ROW_HEIGHT))
-                        .left(style_offset.x)
-                        .top(style_offset.y)
-                        .occlude()
-                        .cursor_default()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            canvas(
-                                move |bounds, _, _| style_bounds.set(Some(bounds)),
-                                |_, _, _, _| (),
-                            )
-                            .absolute()
-                            .inset_0()
-                            .size_full(),
-                        )
-                        .child(self.style_controls.read(cx).render_bar(
+                    capture_toolbar::style_card(
+                        &theme,
+                        Some(style_bounds),
+                        self.style_controls.read(cx).render_bar(
                             "sel-style",
                             active_tool,
                             style_size,
                             on_delete,
                             &theme,
-                        )),
+                        ),
+                    )
+                    .absolute()
+                    .h(px(STYLE_ROW_HEIGHT))
+                    .left(style_offset.x)
+                    .top(style_offset.y),
                 )
             })
     }
@@ -2163,31 +2154,21 @@ impl OverlayView {
                 controller.update(cx, |controller, cx| controller.delete_scroll_annotation(cx));
             })
         });
-        let style_card = capture_toolbar::toolbar_card(&theme)
-            .absolute()
-            .h(px(STYLE_ROW_HEIGHT))
-            .left(style_offset.x)
-            .top(style_offset.y)
-            .occlude()
-            .cursor_default()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(
-                canvas(
-                    move |bounds, _, _| style_bounds.set(Some(bounds)),
-                    |_, _, _, _| (),
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
-            .child(self.style_controls.read(cx).render_bar(
+        let style_card = capture_toolbar::style_card(
+            &theme,
+            Some(style_bounds),
+            self.style_controls.read(cx).render_bar(
                 "scroll-ann-style",
                 active,
                 style.size,
                 on_delete,
                 &theme,
-            ));
+            ),
+        )
+        .absolute()
+        .h(px(STYLE_ROW_HEIGHT))
+        .left(style_offset.x)
+        .top(style_offset.y);
         let bar_card = crate::scroll_bar::render_scroll_bar_card(
             controller.clone(),
             &snap,

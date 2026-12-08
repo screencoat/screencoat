@@ -296,6 +296,7 @@ pub(crate) fn render_scroll_bar_card(
             active_tool,
             can_undo,
             !can_export,
+            None,
             theme,
             on_select_tool,
             move |_, _, cx| {
@@ -402,13 +403,10 @@ pub(crate) fn render_scroll_bar_card(
         },
     );
 
-    v_flex()
+    capture_toolbar::toolbar_card(theme)
+        .flex()
+        .flex_col()
         .w(px(SCROLL_BAR_SIZE.0))
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .text_color(theme.popover_foreground)
         .child(
             h_flex()
                 .w_full()

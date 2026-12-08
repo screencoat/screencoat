@@ -1556,6 +1556,7 @@ impl Render for ImageEditorView {
                                     },
                                     can_undo,
                                     false,
+                                    None,
                                     &theme,
                                     move |tool, _, _, cx| {
                                         select_view.update(cx, |this, cx| {
@@ -2257,27 +2258,17 @@ impl Render for ImageEditorView {
                                     .absolute()
                                     .top_2()
                                     .left(style_left)
-                                    .child(
-                                        capture_toolbar::toolbar_card(&theme)
-                                            .occlude()
-                                            .cursor_default()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .child(self.style_controls.read(cx).render_bar(
-                                                "ed-style",
-                                                active,
-                                                style.size,
-                                                on_delete,
-                                                &theme,
-                                            )),
-                                    ),
+                                    .child(capture_toolbar::style_card(
+                                        &theme,
+                                        None,
+                                        self.style_controls.read(cx).render_bar(
+                                            "ed-style",
+                                            active,
+                                            style.size,
+                                            on_delete,
+                                            &theme,
+                                        ),
+                                    )),
                             )
                         },
                     )

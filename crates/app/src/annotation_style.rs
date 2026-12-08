@@ -5,6 +5,7 @@
 //! The host owns the layer; this component only reports what the user did
 //! ([`StyleEvent`]) and when the edited defaults should be saved.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::{
@@ -19,7 +20,7 @@ use gpui_kit::{
 use snapit_store::{AnnotationConfig, AnnotationTool};
 
 use crate::annotate::{Style, Tool};
-use crate::capture_toolbar::{self, DeleteHandler};
+use crate::capture_toolbar::{self, ColorControl, ColorPickHandler, DeleteHandler};
 use crate::settings::AppSettings;
 
 /// Palette and slider drags emit a change per frame; only the settled value is
@@ -201,18 +202,44 @@ impl StyleControls {
         )
     }
 
+    /// The same style section inline in a toolbar row, with the palette as
+    /// swatches instead of the picker popover (live drawing, whose window is
+    /// exactly the size of its toolbar).
+    pub fn render_inline(
+        this: &Entity<Self>,
+        id_prefix: &'static str,
+        tool: Tool,
+        size_value: f32,
+        theme: &Theme,
+        cx: &App,
+    ) -> Div {
+        let controls = this.read(cx);
+        let on_pick: ColorPickHandler = {
+            let this = this.clone();
+            Rc::new(move |color, _, _, cx| {
+                this.update(cx, |controls, cx| controls.choose_color(color, cx));
+            })
+        };
+        capture_toolbar::render_style_section(
+            id_prefix,
+            tool,
+            size_value,
+            ColorControl::Swatches {
+                current: controls.color_shown,
+                on_pick,
+            },
+            &controls.size_sliders[tool.key().index()],
+            theme,
+        )
+    }
+
     /// A colour picked outside the colour picker, e.g. from a row of swatches.
     /// Persists like a picker change.
-    pub fn choose_color(&mut self, color: u32, cx: &mut Context<Self>) {
+    fn choose_color(&mut self, color: u32, cx: &mut Context<Self>) {
         self.color_shown = color;
         cx.emit(StyleEvent::Color(color));
         self.note_edit(cx);
         self.schedule_persist(cx);
-    }
-
-    /// The size slider of `tool`, for hosts that lay out their own style row.
-    pub fn size_slider(&self, tool: Tool) -> &Entity<SliderState> {
-        &self.size_sliders[tool.key().index()]
     }
 
     /// Close the colour picker's popover, e.g. when the hosting toolbar goes away.

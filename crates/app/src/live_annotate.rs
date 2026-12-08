@@ -18,20 +18,21 @@
 //! canvas never updates the session synchronously; it defers (`cx.defer`).
 //! Windows are opened and closed in deferred callbacks as well.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::{
-    ActiveTheme as _, IconName, Theme, h_flex, slider::Slider, toolbar::Toolbar, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, IconName, toolbar::Toolbar};
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Bounds, Context, CursorStyle, DisplayId, ElementInputHandler,
-    Entity, EntityInputHandler, EventEmitter, FocusHandle, Global, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, UTF16Selection,
-    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, canvas, div, point, prelude::FluentBuilder as _, px, size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, CursorStyle, DisplayId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, Size, Styled as _,
+    Subscription, UTF16Selection, WeakEntity, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, canvas, div, point, prelude::FluentBuilder as _, px,
+    size,
 };
 use snapit_store::{AnnotationConfig, AnnotationStyle};
 
@@ -46,7 +47,11 @@ use crate::settings::AppSettings;
 /// Toolbar window size in logical px: two rows (mode, tools and actions; then
 /// the tool's name, colour swatches and size). The window is exactly the card,
 /// so no transparent margin exposes the system window border.
-pub const LIVE_TOOLBAR_SIZE: (f32, f32) = (468., 84.);
+/// The toolbar window is exactly the size of its single-row card (transparent
+/// pixels would still take clicks on Windows). This is the first guess; the
+/// toolbar measures its row and corrects the window once (see
+/// `LiveToolbar::fit_window`).
+pub const LIVE_TOOLBAR_SIZE: (f32, f32) = (720., 36.);
 const TOOLBAR_MARGIN: f32 = 12.;
 const CANVAS_CONTEXT: &str = "SnapItLiveCanvas";
 /// Display changes arrive in bursts (resolution, arrangement, wake); one
@@ -73,13 +78,6 @@ impl LiveMode {
 
     pub fn is_drawing(self) -> bool {
         self == Self::Drawing
-    }
-
-    fn label(self) -> String {
-        match self {
-            Self::Drawing => t!("live.mode.drawing").to_string(),
-            Self::PassThrough => t!("live.mode.pass_through").to_string(),
-        }
     }
 }
 
@@ -109,7 +107,7 @@ pub struct LiveSession {
     /// Per-tool styles; written to config.toml for the tools the user changed.
     defaults: AnnotationConfig,
     canvases: Vec<CanvasSlot>,
-    toolbar: Option<WindowHandle<LiveToolbar>>,
+    toolbar: Option<ToolbarWindow>,
     /// Undo groups, oldest first: the displays one edit (or one Clear) touched.
     edit_log: Vec<Vec<DisplayId>>,
     /// Who had the keyboard before Drawing took it.
@@ -178,12 +176,13 @@ impl LiveSession {
                 open_canvas(&session, display_id, bounds, None, cx);
             }
             let toolbar = open_toolbar(&session, cx);
+            let toolbar_window = toolbar.as_ref().map(|toolbar| toolbar.window);
             session.update(cx, |this, cx| {
                 this.toolbar = toolbar;
                 this.set_mode(LiveMode::Drawing, cx);
             });
-            if let Some(toolbar) = toolbar {
-                toolbar
+            if let Some(window) = toolbar_window {
+                window
                     .update(cx, |_, window, cx| {
                         native_window::after_presented_frame(window, cx, move |_, cx| {
                             session.update(cx, |_, cx| cx.emit(LiveEvent::ToolbarShown));
@@ -329,8 +328,9 @@ impl LiveSession {
     /// out of every capture already (`WDA_EXCLUDEFROMCAPTURE`).
     pub fn set_toolbar_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
-        if let Some(toolbar) = self.toolbar {
+        if let Some(toolbar) = &self.toolbar {
             toolbar
+                .window
                 .update(cx, |_, window, _| {
                     native_window::macos::set_alpha(window, if hidden { 0.0 } else { 1.0 })
                 })
@@ -497,11 +497,12 @@ impl LiveSession {
         self.closed = true;
         if let Some(toolbar) = self.toolbar.take() {
             let pending = toolbar
-                .update(cx, |toolbar, _, cx| toolbar.take_pending_style(cx))
-                .unwrap_or_default();
+                .view
+                .update(cx, |toolbar, cx| toolbar.take_pending_style(cx));
             persist_tool_defaults(&self.defaults, pending, cx);
             cx.defer(move |cx| {
                 toolbar
+                    .window
                     .update(cx, |_, window, _| native_window::close_window(window))
                     .ok();
             });
@@ -544,8 +545,9 @@ impl LiveSession {
     /// Keep the toolbar above the canvases after one was activated (Windows
     /// brings an activated topmost window to the top of the topmost band).
     fn raise_controls(&mut self, cx: &mut Context<Self>) {
-        if let Some(toolbar) = self.toolbar {
+        if let Some(toolbar) = &self.toolbar {
             toolbar
+                .window
                 .update(cx, |_, window, _| native_window::raise_topmost(window))
                 .ok();
         }
@@ -834,7 +836,18 @@ fn toolbar_bounds(display: &dyn gpui_kit::PlatformDisplay, cx: &App) -> Bounds<P
     )
 }
 
-fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<WindowHandle<LiveToolbar>> {
+/// The toolbar's window and its view. A plain window, without gpui-kit's
+/// `Root`: `Root` paints the theme background behind the card's rounded
+/// corners, and the tooltips it enables would be squeezed onto the bar itself
+/// in a window exactly the bar's size. The buttons keep their names as
+/// accessibility labels.
+#[derive(Clone)]
+struct ToolbarWindow {
+    window: AnyWindowHandle,
+    view: Entity<LiveToolbar>,
+}
+
+fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<ToolbarWindow> {
     let under = native_window::display_under_cursor();
     let displays = cx.displays();
     let display = displays
@@ -856,13 +869,19 @@ fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<WindowHan
         ..Default::default()
     };
     let session = session.clone();
-    // Plain window: `gpui_kit::open_window` would paint the theme background
-    // behind the card's rounded corners.
-    cx.open_window(options, move |window, cx| {
-        cx.new(|cx| LiveToolbar::new(session, window, cx))
+    let mut view = None;
+    let window = cx
+        .open_window(options, |window, cx| {
+            let toolbar = cx.new(|cx| LiveToolbar::new(session, window, cx));
+            view = Some(toolbar.clone());
+            toolbar
+        })
+        .inspect_err(|err| log::error!("live annotation: failed to open the toolbar: {err:#}"))
+        .ok()?;
+    Some(ToolbarWindow {
+        window: window.into(),
+        view: view?,
     })
-    .inspect_err(|err| log::error!("live annotation: failed to open the toolbar: {err:#}"))
-    .ok()
 }
 
 pub struct LiveCanvas {
@@ -1258,6 +1277,11 @@ impl EntityInputHandler for LiveCanvas {
 pub struct LiveToolbar {
     session: Entity<LiveSession>,
     style_controls: Entity<StyleControls>,
+    /// The row's laid-out bounds from the last frame.
+    measured: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The window size the row last asked for, so it is corrected only once
+    /// per change.
+    fitted: Option<Size<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1296,6 +1320,8 @@ impl LiveToolbar {
         Self {
             session,
             style_controls,
+            measured: Rc::new(Cell::new(None)),
+            fitted: None,
             _subscriptions: subscriptions,
         }
     }
@@ -1305,142 +1331,31 @@ impl LiveToolbar {
             .update(cx, |controls, _| controls.take_pending())
     }
 
-    fn render_mode_row(
-        &self,
-        mode: LiveMode,
-        tool: Tool,
-        can_undo: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let select_session = self.session.clone();
-        let undo_session = self.session.clone();
-        let clear_session = self.session.clone();
-        let tools = capture_toolbar::append_annotation_tools(
-            Toolbar::new("live-tools").p_0(),
-            "live",
-            &Tool::LIVE,
-            mode.is_drawing().then_some(tool),
-            can_undo,
-            false,
-            theme,
-            move |tool, _, _, cx| {
-                select_session.update(cx, |session, cx| session.set_tool(tool, cx));
-            },
-            move |_, _, cx| undo_session.update(cx, |session, cx| session.undo(cx)),
-            move |_, _, cx| clear_session.update(cx, |session, cx| session.clear(cx)),
+    /// Size the window to the row it laid out: `LIVE_TOOLBAR_SIZE` is only a
+    /// guess, and a window wider or taller than the card would show an empty
+    /// strip (and, on Windows, swallow clicks there).
+    fn fit_window(&mut self, window: &mut Window) {
+        let Some(row) = self.measured.get() else {
+            return;
+        };
+        // The card's 1 px border on each side.
+        let wanted = size(
+            (row.size.width + px(2.)).ceil(),
+            (row.size.height + px(2.)).ceil(),
         );
-        let (mode_icon, mode_hint) = match mode {
-            LiveMode::Drawing => (
-                LucideIcon::PencilLine,
-                t!("live.mode.switch_to_pass_through"),
-            ),
-            LiveMode::PassThrough => (LucideIcon::MousePointer2, t!("live.mode.switch_to_drawing")),
-        };
-        h_flex()
-            .h(px(36.))
-            .items_center()
-            .gap_0p5()
-            .child(
-                div()
-                    .id("live-move")
-                    .h_full()
-                    .w(px(14.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme.muted_foreground)
-                    .cursor(CursorStyle::OpenHand)
-                    .child(gpui_kit::component::Icon::new(LucideIcon::GripVertical).size_3p5())
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        cx.stop_propagation();
-                        native_window::begin_drag(window);
-                    }),
-            )
-            .child(
-                capture_toolbar::toolbar_button(
-                    "live-mode",
-                    mode_icon,
-                    mode_hint.to_string(),
-                    mode.is_drawing(),
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.update(cx, |session, cx| session.toggle(cx));
-                })),
-            )
-            .child(capture_toolbar::toolbar_divider(theme))
-            .child(tools)
-            .child(capture_toolbar::toolbar_divider(theme))
-            .child(
-                capture_toolbar::toolbar_button(
-                    "live-close",
-                    IconName::Close,
-                    t!("live.stop").to_string(),
-                    false,
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.update(cx, |session, cx| session.close(cx));
-                })),
-            )
-    }
-
-    fn render_style_row(
-        &self,
-        mode: LiveMode,
-        tool: Tool,
-        style: Style,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let controls = self.style_controls.clone();
-        let keys = crate::hotkey::label(&AppSettings::get(cx).hotkeys.live_annotation);
-        let name = t!(capture_toolbar::descriptor(tool).label_key).to_string();
-        let status = if mode.is_drawing() {
-            name
-        } else {
-            mode.label()
-        };
-        h_flex()
-            .h(px(32.))
-            .px_1()
-            .gap_2()
-            .items_center()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_xs().truncate().child(status))
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(theme.muted_foreground)
-                            .child(t!("live.toggle_hint", keys = keys).to_string()),
-                    ),
-            )
-            .child(capture_toolbar::render_swatch_row(
-                "live",
-                style.color,
-                theme,
-                move |color, _, _, cx| {
-                    controls.update(cx, |controls, cx| controls.choose_color(color, cx));
-                },
-            ))
-            .child(
-                div()
-                    .w(px(88.))
-                    .flex_none()
-                    .child(Slider::new(self.style_controls.read(cx).size_slider(tool))),
-            )
-            .child(
-                div()
-                    .w(px(36.))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(t!("overlay.size_value", value = style.size.round() as u32).to_string()),
-            )
+        let current = window.bounds().size;
+        if self.fitted == Some(wanted) || current == wanted {
+            self.fitted = Some(wanted);
+            return;
+        }
+        log::info!(
+            "live annotation: toolbar row {:?} -> window {:?} (was {:?})",
+            row.size,
+            wanted,
+            current
+        );
+        self.fitted = Some(wanted);
+        window.resize(wanted);
     }
 }
 
@@ -1455,6 +1370,17 @@ fn remember_toolbar_position(window: &mut Window, cx: &mut App) {
         .insert(key, offset);
 }
 
+/// A button label naming the live drawing shortcut too, when one is bound.
+fn with_shortcut(label: impl Into<String>, cx: &App) -> String {
+    let label = label.into();
+    let keys = crate::hotkey::label(&AppSettings::get(cx).hotkeys.live_annotation);
+    if keys.is_empty() {
+        label
+    } else {
+        format!("{label} · {keys}")
+    }
+}
+
 impl Render for LiveToolbar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (mode, tool, style) = {
@@ -1465,23 +1391,106 @@ impl Render for LiveToolbar {
         self.style_controls.update(cx, |controls, cx| {
             controls.sync(tool, style, true, window, cx)
         });
+        let entity = cx.entity();
+        window.on_next_frame(move |window, cx| {
+            entity.update(cx, |this, _| this.fit_window(window));
+        });
         let theme = cx.theme().clone();
-        v_flex()
+
+        let (mode_icon, mode_hint) = match mode {
+            LiveMode::Drawing => (
+                LucideIcon::PencilLine,
+                t!("live.mode.switch_to_pass_through"),
+            ),
+            LiveMode::PassThrough => (LucideIcon::MousePointer2, t!("live.mode.switch_to_drawing")),
+        };
+        let grip = div()
+            .id("live-move")
+            .h(px(24.))
+            .w(px(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme.muted_foreground)
+            .cursor(CursorStyle::OpenHand)
+            .child(gpui_kit::component::Icon::new(LucideIcon::GripVertical).size_3p5())
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                native_window::begin_drag(window);
+            });
+        let toolbar = Toolbar::new("live-tools")
+            .content(grip)
+            .child(
+                capture_toolbar::toolbar_button(
+                    "live-mode",
+                    mode_icon,
+                    with_shortcut(mode_hint, cx),
+                    mode.is_drawing(),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.update(cx, |session, cx| session.toggle(cx));
+                })),
+            )
+            .content(capture_toolbar::toolbar_divider(&theme));
+        let select_session = self.session.clone();
+        let undo_session = self.session.clone();
+        let clear_session = self.session.clone();
+        let toolbar = capture_toolbar::append_annotation_tools(
+            toolbar,
+            "live",
+            &Tool::LIVE,
+            mode.is_drawing().then_some(tool),
+            can_undo,
+            false,
+            Some(StyleControls::render_inline(
+                &self.style_controls,
+                "live-style",
+                tool,
+                style.size,
+                &theme,
+                cx,
+            )),
+            &theme,
+            move |tool, _, _, cx| {
+                select_session.update(cx, |session, cx| session.set_tool(tool, cx));
+            },
+            move |_, _, cx| undo_session.update(cx, |session, cx| session.undo(cx)),
+            move |_, _, cx| clear_session.update(cx, |session, cx| session.clear(cx)),
+        )
+        .content(capture_toolbar::toolbar_divider(&theme))
+        .child(
+            capture_toolbar::toolbar_button(
+                "live-close",
+                IconName::Close,
+                t!("live.stop").to_string(),
+                false,
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.session.update(cx, |session, cx| session.close(cx));
+            })),
+        );
+
+        let measured = self.measured.clone();
+        // The same card and row as every other annotation toolbar. It fills
+        // the window, which `fit_window` keeps at the row's size.
+        capture_toolbar::toolbar_card(&theme)
             .id("live-toolbar")
             .size_full()
-            .px_1()
-            .py_0p5()
-            .rounded(theme.radius)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            // Same quiet border as every other SnapIt toolbar: the accent
-            // colour is near-white in the dark theme and read as a white frame.
-            // The mode button, the highlighted tool and the status line already
-            // tell Drawing from click-through.
-            .border_1()
-            .border_color(theme.border)
-            .child(self.render_mode_row(mode, tool, can_undo, &theme, cx))
-            .child(self.render_style_row(mode, tool, style, &theme, cx))
+            .flex()
+            .items_center()
+            .child(
+                div().relative().flex_none().child(toolbar).child(
+                    canvas(
+                        move |bounds, _, _| measured.set(Some(bounds)),
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .inset_0()
+                    .size_full(),
+                ),
+            )
     }
 }
 
