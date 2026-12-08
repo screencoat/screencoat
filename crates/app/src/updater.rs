@@ -2360,6 +2360,15 @@ mod tests {
         );
     }
 
+    /// Builds made outside the release workflow (which names the repository
+    /// it runs in) check this fork's releases, not upstream's.
+    #[test]
+    fn local_builds_check_this_forks_releases() {
+        if option_env!("SNAPIT_UPDATE_REPO").is_none_or(|s| s.trim().is_empty()) {
+            assert_eq!(repo().as_deref(), Some("screencoat/snapit"));
+        }
+    }
+
     #[test]
     fn parses_update_helper_arguments() {
         assert_eq!(installer_args(["app"]), InstallerArgs::Normal);
