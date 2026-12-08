@@ -18,16 +18,16 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Bounds, Context, DisplayId, FocusHandle,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, RenderImage, ScrollEvent, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, canvas, div, img,
-    prelude::FluentBuilder as _, px, size,
+    ParentElement as _, Pixels, Point, Render, RenderImage, ScrollEvent, ScrollHandle,
+    SharedString, Size, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Task,
+    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    actions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 
 use snapit_capture::{DiskImage, ImageSource};
 
 use crate::controller::{Captured, Controller};
-use crate::export::{ExportComposition, ExportResult};
+use crate::export::ExportComposition;
 use crate::session;
 
 const CONTEXT: &str = "SnapItPin";
@@ -206,13 +206,9 @@ pub struct Placement {
 pub(crate) fn image_source(
     composition: &ExportComposition,
 ) -> std::result::Result<Arc<ImageSource>, String> {
-    let result = composition.result()?;
-    match result.as_ref() {
-        ExportResult::Sdr(image) => Ok(image.clone()),
-        // HDR pins still use the existing full SDR preview until HDR pin
-        // migration is implemented.
-        ExportResult::Hdr(_) => Ok(Arc::new(ImageSource::Memory(composition.sdr_preview()?))),
-    }
+    // A pin shows SDR; for an HDR capture this skips the slow HDR
+    // composition (see `ExportComposition::sdr_image`).
+    composition.sdr_image()
 }
 
 pub fn open(
@@ -421,6 +417,8 @@ pub struct PinView {
     scrollable: bool,
     scroll_handle: ScrollHandle,
     focus_handle: FocusHandle,
+    /// When the window was built, until the first tile shows (timing log).
+    opened_at: Option<std::time::Instant>,
 }
 
 impl PinView {
@@ -463,6 +461,7 @@ impl PinView {
             scrollable,
             scroll_handle: ScrollHandle::new(),
             focus_handle,
+            opened_at: Some(std::time::Instant::now()),
         };
         let initial_range = visible_tile_range(
             width,
@@ -606,6 +605,12 @@ impl PinView {
                             if let Entry::Vacant(entry) = this.tile_cache.entry(tile.id) {
                                 entry.insert(render);
                                 this.tile_loads.loaded(tile.id);
+                                if let Some(opened_at) = this.opened_at.take() {
+                                    log::info!(
+                                        "timing: pin: first tile {:.1} ms after the window",
+                                        opened_at.elapsed().as_secs_f64() * 1000.0
+                                    );
+                                }
                                 cx.notify();
                             }
                             true
@@ -621,22 +626,43 @@ impl PinView {
         );
     }
 
-    fn set_zoom(&mut self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
+    /// Zoom around `anchor` (window coordinates): the point of the picture
+    /// under it stays put. The wheel anchors at the pointer, the keyboard at
+    /// the window's centre.
+    fn set_zoom(
+        &mut self,
+        zoom: f32,
+        anchor: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let zoom = zoom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
         if (zoom - self.zoom).abs() < f32::EPSILON {
             return;
         }
+        let ratio = zoom / self.zoom;
+        let viewport = window.viewport_size();
+        let anchor = anchor.unwrap_or_else(|| point(viewport.width / 2., viewport.height / 2.));
         self.zoom = zoom;
         let mut next = scaled(self.natural, zoom);
-        if self.scrollable {
+        let shift = if self.scrollable {
             let max_h = window
                 .display(cx)
                 .map(|d| d.bounds().size.height)
                 .unwrap_or_else(|| display_id_size(None, cx).height)
                 * 0.85;
             next.height = next.height.min(max_h).max(px(MIN_SIDE));
-        }
-        window.resize(next);
+            // A tall pin keeps its top edge and scrolls instead, so the
+            // content under the anchor stays put vertically too.
+            let offset = self.scroll_handle.offset();
+            let y = anchor.y - (anchor.y - offset.y) * ratio;
+            self.scroll_handle
+                .set_offset(point(offset.x, y.min(px(0.))));
+            point(anchor.x * (1. - ratio), px(0.))
+        } else {
+            point(anchor.x * (1. - ratio), anchor.y * (1. - ratio))
+        };
+        crate::native_window::move_and_resize(window, shift, next, cx);
         cx.notify();
     }
 
@@ -655,7 +681,9 @@ impl PinView {
         if event.click_count >= 2 {
             crate::overlay::close_window(window);
         } else {
-            window.start_window_move();
+            // Drag from anywhere on the pin, on every platform (GPUI's own
+            // window move does nothing on Windows).
+            crate::native_window::begin_drag(window);
         }
     }
 
@@ -706,7 +734,12 @@ impl PinView {
             self.set_opacity(self.opacity + delta * 0.002, cx);
             cx.stop_propagation();
         } else if !self.scrollable || event.modifiers.platform || event.modifiers.control {
-            self.set_zoom(self.zoom * (delta * 0.005).exp(), window, cx);
+            self.set_zoom(
+                self.zoom * (delta * 0.005).exp(),
+                Some(event.position),
+                window,
+                cx,
+            );
             cx.stop_propagation();
         }
     }
@@ -840,13 +873,13 @@ impl Render for PinView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
-                this.set_zoom(this.zoom * 1.25, window, cx)
+                this.set_zoom(this.zoom * 1.25, None, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
-                this.set_zoom(this.zoom / 1.25, window, cx)
+                this.set_zoom(this.zoom / 1.25, None, window, cx)
             }))
             .on_action(
-                cx.listener(|this, _: &ResetZoom, window, cx| this.set_zoom(1.0, window, cx)),
+                cx.listener(|this, _: &ResetZoom, window, cx| this.set_zoom(1.0, None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Opacity100, _, cx| this.set_opacity(1.0, cx)))
             .on_action(cx.listener(|this, _: &Opacity80, _, cx| this.set_opacity(0.8, cx)))
@@ -907,18 +940,6 @@ impl Render for PinView {
                 )
             })
             .child(div().absolute().inset_0().border_1().border_color(border))
-            // Windows has no programmatic window drag; give it a caption strip.
-            .when(cfg!(target_os = "windows"), |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(12.))
-                        .window_control_area(gpui_kit::WindowControlArea::Drag),
-                )
-            })
     }
 }
 

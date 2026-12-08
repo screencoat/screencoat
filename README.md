@@ -253,7 +253,7 @@ Click Pin in the overlay toolbar, choose Pin Last Capture in the tray, or pick P
 </p>
 <p align="center"><sub>Pins stay on top, can be moved, zoomed and made translucent, several at once</sub></p>
 
-- Drag a pin to move it; scroll to zoom normal pins, or scroll through tall scrollable pins (`⌘` / `Ctrl` + scroll to zoom); hold `⌥` / `Alt` while scrolling to change opacity (minimum 20%).
+- Drag a pin from anywhere to move it; scroll to zoom normal pins around the pointer, or scroll through tall scrollable pins (`⌘` / `Ctrl` + scroll to zoom); hold `⌥` / `Alt` while scrolling to change opacity (minimum 20%). Keyboard zoom keeps the pin's centre in place.
 - Double-click or `Esc` closes it. The right-click menu copies, saves, sets opacity (100% / 80% / 60% / 40%), zooms, resets zoom or closes.
 - `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves, `⌘=` / `⌘-` / `⌘0` (`Ctrl+=` etc. on Windows) zoom, `⌘W` / `Ctrl+W` closes.
 - Pins stay on top and show no Dock icon. Images taller than the GPU texture tile height render cleanly in stacked tiles, and tall scrollable pins cap initial window height at 75% of the screen with a scrollbar. A pin from a selection covers that selection's position; one opened from history is scaled to at most 60% of the display (fit to width for tall images) and centered.

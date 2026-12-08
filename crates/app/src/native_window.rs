@@ -8,7 +8,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{App, Bounds, DisplayId, Pixels, Window};
+use gpui_kit::{App, Bounds, DisplayId, Pixels, Point, Size, Window};
 
 /// macOS window levels, lowest first. GPUI's `PopUp` default (pins, the
 /// recording bar, the scroll bar, the live drawing toolbar) sits at 101,
@@ -300,6 +300,80 @@ pub(crate) fn wheel_lines_per_notch() -> f32 {
     }
     #[cfg(not(target_os = "windows"))]
     1.0
+}
+
+/// Move the window's top-left corner by `shift` and give its content `size`
+/// (logical px) in one step, e.g. to zoom around the pointer: GPUI's own
+/// resize keeps a corner fixed and has no move. Like GPUI's resize, it is
+/// applied right after the current update, so the window's resize and move
+/// handling does not run inside it.
+pub(crate) fn move_and_resize(
+    window: &mut Window,
+    shift: Point<Pixels>,
+    size: Size<Pixels>,
+    cx: &mut App,
+) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetClientRect, GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+        };
+
+        let Some(hwnd) = win::hwnd(window) else {
+            return;
+        };
+        let scale = window.scale_factor();
+        let device = |value: Pixels| (value.as_f32() * scale).round() as i32;
+        let empty = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let (mut frame, mut client) = (empty, empty);
+        let mut origin = POINT { x: 0, y: 0 };
+        let measured = unsafe {
+            GetWindowRect(hwnd, &mut frame) != 0
+                && GetClientRect(hwnd, &mut client) != 0
+                && ClientToScreen(hwnd, &mut origin) != 0
+        };
+        if !measured {
+            window.resize(size);
+            return;
+        }
+        // The frame around the content: GPUI's invisible resize borders,
+        // measured rather than assumed.
+        let left = origin.x - frame.left;
+        let top = origin.y - frame.top;
+        let right = frame.right - (origin.x + client.right);
+        let bottom = frame.bottom - (origin.y + client.bottom);
+        let x = origin.x + device(shift.x) - left;
+        let y = origin.y + device(shift.y) - top;
+        let width = device(size.width) + left + right;
+        let height = device(size.height) + top + bottom;
+        let hwnd = hwnd as isize;
+        cx.spawn(async move |_: &mut gpui_kit::AsyncApp| unsafe {
+            SetWindowPos(
+                hwnd as _,
+                std::ptr::null_mut(),
+                x,
+                y,
+                width,
+                height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        })
+        .detach();
+    }
+    #[cfg(target_os = "macos")]
+    macos::move_and_resize(window, shift, size, cx);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (shift, cx);
+        window.resize(size);
+    }
 }
 
 /// The display under the mouse pointer, as a GPUI display id.
@@ -818,6 +892,38 @@ pub(crate) mod macos {
                 orderFront: std::ptr::null_mut::<AnyObject>()
             ];
         }
+    }
+
+    /// See [`super::move_and_resize`]. Cocoa frames grow upwards from the
+    /// bottom-left corner, so the top edge is the one kept, then shifted.
+    pub fn move_and_resize(
+        window: &mut Window,
+        shift: gpui_kit::Point<gpui_kit::Pixels>,
+        size: gpui_kit::Size<gpui_kit::Pixels>,
+        cx: &mut App,
+    ) {
+        use objc2_foundation::{NSPoint, NSSize};
+
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        let Some(native_window) = (unsafe { Retained::retain(native_window) }) else {
+            return;
+        };
+        let frame: NSRect = unsafe { msg_send![&*native_window, frame] };
+        let content: NSRect = unsafe { msg_send![&*native_window, contentRectForFrameRect: frame] };
+        let width = size.width.as_f32() as f64;
+        let height = size.height.as_f32() as f64;
+        let top = content.origin.y + content.size.height - shift.y.as_f32() as f64;
+        let content = NSRect::new(
+            NSPoint::new(content.origin.x + shift.x.as_f32() as f64, top - height),
+            NSSize::new(width, height),
+        );
+        cx.spawn(async move |_: &mut gpui_kit::AsyncApp| unsafe {
+            let frame: NSRect = msg_send![&*native_window, frameRectForContentRect: content];
+            let _: () = msg_send![&*native_window, setFrame: frame, display: Bool::YES];
+        })
+        .detach();
     }
 
     pub fn set_alpha(window: &mut Window, alpha: f64) {
