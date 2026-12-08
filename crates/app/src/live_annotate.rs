@@ -496,9 +496,12 @@ impl LiveSession {
         }
         self.closed = true;
         if let Some(toolbar) = self.toolbar.take() {
+            // Through the style controls, never the toolbar view: the
+            // toolbar's own Close button calls this while that view is
+            // being updated.
             let pending = toolbar
-                .view
-                .update(cx, |toolbar, cx| toolbar.take_pending_style(cx));
+                .style_controls
+                .update(cx, |controls, _| controls.take_pending());
             persist_tool_defaults(&self.defaults, pending, cx);
             cx.defer(move |cx| {
                 toolbar
@@ -844,7 +847,7 @@ fn toolbar_bounds(display: &dyn gpui_kit::PlatformDisplay, cx: &App) -> Bounds<P
 #[derive(Clone)]
 struct ToolbarWindow {
     window: AnyWindowHandle,
-    view: Entity<LiveToolbar>,
+    style_controls: Entity<StyleControls>,
 }
 
 fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<ToolbarWindow> {
@@ -869,18 +872,18 @@ fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<ToolbarWi
         ..Default::default()
     };
     let session = session.clone();
-    let mut view = None;
+    let mut style_controls = None;
     let window = cx
         .open_window(options, |window, cx| {
             let toolbar = cx.new(|cx| LiveToolbar::new(session, window, cx));
-            view = Some(toolbar.clone());
+            style_controls = Some(toolbar.read(cx).style_controls.clone());
             toolbar
         })
         .inspect_err(|err| log::error!("live annotation: failed to open the toolbar: {err:#}"))
         .ok()?;
     Some(ToolbarWindow {
         window: window.into(),
-        view: view?,
+        style_controls: style_controls?,
     })
 }
 
@@ -1326,11 +1329,6 @@ impl LiveToolbar {
         }
     }
 
-    fn take_pending_style(&mut self, cx: &mut Context<Self>) -> crate::annotation_style::ToolSet {
-        self.style_controls
-            .update(cx, |controls, _| controls.take_pending())
-    }
-
     /// Size the window to the row it laid out: `LIVE_TOOLBAR_SIZE` is only a
     /// guess, and a window wider or taller than the card would show an empty
     /// strip (and, on Windows, swallow clicks there).
@@ -1397,13 +1395,6 @@ impl Render for LiveToolbar {
         });
         let theme = cx.theme().clone();
 
-        let (mode_icon, mode_hint) = match mode {
-            LiveMode::Drawing => (
-                LucideIcon::PencilLine,
-                t!("live.mode.switch_to_pass_through"),
-            ),
-            LiveMode::PassThrough => (LucideIcon::MousePointer2, t!("live.mode.switch_to_drawing")),
-        };
         let grip = div()
             .id("live-move")
             .h(px(24.))
@@ -1418,21 +1409,22 @@ impl Render for LiveToolbar {
                 cx.stop_propagation();
                 native_window::begin_drag(window);
             });
-        let toolbar = Toolbar::new("live-tools")
-            .content(grip)
-            .child(
-                capture_toolbar::toolbar_button(
-                    "live-mode",
-                    mode_icon,
-                    with_shortcut(mode_hint, cx),
-                    mode.is_drawing(),
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.session.update(cx, |session, cx| session.toggle(cx));
-                })),
+        // The pointer is a tool like the drawing ones, first in their group:
+        // it is click-through, and its highlight is the only mode indicator.
+        let toolbar = Toolbar::new("live-tools").content(grip).child(
+            capture_toolbar::toolbar_button(
+                "live-pointer",
+                LucideIcon::MousePointer2,
+                with_shortcut(t!("live.tool.pointer"), cx),
+                !mode.is_drawing(),
+                false,
             )
-            .content(capture_toolbar::toolbar_divider(&theme));
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.session.update(cx, |session, cx| {
+                    session.set_mode(LiveMode::PassThrough, cx)
+                });
+            })),
+        );
         let select_session = self.session.clone();
         let undo_session = self.session.clone();
         let clear_session = self.session.clone();

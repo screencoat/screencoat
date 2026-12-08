@@ -19,7 +19,6 @@ gpui_kit::assets::icon_assets!(
         ArrowUpRight,
         Minus,
         Pencil,
-        PencilLine,
         Highlighter,
         WandSparkles,
         MousePointer2,
