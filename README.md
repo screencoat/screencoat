@@ -201,7 +201,7 @@ Choose the language of the text in your captures in **Settings → Text Recognit
 
 Draw over the live desktop, with no screenshot involved: for a stream, a screen share, a lesson or a recording.
 
-1. Press `⌥⇧D` / `Alt+Shift+D`, choose **Draw on Screen** in the tray, or launch `snapit --draw` (handy for a Stream Deck button). Every display gets a transparent canvas and a floating toolbar opens at the top of the display under the pointer.
+1. Press `⌥⇧D` / `Alt+Shift+D`, choose **Draw on Screen** in the tray, or launch `snapit --draw` (handy for a Stream Deck button). Every display gets a transparent canvas and a one-row toolbar opens at the top of the display under the pointer: the same bar as when annotating a screenshot, with the colors as swatches next to the size.
 2. **Drawing** mode: the canvases take the mouse. Pick pen, highlighter, arrow, line, rectangle, text, numbered steps or the laser pointer, a color and a size on the toolbar.
 3. Press the same shortcut again (or `Esc` on a canvas, or the toolbar's mode button) for **click-through** mode: the strokes stay on screen, but clicks, scrolling and the keyboard go to the apps underneath. The shortcut switches back to drawing, and focus returns to the app you were using.
 4. Strokes stay until you undo (`⌘Z` / `Ctrl+Z`, or the toolbar) or clear them; Clear can be undone too. Undo follows the order you drew across displays, and numbered steps keep counting from one display to the next. The **laser pointer** never leaves a mark: its trail fades out about two seconds after it is drawn.
