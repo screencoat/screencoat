@@ -1474,13 +1474,12 @@ impl Render for LiveToolbar {
             .rounded(theme.radius)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
+            // Same quiet border as every other SnapIt toolbar: the accent
+            // colour is near-white in the dark theme and read as a white frame.
+            // The mode button, the highlighted tool and the status line already
+            // tell Drawing from click-through.
             .border_1()
-            // The accent border tells the two modes apart at a glance.
-            .border_color(if mode.is_drawing() {
-                theme.primary
-            } else {
-                theme.border
-            })
+            .border_color(theme.border)
             .child(self.render_mode_row(mode, tool, can_undo, &theme, cx))
             .child(self.render_style_row(mode, tool, style, &theme, cx))
     }
