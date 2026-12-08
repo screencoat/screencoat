@@ -278,6 +278,30 @@ pub(crate) fn set_hit_area(window: &mut Window, area: Option<Bounds<Pixels>>) {
     let _ = (window, area);
 }
 
+/// How many lines one mouse-wheel notch scrolls, as GPUI reports wheel
+/// deltas: the Windows mouse setting (3 by default); 1 elsewhere.
+pub(crate) fn wheel_lines_per_notch() -> f32 {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SPI_GETWHEELSCROLLLINES, SystemParametersInfoW,
+        };
+
+        let mut lines: u32 = 3;
+        let ok = unsafe {
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast(), 0)
+        };
+        // 0 turns wheel scrolling off; "one screen at a time" is u32::MAX,
+        // which GPUI multiplies in just the same.
+        if ok != 0 && lines > 0 {
+            return lines as f32;
+        }
+        3.0
+    }
+    #[cfg(not(target_os = "windows"))]
+    1.0
+}
+
 /// The display under the mouse pointer, as a GPUI display id.
 pub(crate) fn display_under_cursor() -> Option<DisplayId> {
     #[cfg(target_os = "windows")]

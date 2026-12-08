@@ -242,6 +242,19 @@ impl StyleControls {
         self.schedule_persist(cx);
     }
 
+    /// Change the active tool's size by `notches` mouse-wheel notches from
+    /// `current` (see [`wheel_size`]). Saved like a slider change; the host's
+    /// next [`Self::sync`] moves the slider.
+    pub fn nudge_size(&mut self, current: f32, notches: i32, cx: &mut Context<Self>) {
+        let value = wheel_size(self.active, current, notches);
+        if value == current {
+            return;
+        }
+        cx.emit(StyleEvent::Size(value));
+        self.note_edit(cx);
+        self.schedule_persist(cx);
+    }
+
     /// Close the colour picker's popover, e.g. when the hosting toolbar goes away.
     pub fn close_picker(&self, cx: &mut App) {
         self.color_picker
@@ -294,6 +307,15 @@ impl StyleControls {
     }
 }
 
+/// The size `notches` mouse-wheel notches away from `current`, inside the
+/// tool's range. A notch is a 24th of the range, at least 1, so every tool
+/// crosses its range in about the same number of notches.
+pub fn wheel_size(tool: AnnotationTool, current: f32, notches: i32) -> f32 {
+    let (min, max) = tool.size_range();
+    let step = ((max - min) as f32 / 24.0).round().max(1.0);
+    (current.round() + notches as f32 * step).clamp(min as f32, max as f32)
+}
+
 /// Write only the listed tools' defaults, so two annotation views open at the
 /// same time never overwrite each other's edits to other tools.
 pub fn persist_tool_defaults(defaults: &AnnotationConfig, tools: ToolSet, cx: &mut App) {
@@ -310,6 +332,16 @@ pub fn persist_tool_defaults(defaults: &AnnotationConfig, tools: ToolSet, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_notches_cross_every_range_in_similar_steps() {
+        assert_eq!(wheel_size(AnnotationTool::Pen, 4.0, 1), 5.0);
+        assert_eq!(wheel_size(AnnotationTool::Pen, 4.0, -2), 2.0);
+        assert_eq!(wheel_size(AnnotationTool::Pen, 1.0, -1), 1.0, "clamped");
+        assert_eq!(wheel_size(AnnotationTool::Pen, 24.0, 3), 24.0, "clamped");
+        assert_eq!(wheel_size(AnnotationTool::Text, 20.0, 1), 23.0);
+        assert_eq!(wheel_size(AnnotationTool::Highlighter, 12.0, -1), 10.0);
+    }
 
     #[test]
     fn tool_set_tracks_membership() {

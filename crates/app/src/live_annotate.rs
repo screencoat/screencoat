@@ -29,10 +29,10 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, CursorStyle, DisplayId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, Size,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UTF16Selection, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, canvas, div,
-    point, prelude::FluentBuilder as _, px, size,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollDelta,
+    ScrollEvent, Size, StatefulInteractiveElement as _, Styled as _, Subscription, UTF16Selection,
+    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
 use snapit_store::{AnnotationConfig, AnnotationStyle};
 
@@ -62,6 +62,8 @@ const CANVAS_CONTEXT: &str = "SnapItLiveCanvas";
 /// Display changes arrive in bursts (resolution, arrangement, wake); one
 /// reconcile after they settle.
 const RECONCILE_DELAY: Duration = Duration::from_millis(300);
+/// Touchpad and precise-wheel scrolling that counts as one wheel notch.
+const WHEEL_PIXELS_PER_NOTCH: f32 = 40.;
 /// Undo groups kept across all displays.
 const EDIT_LOG_LIMIT: usize = 256;
 
@@ -415,6 +417,22 @@ impl LiveSession {
             },
             cx,
         );
+    }
+
+    /// The canvas's mouse wheel: `notches` steps of the active tool's size.
+    /// It goes through the toolbar's style controls, so it is saved like a
+    /// slider move and comes back here as `set_size`.
+    pub fn nudge_size(&mut self, notches: i32, cx: &mut Context<Self>) {
+        let current = self.style().size;
+        match &self.toolbar {
+            Some(toolbar) => toolbar
+                .style_controls
+                .update(cx, |controls, cx| controls.nudge_size(current, notches, cx)),
+            None => {
+                let size = crate::annotation_style::wheel_size(self.tool.key(), current, notches);
+                self.set_size(size, cx);
+            }
+        }
     }
 
     /// The last shape drawn with a line width stays picked on its display
@@ -938,6 +956,9 @@ pub struct LiveCanvas {
     seen_revision: u64,
     /// When the pending laser repaint timer fires.
     wake_at: Option<Instant>,
+    /// Mouse-wheel notches not yet turned into a size step (high-resolution
+    /// wheels and touchpads send fractions of a notch).
+    wheel_pending: f32,
     size: [f32; 2],
     _subscriptions: Vec<Subscription>,
 }
@@ -976,6 +997,7 @@ impl LiveCanvas {
             focus_handle: cx.focus_handle(),
             drawing: false,
             wake_at: None,
+            wheel_pending: 0.0,
             size: [size.width.as_f32(), size.height.as_f32()],
             _subscriptions: subscriptions,
         }
@@ -1102,6 +1124,25 @@ impl LiveCanvas {
         cx.notify();
     }
 
+    /// While drawing, the wheel changes the active tool's size like the
+    /// toolbar's slider (so it restyles the last stroke too). Wheel up is
+    /// bigger.
+    fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.drawing {
+            return;
+        }
+        cx.stop_propagation();
+        let notches = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y / native_window::wheel_lines_per_notch(),
+            ScrollDelta::Pixels(pixels) => pixels.y.as_f32() / WHEEL_PIXELS_PER_NOTCH,
+        };
+        let (steps, pending) = wheel_steps(self.wheel_pending, notches);
+        self.wheel_pending = pending;
+        if steps != 0 {
+            self.with_session(cx, move |session, cx| session.nudge_size(steps, cx));
+        }
+    }
+
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if !self.drawing {
             return;
@@ -1215,6 +1256,7 @@ impl Render for LiveCanvas {
             })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
@@ -1436,6 +1478,19 @@ impl LiveToolbar {
     }
 }
 
+/// Whole wheel notches in `pending + notches` and what is left over for the
+/// next event. Turning the wheel the other way drops the leftover.
+fn wheel_steps(pending: f32, notches: f32) -> (i32, f32) {
+    let pending = if pending * notches < 0.0 {
+        0.0
+    } else {
+        pending
+    };
+    let total = pending + notches;
+    let steps = total.trunc();
+    (steps as i32, total - steps)
+}
+
 fn remember_toolbar_position(window: &mut Window, cx: &mut App) {
     let Some(display) = window.display(cx) else {
         return;
@@ -1580,6 +1635,16 @@ impl Render for LiveToolbar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_fractions_add_up_and_a_reversal_drops_them() {
+        assert_eq!(wheel_steps(0.0, 1.0), (1, 0.0));
+        assert_eq!(wheel_steps(0.0, -2.0), (-2, 0.0));
+        let (steps, pending) = wheel_steps(0.0, 0.5);
+        assert_eq!((steps, pending), (0, 0.5));
+        assert_eq!(wheel_steps(pending, 0.75), (1, 0.25));
+        assert_eq!(wheel_steps(0.5, -0.25), (0, -0.25), "reversal");
+    }
 
     fn id(value: u64) -> DisplayId {
         DisplayId::new(value)
