@@ -1,9 +1,27 @@
 name: CI
 
+# Pull requests and main only: a push to a branch with an open pull request
+# used to start two identical runs (the push and the pull request).
 on:
   push:
-    branches: ["**"]
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "assets/screenshots/**"
+      - ".agents/**"
+      - "skills-lock.json"
+      - "LICENSE"
+      - "macos/**"
+      - "scripts/**"
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "assets/screenshots/**"
+      - ".agents/**"
+      - "skills-lock.json"
+      - "LICENSE"
+      - "macos/**"
+      - "scripts/**"
   workflow_dispatch:
 
 concurrency:
@@ -15,37 +33,91 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # CI builds are thrown away: without debug info they compile and link
+  # faster, and the cache to save and restore is far smaller.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  test:
-    name: Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  # Stage 1, on a Linux runner (cheap, always available): fail fast before
+  # the platform runners start. Clippy cross-checks the macOS code, so it is
+  # covered even while macOS runners are scarce.
+  check:
+    name: Check (clippy, macOS target)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      # Installs the toolchain pinned in rust-toolchain.toml (1.99.1).
-      - name: Toolchain
-        shell: bash
-        run: |
-          rustup toolchain install
-          rustup component add clippy
-          rustc --version
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-apple-darwin
+          cache-key: check
 
-      - uses: Swatinem/rust-cache@v2
+      # gpui's macOS crate (gpui-pre-apple) writes its Metal shader file from a
+      # build script that only does so on a macOS host, so on Linux the file is
+      # missing. Clippy only type-checks: an empty file stands in for it. A
+      # first, failing pass creates the crate's OUT_DIR; the cache keeps the
+      # stand-in afterwards, so warm runs skip that pass.
+      - name: Stand-in for gpui's Metal shaders
+        run: |
+          build=target/aarch64-apple-darwin/debug/build
+          if ! ls $build/gpui-pre-apple-*/out/stitched_shaders.metal >/dev/null 2>&1; then
+            cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin -- -D warnings >/dev/null 2>&1 || true
+            for dir in $build/gpui-pre-apple-*/out; do
+              [ -d "$dir" ] || continue
+              [ -e "$dir/stitched_shaders.metal" ] || : > "$dir/stitched_shaders.metal"
+            done
+          fi
+          ls $build/gpui-pre-apple-*/out/stitched_shaders.metal
+
+      - name: Clippy (aarch64-apple-darwin)
+        run: cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
+
+  # Stage 2: build and test on each platform, once stage 1 passed.
+  test:
+    name: Test (${{ matrix.os }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          # The parent commit, to tell whether vendor/xcap changed.
+          fetch-depth: 2
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: test
 
       - name: Test
         run: cargo test --locked --workspace
 
+      # macOS has the same clippy in stage 1, so it runs here on Windows only.
+      # With a warm cache it re-checks just the workspace's own crates.
+      - name: Clippy
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # A pull request's checkout is a merge commit whose first parent is the
+      # base branch, so this compares the submodule against the base.
+      - name: Did vendor/xcap change?
+        id: xcap
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] \
+            || ! git diff --quiet HEAD^1 HEAD -- vendor/xcap .gitmodules; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # vendor/xcap is excluded from the root workspace and intentionally ignores
       # its library Cargo.lock, so resolve it independently in this clean checkout.
       - name: Test xcap
+        if: steps.xcap.outputs.changed == 'true'
         run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
-
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
