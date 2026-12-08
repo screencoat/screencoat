@@ -51,14 +51,10 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0"
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
-!insertmacro MUI_LANGUAGE "SimpChinese"
 
 LangString DESC_Main ${LANG_ENGLISH} "SnapIt application (required)."
-LangString DESC_Main ${LANG_SIMPCHINESE} "SnapIt 主程序（必需）。"
 LangString DESC_Desktop ${LANG_ENGLISH} "Create a desktop shortcut."
-LangString DESC_Desktop ${LANG_SIMPCHINESE} "创建桌面快捷方式。"
 LangString MSG_RUNNING ${LANG_ENGLISH} "SnapIt is running. Setup must close it to continue. Close it and continue?"
-LangString MSG_RUNNING ${LANG_SIMPCHINESE} "SnapIt 正在运行，需要先关闭才能继续。是否关闭并继续？"
 
 ; `tasklist /FO CSV` prints one quoted record per match. The "no tasks" notice is a
 ; localized INFO line that never starts with a quote, so check the first character.

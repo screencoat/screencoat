@@ -6606,7 +6606,6 @@ dependencies = [
  "snapit-recorder",
  "snapit-scroll",
  "snapit-store",
- "sys-locale",
  "tiny-skia 0.12.0",
  "tray-icon",
  "windows-sys 0.61.2",

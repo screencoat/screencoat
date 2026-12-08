@@ -72,7 +72,9 @@ impl ImageFormat {
 pub struct GeneralConfig {
     pub theme: ThemePreference,
     pub launch_at_login: bool,
-    /// `auto` follows the system; otherwise `zh-CN` or `en`.
+    /// UI language: `auto` or `en`. English is the only bundled locale, so both
+    /// resolve to it; the setting stays for when more locales are added. Any
+    /// other value, including the legacy `zh-CN`, falls back to the default.
     pub language: String,
 }
 
@@ -210,7 +212,8 @@ impl Default for RecordingConfig {
 #[serde(default)]
 #[non_exhaustive]
 pub struct OcrConfig {
-    /// `auto` or a BCP-47 tag such as `zh-Hans` / `en-US`.
+    /// Language of the text inside captures (not the UI): `auto` or a BCP-47
+    /// tag such as `en-US` / `zh-Hans`.
     pub language: String,
 }
 
@@ -1190,7 +1193,7 @@ impl Config {
         };
         self.capture.jpeg_quality = self.capture.jpeg_quality.clamp(1, 100);
         self.capture.mask_opacity = self.capture.mask_opacity.min(100);
-        if !matches!(self.general.language.as_str(), "auto" | "zh-CN" | "en") {
+        if !matches!(self.general.language.as_str(), "auto" | "en") {
             self.general.language = GeneralConfig::default().language;
         }
         if self.ocr.language.trim().is_empty() {
@@ -1504,6 +1507,24 @@ mod tests {
     }
 
     #[test]
+    fn legacy_and_unknown_languages_fall_back_to_the_default() {
+        for language in ["auto", "en"] {
+            let config =
+                Config::from_toml(&format!("[general]\nlanguage = \"{language}\"\n")).unwrap();
+            assert_eq!(config.general.language, language);
+        }
+        for language in ["zh-CN", "fr", ""] {
+            let config =
+                Config::from_toml(&format!("[general]\nlanguage = \"{language}\"\n")).unwrap();
+            assert_eq!(
+                config.general.language,
+                GeneralConfig::default().language,
+                "{language:?} should normalize to the default"
+            );
+        }
+    }
+
+    #[test]
     fn out_of_range_values_are_clamped() {
         let config = Config::from_toml(
             "[recording]\ngif_fps = 500\nmp4_fps = 500\nmax_duration_secs = 9999\n[history]\nmax_items = 0\n",
@@ -1680,7 +1701,7 @@ mod tests {
              margin_x = 12.5\nrotation_degrees = -15.0\nscale = 1.75\ntiled = true\n\
              [[watermark.templates.brand.preset.elements]]\nid = \"title\"\nkind = \"text\"\n\
              x = 10.0\ny = 20.0\nopacity = 0.5\n\
-             [watermark.templates.brand.preset.elements.text]\ncontent = \"测试\"\n\
+             [watermark.templates.brand.preset.elements.text]\ncontent = \"Test\"\n\
              font_size = 32.0\ncolor = \"#112233\"\n\
              [[watermark.templates.brand.preset.elements]]\nid = \"badge\"\nkind = \"image\"\n\
              x = 40.0\ny = 60.0\nopacity = 0.75\n\
@@ -1693,7 +1714,7 @@ mod tests {
             .unwrap();
         assert_eq!(preset.elements.len(), 2);
         assert_eq!(preset.elements[0].kind, WatermarkKind::Text);
-        assert_eq!(preset.elements[0].text.content, "测试");
+        assert_eq!(preset.elements[0].text.content, "Test");
         assert_eq!(preset.elements[0].text.color, 0x11_22_33);
         assert_eq!(preset.elements[1].kind, WatermarkKind::Image);
         assert_eq!(preset.elements[1].image.source, "logo.png");

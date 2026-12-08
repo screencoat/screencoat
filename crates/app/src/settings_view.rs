@@ -49,7 +49,6 @@ use crate::{
     controller::{self, Controller, Panel},
     history_store::{HistoryStore, format_bytes},
     hotkey::{self, HotkeyAction},
-    i18n,
     settings::AppSettings,
     updater,
 };
@@ -110,22 +109,14 @@ fn click_effect_label(effect: ClickEffect) -> String {
 
 const OCR_LANGUAGES: &[(&str, &str)] = &[
     ("auto", "settings.ocr_language.auto"),
+    ("en-US", "settings.ocr_language.en"),
     ("zh-Hans", "settings.ocr_language.zh_hans"),
     ("zh-Hant", "settings.ocr_language.zh_hant"),
-    ("en-US", "settings.ocr_language.en"),
     ("ja-JP", "settings.ocr_language.ja"),
     ("ko-KR", "settings.ocr_language.ko"),
     ("fr-FR", "settings.ocr_language.fr"),
     ("de-DE", "settings.ocr_language.de"),
 ];
-
-fn language_label(value: &str) -> String {
-    match value {
-        "zh-CN" => t!("settings.language.zh").to_string(),
-        "en" => t!("settings.language.en").to_string(),
-        _ => t!("settings.language.auto").to_string(),
-    }
-}
 
 /// OCR language codes in priority order for a setting value.
 pub fn ocr_languages(value: &str) -> Vec<String> {
@@ -386,49 +377,29 @@ impl SettingsView {
             .group(
                 SettingGroup::new()
                     .title(t!("settings.group.appearance").to_string())
-                    .items([
-                        SettingItem::new(
-                            t!("settings.language").to_string(),
-                            SettingField::dropdown(
-                                i18n::LANGUAGE_VALUES
-                                    .into_iter()
-                                    .map(|value| (value.into(), language_label(value).into()))
-                                    .collect(),
-                                |cx: &App| AppSettings::get(cx).general.language.clone().into(),
-                                |value: SharedString, cx: &mut App| {
-                                    AppSettings::update(cx, |config| {
-                                        config.general.language = value.to_string()
-                                    });
-                                },
-                            )
-                            .default_value(defaults.general.language.clone()),
-                        ),
-                        SettingItem::new(
-                            t!("settings.theme").to_string(),
-                            SettingField::dropdown(
-                                vec![
-                                    (
-                                        "system".into(),
-                                        t!("settings.theme.system").to_string().into(),
-                                    ),
-                                    (
-                                        "light".into(),
-                                        t!("settings.theme.light").to_string().into(),
-                                    ),
-                                    ("dark".into(), t!("settings.theme.dark").to_string().into()),
-                                ],
-                                |cx: &App| AppSettings::get(cx).general.theme.as_str().into(),
-                                |value: SharedString, cx: &mut App| {
-                                    if let Some(theme) = ThemePreference::parse(&value) {
-                                        AppSettings::update(cx, |config| {
-                                            config.general.theme = theme
-                                        });
-                                    }
-                                },
-                            )
-                            .default_value(defaults.general.theme.as_str()),
-                        ),
-                    ]),
+                    .items([SettingItem::new(
+                        t!("settings.theme").to_string(),
+                        SettingField::dropdown(
+                            vec![
+                                (
+                                    "system".into(),
+                                    t!("settings.theme.system").to_string().into(),
+                                ),
+                                (
+                                    "light".into(),
+                                    t!("settings.theme.light").to_string().into(),
+                                ),
+                                ("dark".into(), t!("settings.theme.dark").to_string().into()),
+                            ],
+                            |cx: &App| AppSettings::get(cx).general.theme.as_str().into(),
+                            |value: SharedString, cx: &mut App| {
+                                if let Some(theme) = ThemePreference::parse(&value) {
+                                    AppSettings::update(cx, |config| config.general.theme = theme);
+                                }
+                            },
+                        )
+                        .default_value(defaults.general.theme.as_str()),
+                    )]),
             )
             .group(
                 SettingGroup::new()
@@ -1079,7 +1050,7 @@ fn watermark_target_item(target: WatermarkTarget, keywords: Vec<SharedString>) -
     .keywords(keywords)
 }
 
-/// One searchable dropdown per output: "不使用" (None) plus every saved template.
+/// One searchable dropdown per output: "Don't use" (no template) plus every saved template.
 fn watermark_template_select(
     target: WatermarkTarget,
     window: &mut Window,
@@ -1157,7 +1128,6 @@ fn watermark_template_select(
 fn watermark_editor_keywords() -> Vec<SharedString> {
     let mut keywords = vec![
         SharedString::from("watermark"),
-        SharedString::from("水印"),
         t!("settings.watermark.group.editor").to_string().into(),
         t!("settings.watermark.kind").to_string().into(),
         t!("settings.watermark.kind.text").to_string().into(),
@@ -2009,7 +1979,6 @@ mod tests {
     fn watermark_search_keywords_keep_editor_fields_discoverable() {
         let keywords = watermark_editor_keywords();
         assert!(keywords.iter().any(|keyword| keyword == "watermark"));
-        assert!(keywords.iter().any(|keyword| keyword == "水印"));
 
         for label in [
             t!("settings.watermark.kind"),

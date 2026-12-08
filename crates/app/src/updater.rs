@@ -2404,8 +2404,9 @@ mod tests {
     #[test]
     fn small_helpers() {
         assert_eq!(truncate_notes("abcdef", 3), "abc…");
-        assert_eq!(truncate_notes("说明文字", 10), "说明文字");
-        assert_eq!(truncate_notes("说明文字", 2), "说明…");
+        // 7 chars but 9 bytes: counts characters, never slices inside "é".
+        assert_eq!(truncate_notes("Déjà vu", 8), "Déjà vu");
+        assert_eq!(truncate_notes("Déjà vu", 2), "Dé…");
         assert!(due(None, 100));
         assert!(!due(Some(100), 100 + CHECK_INTERVAL_SECS - 1));
         assert!(due(Some(100), 100 + CHECK_INTERVAL_SECS));

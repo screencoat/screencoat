@@ -1108,7 +1108,8 @@ impl Controller {
         self.ocr_engine = None;
     }
 
-    /// 后台预热 OCR 后端，支付 Vision 首次调用的模型编译开销。
+    /// Prewarms the OCR backend in the background, paying Vision's one-time
+    /// model compilation cost on its first call.
     #[cfg(target_os = "macos")]
     pub fn prewarm_ocr(&mut self, cx: &mut Context<Self>) {
         if self.ocr_engine.is_some() {

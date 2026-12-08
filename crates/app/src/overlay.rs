@@ -105,22 +105,24 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// 选区浮层（含滚动标注状态）放在 Pin（101）之上；仅用作录制/滚动边框时降到
-/// 控制条（101）之下。
+/// The selection overlay (including the scroll-annotation state) sits above pins
+/// (101); when it only serves as the recording/scroll outline it drops below the
+/// control bar (101).
 #[cfg(target_os = "macos")]
 const OVERLAY_WINDOW_LEVEL: isize = 102;
 #[cfg(target_os = "macos")]
 const RECORDING_OUTLINE_WINDOW_LEVEL: isize = 100;
 
-/// 预建浮层在冻结帧到达前先以零 alpha 上屏（仅 macOS），让 GPUI 提前建好
-/// surface，又不闪出窗口底色。Windows 的窗口在首帧之前就已显示，所以它在
-/// 冻结完成后才创建浮层。
+/// A pre-placed overlay goes on screen at zero alpha before the frozen frame
+/// arrives (macOS only), so GPUI builds its surface early without flashing the
+/// window background. A Windows window is already visible before its first
+/// frame, so Windows creates the overlays only after the freeze completes.
 #[cfg(target_os = "macos")]
 pub fn pre_place(window: &mut Window, cx: &mut App) {
     macos_window::pre_place(window, cx);
 }
 
-/// 记录当前最前方的其它应用 PID（当 SnapIt 自身不是最前应用时）。
+/// PID of the frontmost other application (when SnapIt itself is not frontmost).
 pub fn frontmost_other_app() -> Option<i32> {
     #[cfg(target_os = "macos")]
     {
@@ -132,15 +134,17 @@ pub fn frontmost_other_app() -> Option<i32> {
     }
 }
 
-/// 仅激活 SnapIt 自身（macOS 不携带 NSApplicationActivateAllWindows），避免把
-/// 后台已打开的设置/历史/编辑等窗口一并拉到屏幕最前。
+/// Activates SnapIt alone (on macOS, without NSApplicationActivateAllWindows) so
+/// settings/history/editor windows already open in the background are not pulled
+/// to the front along with it.
 #[cfg(target_os = "macos")]
 pub fn activate_app_single_window() {
     macos_window::activate_app_single_window();
 }
 
-/// 截图/录制结束后，将焦点交还原先的前台应用，避免 AppKit 自动把 SnapIt
-/// 其它未关闭窗口提升为 key window 盖到用户工作窗口之上。
+/// After a capture/recording ends, hands focus back to the previously frontmost
+/// app, so AppKit does not automatically promote another open SnapIt window to
+/// key window on top of the window the user was working in.
 pub fn restore_frontmost_app(pid: i32) {
     #[cfg(target_os = "macos")]
     macos_window::restore_frontmost_app(pid);
@@ -148,19 +152,24 @@ pub fn restore_frontmost_app(pid: i32) {
     let _ = pid;
 }
 
-/// 立即把浮层从屏幕移除，但不销毁 GPUI 窗口。复制/保存时主线程销毁全屏
-/// overlay 要花约 37 ms（Metal layer + renderer drop），排在剪贴板写入前面；
-/// 先 orderOut 让浮层视觉上瞬间消失，并解除 delegate 与 tracking area 避免
-/// 后续再向已摘除窗口投递失活或鼠标事件，等写入完成再真正 remove_window。
+/// Removes the overlay from the screen immediately without destroying the GPUI
+/// window. On Copy/Save, destroying a fullscreen overlay costs ~37 ms on the
+/// main thread (Metal layer + renderer drop), which would sit in front of the
+/// clipboard write. `orderOut` makes the overlay vanish instantly, and detaching
+/// the delegate and tracking areas keeps later resign-key or mouse events from
+/// reaching the detached window; the real `remove_window` runs once the write
+/// has finished.
 #[cfg(target_os = "macos")]
 pub fn hide(window: &mut Window) {
     macos_window::hide(window);
 }
 
-/// 关闭并销毁窗口。在 macOS 上 `Window::remove_window()` 会把原生 `[NSWindow close]`
-/// 延迟到下一轮 foreground 任务，期间 AppKit 仍可能向已从 GPUI 移除的 `WindowId`
-/// 发送鼠标跟踪或失活回调（导致 `window not found` 错误日志）。先同步摘除
-/// delegate/firstResponder/trackingAreas 并 `orderOut:`，再调用 `remove_window()`。
+/// Closes and destroys the window. On macOS `Window::remove_window()` defers the
+/// native `[NSWindow close]` to the next foreground task; meanwhile AppKit can
+/// still send mouse-tracking or resign-key callbacks to a `WindowId` GPUI has
+/// already removed (logging `window not found` errors). So first synchronously
+/// detach the delegate/firstResponder/trackingAreas and `orderOut:`, then call
+/// `remove_window()`.
 pub fn close_window(window: &mut Window) {
     #[cfg(target_os = "macos")]
     macos_window::hide(window);
@@ -545,8 +554,10 @@ impl OverlayView {
         self.focus_handle.focus(window, cx);
         #[cfg(target_os = "macos")]
         {
-            // 预建时窗口是零 alpha、还没有画过冻结帧；这时直接恢复 alpha 会先露出
-            // 未渲染图层的黑色，等 GPUI 再画一帧才正常。等首帧合成完再置前。
+            // A pre-placed window is at zero alpha and has not drawn the frozen
+            // frame yet; restoring alpha right away would first expose the black
+            // of the unrendered layer until GPUI draws another frame. Wait until
+            // the first frame is composited, then bring the window to the front.
             let asked = Instant::now();
             after_presented_frame(window, cx, move |window, _| {
                 let showing = Instant::now();
@@ -1998,7 +2009,9 @@ fn resize_handles(bounds: Bounds<Pixels>, fill: Hsla, border: Hsla) -> Vec<AnyEl
     .collect()
 }
 
-/// 选区对齐到物理像素网格：半透明遮罩由四块矩形拼成，小数坐标的公共边会因抗锯齿显出横线。
+/// Snaps the selection to the physical pixel grid: the translucent mask is built
+/// from four rectangles, and at fractional coordinates anti-aliasing makes their
+/// shared edges show up as thin lines.
 fn snap_bounds(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     let step = 1.0 / scale;
     let snap = |value: Pixels| px((value.as_f32() / step).round() * step);
@@ -2008,7 +2021,8 @@ fn snap_bounds(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
     )
 }
 
-/// 文字标注的输入法支持：草稿即文本缓冲，接收键位置于 `draft_origin`。
+/// IME support for text annotations: the draft is the text buffer, and the IME
+/// anchor (candidate window position) is `draft_origin`.
 impl EntityInputHandler for OverlayView {
     fn text_for_range(
         &mut self,
@@ -3027,9 +3041,12 @@ mod macos_window {
 
     static ORIGINAL: OnceLock<Imp> = OnceLock::new();
 
-    /// 全屏尺寸的帧原样返回，不被 AppKit 压到菜单栏下方；小窗（pin/录制条）仍走原约束。
-    /// 创建阶段窗口尚未上屏，screen 为 nil，也要按所有屏幕的完整尺寸匹配，
-    /// 否则原约束在这一步就把全屏帧下移，浮层整体靠下。
+    /// Display-sized frames are returned unchanged so AppKit does not push them
+    /// below the menu bar; small windows (pins/recording bar) still go through the
+    /// original constraint. While the window is being created it is not on screen
+    /// yet and `screen` is nil, so the frame must also be matched against the full
+    /// size of every screen; otherwise the original constraint would already shift
+    /// the fullscreen frame down at this step and the whole overlay would sit low.
     unsafe extern "C-unwind" fn constrain_frame_rect(
         this: &AnyObject,
         selector: Sel,
@@ -3113,8 +3130,9 @@ mod macos_window {
 
     unsafe fn detach_native_window(native_window: *mut AnyObject, ns_view: *mut AnyObject) {
         unsafe {
-            // 必须在 orderOut 之前清掉 delegate，避免窗口隐藏触发 windowDidResignKey
-            // 并把 activate_callback 投递给即将或已经移除的 GPUI WindowId。
+            // The delegate must be cleared before orderOut; otherwise hiding the
+            // window fires windowDidResignKey and delivers activate_callback to a
+            // GPUI WindowId that is about to be, or has already been, removed.
             let _: () = msg_send![native_window, setDelegate: std::ptr::null_mut::<AnyObject>()];
             let _: Bool =
                 msg_send![native_window, makeFirstResponder: std::ptr::null_mut::<AnyObject>()];
@@ -3142,13 +3160,18 @@ mod macos_window {
         }
     }
 
-    /// 预建浮层以零 alpha 置前：GPUI 在冻结期间就能建好 surface、画完透明首帧，而
-    /// AppKit 的默认不透明底色不会露出来。GPUI 创建窗口时先 `orderFront` 再应用
-    /// `window_background`，直接 `show: true` 会把整屏白底闪一下。零 alpha 的窗口也
-    /// 不参与截图合成，冻结帧仍然只包含真实桌面，同时挡住冻结期间的误点击。
+    /// Pre-placed overlays are ordered front at zero alpha: GPUI can build the
+    /// surface and draw the transparent first frame during the freeze, while
+    /// AppKit's opaque default background never shows. When GPUI creates a window
+    /// it calls `orderFront` before applying `window_background`, so a plain
+    /// `show: true` flashes the whole screen white. A zero-alpha window also takes
+    /// no part in screenshot compositing, so the frozen frame still contains only
+    /// the real desktop, and it blocks stray clicks during the freeze.
     ///
-    /// 未出过帧的 `CAMetalLayer` 默认不透明黑，`reveal` 一恢复 alpha 就会黑一帧。
-    /// 这里把图层底色清成透明，置前时最后一层画布就是桌面本身。
+    /// A `CAMetalLayer` that has never presented a frame is opaque black by
+    /// default, so `reveal` would flash one black frame as soon as alpha is
+    /// restored. Clearing the layer background to transparent here means that what
+    /// shows through when the window comes to the front is the desktop itself.
     pub(super) fn request_native_display(window: &Window, cx: &mut App) {
         let Some((native_view, native_window)) = native_view_and_window(window) else {
             return;
@@ -3214,8 +3237,9 @@ mod macos_window {
     }
 
     pub fn activate_app_single_window() {
-        // NSApplicationActivateIgnoringOtherApps = 1 << 1，刻意不传
-        // NSApplicationActivateAllWindows (1 << 0)，避免把后台其它面板拉到最前。
+        // NSApplicationActivateIgnoringOtherApps = 1 << 1; deliberately omit
+        // NSApplicationActivateAllWindows (1 << 0) so other background panels are
+        // not pulled to the front.
         const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
         let Some(app_class) = AnyClass::get(c"NSRunningApplication") else {
             return;
@@ -3262,8 +3286,10 @@ mod macos_window {
         }
     }
 
-    /// 从屏幕移除窗口并摘除事件回调，保留 GPUI 状态供稍后的 `remove_window` 销毁。
-    /// `orderOut` 是同步且近乎零成本的；真正昂贵的是 GPUI 释放全屏 layer 的那 37 ms。
+    /// Removes the window from the screen and detaches its event callbacks,
+    /// keeping the GPUI state for a later `remove_window` to destroy. `orderOut`
+    /// is synchronous and nearly free; the expensive part is the 37 ms GPUI spends
+    /// releasing the fullscreen layer.
     pub fn hide(window: &mut Window) {
         let Some((ns_view, native_window)) = native_view_and_window(window) else {
             return;
@@ -3273,9 +3299,13 @@ mod macos_window {
         }
     }
 
-    /// 把窗口即刻置前并设为 key。GPUI 的 `activate_window` 把激活交给异步执行器，
-    /// 预建的透明浮层在冻结帧写入后才需要接收键盘；同步置前保证首帧就带键焦点，
-    /// 不会在 App 激活与渲染之间丢按键。alpha 恢复为 1 时才真正可见。
+    /// Brings the window to the front and makes it key immediately. GPUI's
+    /// `activate_window` hands activation to the async executor, and the
+    /// pre-placed transparent overlay only needs keyboard input once the frozen
+    /// frame has been written; ordering it front synchronously guarantees key
+    /// focus from the first frame, so no keystrokes are lost between app
+    /// activation and rendering. The window only becomes visible once alpha is
+    /// restored to 1.
     pub fn reveal(window: &mut Window) {
         let Some(native_window) = native_window(window) else {
             return;
@@ -3292,9 +3322,12 @@ mod macos_window {
         }
     }
 
-    /// GPUI 把浮层建成 titled 面板，AppKit 默认把它压到菜单栏下，再异步改 borderless 移回
-    /// 全屏就会闪一下。这里替换 GPUIPanel 的 constrainFrameRect:toScreen:，全屏帧从创建起就
-    /// 不被下压（titled 已无 chrome、level 101 盖住菜单栏），无需任何异步改样式。
+    /// GPUI creates overlays as titled panels, which AppKit pushes below the menu
+    /// bar by default; switching them to borderless asynchronously and moving them
+    /// back to fullscreen then flickers. Replacing GPUIPanel's
+    /// constrainFrameRect:toScreen: keeps the fullscreen frame from being pushed
+    /// down from creation onward (the titled panel has no chrome left, and level
+    /// 101 covers the menu bar), so no asynchronous style change is needed.
     pub fn install() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| unsafe {
