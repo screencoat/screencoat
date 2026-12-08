@@ -55,25 +55,7 @@ jobs:
           targets: aarch64-apple-darwin
           cache-key: check
 
-      # gpui's macOS crate (gpui-pre-apple) writes its Metal shader file from a
-      # build script that only does so on a macOS host, so on Linux the file is
-      # missing. Clippy only type-checks: an empty file stands in for it. A
-      # first, failing pass creates the crate's OUT_DIR; the cache keeps the
-      # stand-in afterwards, so warm runs skip that pass.
-      - name: Stand-in for gpui's Metal shaders
-        run: |
-          build=target/aarch64-apple-darwin/debug/build
-          if ! ls $build/gpui-pre-apple-*/out/stitched_shaders.metal >/dev/null 2>&1; then
-            cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin -- -D warnings >/dev/null 2>&1 || true
-            for dir in $build/gpui-pre-apple-*/out; do
-              [ -d "$dir" ] || continue
-              [ -e "$dir/stitched_shaders.metal" ] || : > "$dir/stitched_shaders.metal"
-            done
-          fi
-          ls $build/gpui-pre-apple-*/out/stitched_shaders.metal
-
-      - name: Clippy (aarch64-apple-darwin)
-        run: cargo clippy --locked --workspace --all-targets --target aarch64-apple-darwin -- -D warnings
+      - uses: ./.github/actions/clippy-macos
 
   # Stage 2: build and test on each platform, once stage 1 passed.
   test:

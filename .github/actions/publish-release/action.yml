@@ -1,0 +1,91 @@
+name: Publish one OS's release packages
+description: >
+  Upload one OS's packages to the tag's GitHub Release, creating the release
+  if this OS is the first to finish, then rebuild latest.json and
+  SHA256SUMS.txt from every package on the release so far. In a dry run it
+  only writes and checks the manifest for this OS's packages. Check out the
+  repository first; run it in jobs that share one concurrency group, so two
+  OSes never rebuild latest.json at the same time.
+
+inputs:
+  artifact:
+    description: The workflow artifact holding this OS's packages.
+    required: true
+  keys:
+    description: The latest.json keys this OS's packages must fill, separated by spaces.
+    required: true
+  version:
+    description: The package version, e.g. 0.1.0.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # Outside the checkout's `assets/` directory, which holds the app icons.
+    - uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact }}
+        path: new
+
+    - name: Upload packages, rebuild latest.json
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        VERSION: ${{ inputs.version }}
+        KEYS: ${{ inputs.keys }}
+      run: |
+        set -euo pipefail
+        if [[ "$DRY_RUN" == "true" ]]; then
+          echo "Dry run of $TAG: this OS's packages only, nothing is published."
+          dir=new
+          echo "Dry run of $TAG: no release notes." > notes.md
+        else
+          # The first OS to finish creates the release, with generated notes.
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
+            prerelease=()
+            # Marked so GitHub does not call it "latest"; the updater lists
+            # releases itself and includes pre-releases.
+            [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
+            gh release create "$TAG" --repo "$REPO" --verify-tag \
+              --title "SnapIt $VERSION" --notes-file notes.md "${prerelease[@]}"
+          fi
+          gh release upload "$TAG" new/* --repo "$REPO" --clobber
+          # latest.json lists every package published so far, this OS's and
+          # any other OS's that finished first. The notes are the release's
+          # own, so edits made on GitHub carry over.
+          dir=all
+          gh release download "$TAG" --repo "$REPO" --pattern "SnapIt-$VERSION-*" --dir "$dir" --clobber
+          gh release view "$TAG" --repo "$REPO" --json body --jq .body > notes.md
+        fi
+
+        python3 scripts/release-manifest.py --dir "$dir" --version "$VERSION" --tag "$TAG" \
+          --repo "$REPO" --notes-file notes.md
+        python3 - "$dir" <<'PY'
+        import hashlib, json, os, pathlib, sys
+        folder = pathlib.Path(sys.argv[1])
+        version = os.environ["VERSION"]
+        assets = json.loads((folder / "latest.json").read_text())["assets"]
+        missing = sorted(set(os.environ["KEYS"].split()) - set(assets))
+        if missing:
+            raise SystemExit(f"latest.json lacks this OS's packages: {missing}")
+        for key, asset in assets.items():
+            name = asset["url"].rsplit("/", 1)[-1]
+            path = folder / name
+            if not name.startswith(f"SnapIt-{version}-") or not path.is_file() or path.stat().st_size == 0:
+                raise SystemExit(f"missing or empty release asset for {key}: {name}")
+            if asset["size"] != path.stat().st_size:
+                raise SystemExit(f"bad size for {name}")
+            with path.open("rb") as f:
+                checksum = hashlib.file_digest(f, "sha256").hexdigest()
+            if asset["sha256"] != checksum:
+                raise SystemExit(f"bad checksum for {name}")
+        print("latest.json:", ", ".join(sorted(assets)))
+        PY
+        cat "$dir/latest.json" "$dir/SHA256SUMS.txt"
+
+        if [[ "$DRY_RUN" != "true" ]]; then
+          # Last, so the updater only sees a manifest whose packages are all there.
+          gh release upload "$TAG" "$dir/latest.json" "$dir/SHA256SUMS.txt" --repo "$REPO" --clobber
+        fi
