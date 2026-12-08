@@ -284,6 +284,14 @@ impl AnnotationTool {
         Self::Step,
     ];
 
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// Position in [`Self::ALL`]; per-tool UI state is indexed by it. New tools
+    /// are appended to both the enum and `ALL` so the two orders stay equal.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
     pub fn default_style(self) -> AnnotationStyle {
         let size = match self {
             Self::Rect | Self::Arrow | Self::Line | Self::Pen => 4,
@@ -1377,6 +1385,14 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(store.config(), &before);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), disk_before);
+    }
+
+    #[test]
+    fn annotation_tool_index_matches_its_position_in_all() {
+        for (ix, tool) in AnnotationTool::ALL.into_iter().enumerate() {
+            assert_eq!(tool.index(), ix, "{tool:?}");
+        }
+        assert_eq!(AnnotationTool::COUNT, AnnotationTool::ALL.len());
     }
 
     #[test]

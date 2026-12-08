@@ -17,27 +17,25 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Selectable as _, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
-    color_picker::{ColorPickerEvent, ColorPickerState},
     h_flex,
     scroll::{ScrollableElement as _, ScrollbarAxis},
-    slider::{SliderEvent, SliderState, SliderValue},
     toolbar::Toolbar,
     v_flex,
 };
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, CursorStyle, DisplayId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Hsla, InteractiveElement as _,
-    IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render,
-    RenderImage, ScrollEvent, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Subscription, Task, UTF16Selection, WeakEntity, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, img, point, prelude::FluentBuilder as _, px,
-    rgb, size,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render, RenderImage,
+    ScrollEvent, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, Task, UTF16Selection, WeakEntity, Window, WindowBounds,
+    WindowOptions, actions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 use snapit_capture::{DiskImage, HdrImage, ImageSource, WatermarkSpec};
-use snapit_store::{AnnotationTool, WatermarkTarget};
+use snapit_store::WatermarkTarget;
 
 use crate::annotate::{self, Layer, Shape};
+use crate::annotation_style::{StyleControls, StyleEvent, persist_tool_defaults};
 use crate::appearance;
 use crate::capture_toolbar;
 use crate::controller::{Captured, Controller};
@@ -599,10 +597,8 @@ pub struct ImageEditorView {
     requested_tile_range: Rc<Cell<Option<(usize, usize)>>>,
     viewport_geometry: Rc<Cell<Option<(f32, Pixels)>>>,
     annotations: Layer,
-    color_picker: Entity<ColorPickerState>,
-    size_sliders: Vec<Entity<SliderState>>,
-    color_shown: u32,
-    size_shown: [f32; 7],
+    /// Colour picker and per-tool size sliders for the annotation style row.
+    style_controls: Entity<StyleControls>,
     style_open: bool,
     mosaics: Arc<Mutex<annotate::MosaicCache>>,
     crop: CropRect,
@@ -655,56 +651,23 @@ impl ImageEditorView {
         };
         let defaults = AppSettings::get(cx).annotations.clone();
         let annotations = Layer::from_shapes(defaults.clone(), shapes);
-        let style_color = annotations.style().color;
-
-        let color_picker = cx.new(|cx| {
-            ColorPickerState::new(window, cx).default_value(Hsla::from(rgb(style_color)))
-        });
+        let style_controls = {
+            let tool = annotations.active_tool();
+            cx.new(|cx| StyleControls::new(&defaults, tool, window, cx))
+        };
         let mut subscriptions = vec![
             appearance::follow_system_theme(window),
-            cx.subscribe(&color_picker, |this, _, event: &ColorPickerEvent, cx| {
-                let ColorPickerEvent::Change(Some(color)) = event else {
-                    return;
-                };
-                let rgb_color = capture_toolbar::color_to_rgb(*color);
-                this.annotations.set_color(rgb_color);
-                this.persist_defaults(cx);
+            cx.subscribe(&style_controls, |this, _, event: &StyleEvent, cx| {
+                match *event {
+                    StyleEvent::Color(color) => this.annotations.set_color(color),
+                    StyleEvent::Size(size) => this.annotations.set_size(size),
+                    StyleEvent::Persist(tools) => {
+                        persist_tool_defaults(this.annotations.config(), tools, cx)
+                    }
+                }
                 cx.notify();
             }),
         ];
-
-        let mut size_sliders = Vec::new();
-        let mut size_shown = [0.0; 7];
-        for (ix, key) in AnnotationTool::ALL.into_iter().enumerate() {
-            let (min, max) = key.size_range();
-            let value = defaults.get(key).size as f32;
-            size_shown[ix] = value;
-            let state = cx.new(|_| {
-                SliderState::new()
-                    .min(min as f32)
-                    .max(max as f32)
-                    .step(1.)
-                    .default_value(value)
-            });
-            subscriptions.push(
-                cx.subscribe(&state, move |this, _, event: &SliderEvent, cx| {
-                    let (value, release) = match event {
-                        SliderEvent::Change(SliderValue::Single(v)) => (*v, false),
-                        SliderEvent::Release(SliderValue::Single(v)) => (*v, true),
-                        _ => return,
-                    };
-                    if this.annotations.active_tool().style_index() != ix {
-                        return;
-                    }
-                    this.annotations.set_size(value);
-                    if release {
-                        this.persist_defaults(cx);
-                    }
-                    cx.notify();
-                }),
-            );
-            size_sliders.push(state);
-        }
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -724,11 +687,15 @@ impl ImageEditorView {
             }
         }));
         window.on_window_should_close(cx, move |_window, cx| {
-            weak.update(cx, |this, cx| this.remember_if_unrecorded(cx))
-                .ok();
+            weak.update(cx, |this, cx| {
+                this.flush_style_persist(cx);
+                this.remember_if_unrecorded(cx)
+            })
+            .ok();
             true
         });
         subscriptions.push(cx.on_release(|this: &mut Self, cx: &mut App| {
+            this.flush_style_persist(cx);
             this.remember_if_unrecorded(cx);
         }));
 
@@ -747,10 +714,7 @@ impl ImageEditorView {
             requested_tile_range: Rc::new(Cell::new(None)),
             viewport_geometry: Rc::new(Cell::new(None)),
             annotations,
-            color_picker,
-            size_sliders,
-            color_shown: style_color,
-            size_shown,
+            style_controls,
             style_open: false,
             mosaics: Arc::new(Mutex::new(annotate::MosaicCache::default())),
             crop: CropRect::full(width, height),
@@ -911,29 +875,22 @@ impl ImageEditorView {
         );
     }
 
-    fn persist_defaults(&self, cx: &mut App) {
-        if self.annotations.selected().is_some() {
-            return;
-        }
-        let defaults = self.annotations.config().clone();
-        AppSettings::update(cx, |config| {
-            config.annotations = defaults;
-        });
+    /// Save a style edit still waiting in its debounce window before the
+    /// editor closes.
+    fn flush_style_persist(&mut self, cx: &mut App) {
+        let tools = self
+            .style_controls
+            .update(cx, |controls, _| controls.take_pending());
+        persist_tool_defaults(self.annotations.config(), tools, cx);
     }
 
     fn sync_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tool = self.annotations.active_tool();
         let style = self.annotations.style();
-        let ix = self.annotations.active_tool().style_index();
-        if self.color_shown != style.color {
-            self.color_shown = style.color;
-            let color = Hsla::from(rgb(style.color));
-            self.color_picker
-                .update(cx, |state, cx| state.set_value(color, window, cx));
-        }
-        if self.size_shown[ix] != style.size {
-            self.size_shown[ix] = style.size;
-            self.size_sliders[ix].update(cx, |state, cx| state.set_value(style.size, window, cx));
-        }
+        let editing_defaults = self.annotations.selected().is_none();
+        self.style_controls.update(cx, |controls, cx| {
+            controls.sync(tool, style, editing_defaults, window, cx)
+        });
     }
 
     fn show_toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -1168,12 +1125,7 @@ impl ImageEditorView {
         cx.stop_propagation();
     }
 
-    fn start_pan(
-        &mut self,
-        button: MouseButton,
-        pos: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_pan(&mut self, button: MouseButton, pos: Point<Pixels>, cx: &mut Context<Self>) {
         self.pan_drag = Some(PanDrag {
             button,
             start_pos: pos,
@@ -1573,8 +1525,7 @@ impl Render for ImageEditorView {
         let crop_h_disp = (crop_bottom_disp - crop_top_disp).max(1.0);
         let cropped_w = self.crop.width();
         let cropped_h = self.crop.height();
-        let size_badge =
-            t!("image_editor.size", width = cropped_w, height = cropped_h).to_string();
+        let size_badge = t!("image_editor.size", width = cropped_w, height = cropped_h).to_string();
         let zoom_pct = format!("{}%", (self.zoom * 100.0).round() as u32);
         let viewport_cursor = if self.pan_drag.is_some() {
             CursorStyle::ClosedHand
@@ -1610,8 +1561,11 @@ impl Render for ImageEditorView {
             let vw = (window.viewport_size().width.as_f32() - 64.0).max(200.0);
             (vw / logical_w).clamp(0.15, 1.0)
         };
-        let style_left = px(if cfg!(target_os = "macos") { 80.0 } else { 12.0 }
-            + if window.is_fullscreen() { 12.0 } else { 0.0 });
+        let style_left = px(if cfg!(target_os = "macos") {
+            80.0
+        } else {
+            12.0
+        } + if window.is_fullscreen() { 12.0 } else { 0.0 });
 
         let mask_shade = gpui_kit::hsla(0., 0., 0., 0.55);
 
@@ -2389,12 +2343,10 @@ impl Render for ImageEditorView {
                                             .on_mouse_down(MouseButton::Right, |_, _, cx| {
                                                 cx.stop_propagation()
                                             })
-                                            .child(capture_toolbar::render_annotation_style_bar(
+                                            .child(self.style_controls.read(cx).render_bar(
                                                 "ed-style",
                                                 active,
                                                 style.size,
-                                                &self.color_picker,
-                                                &self.size_sliders[active.style_index()],
                                                 on_delete,
                                                 &theme,
                                             )),

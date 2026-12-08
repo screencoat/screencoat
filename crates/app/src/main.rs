@@ -14,6 +14,7 @@ extern crate rust_i18n;
 rust_i18n::i18n!("locales", fallback = "en");
 
 mod annotate;
+mod annotation_style;
 mod appearance;
 mod assets;
 mod autostart;

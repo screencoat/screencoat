@@ -8,12 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::component::{
-    ActiveTheme as _,
-    color_picker::{ColorPickerEvent, ColorPickerState},
-    slider::{SliderEvent, SliderState, SliderValue},
-    toolbar::Toolbar,
-};
+use gpui_kit::component::{ActiveTheme as _, toolbar::Toolbar};
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncApp, Bounds, BoxShadow, ClipboardItem, Context,
     CursorStyle, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Hsla,
@@ -25,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::annotate::{self, Layer};
+use crate::annotation_style::{StyleControls, StyleEvent, ToolSet};
 use crate::capture_toolbar;
 use crate::controller::Controller;
 use crate::session::{
@@ -34,7 +30,7 @@ use crate::settings::AppSettings;
 use gpui_kit::assets::IconName as LucideIcon;
 use snapit_capture::RgbaImage;
 use snapit_recorder::RecordFormat;
-use snapit_store::{AnnotationTool, WatermarkPreset, WatermarkTarget};
+use snapit_store::{WatermarkPreset, WatermarkTarget};
 
 const CONTEXT: &str = "SnapItOverlay";
 
@@ -54,9 +50,6 @@ const MAGNIFIER_PAD: f32 = 6.0;
 const MAGNIFIER_GAP: f32 = 14.0;
 /// How long the "color copied" pill stays on screen.
 const TOAST_DURATION: Duration = Duration::from_millis(1400);
-/// Palette and slider drags emit a Change per frame; only the settled value
-/// is written to config.toml.
-const STYLE_PERSIST_DELAY: Duration = Duration::from_millis(250);
 
 actions!(
     snapit_overlay,
@@ -127,15 +120,8 @@ pub struct OverlayView {
     session: Entity<CaptureSession>,
     frame_ix: usize,
     focus_handle: FocusHandle,
-    color_picker: Entity<ColorPickerState>,
-    /// One slider per drawable tool. Ranges stay fixed, so switching tools
-    /// never rebuilds a `SliderState` (which would drop an in-flight Release).
-    size_sliders: Vec<Entity<SliderState>>,
-    /// Last values pushed into the controls, so render only writes on change.
-    color_shown: u32,
-    size_shown: [f32; 7],
-    /// Invalidates queued debounced writes when a newer edit arrives.
-    persist_generation: u64,
+    /// Colour picker and per-tool size sliders for the annotation style row.
+    style_controls: Entity<StyleControls>,
     /// Whether the inline annotation style bar is expanded.
     style_open: bool,
     /// Resize handle under the idle cursor, used for the window cursor style.
@@ -172,8 +158,7 @@ pub struct OverlayView {
     /// In-progress toolbar drag.
     toolbar_drag: Option<ToolbarDrag>,
     _subscription: Subscription,
-    _color_subscription: Subscription,
-    _size_subscriptions: Vec<Subscription>,
+    _style_subscription: Subscription,
 }
 
 const TOOLBAR_HEIGHT: f32 = 36.;
@@ -305,91 +290,43 @@ impl OverlayView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         let subscription = cx.observe(&session, |_, _, cx| cx.notify());
-        let (style_color, defaults) = {
+        let style_controls = {
             let annotations = session.read(cx).annotations();
-            (annotations.style().color, annotations.config().clone())
+            let defaults = annotations.config().clone();
+            let tool = annotations.active_tool();
+            cx.new(|cx| StyleControls::new(&defaults, tool, window, cx))
         };
-        let color_picker = cx.new(|cx| {
-            ColorPickerState::new(window, cx).default_value(Hsla::from(rgb(style_color)))
-        });
-        let color_subscription =
-            cx.subscribe(&color_picker, |this, _, event: &ColorPickerEvent, cx| {
-                let ColorPickerEvent::Change(Some(color)) = event else {
-                    return;
-                };
-                let color = capture_toolbar::color_to_rgb(*color);
-                if let Some(controller) = this.scroll_controller() {
-                    controller.update(cx, |controller, cx| {
-                        controller.set_scroll_annotation_color(color, cx)
-                    });
-                } else {
-                    this.session
-                        .update(cx, |session, cx| session.set_annotation_color(color, cx));
-                }
-                this.schedule_style_persist(cx);
-            });
-        let mut size_sliders = Vec::new();
-        let mut size_subscriptions = Vec::new();
-        let mut size_shown = [0.0; 7];
-        for (ix, key) in AnnotationTool::ALL.into_iter().enumerate() {
-            let (min, max) = key.size_range();
-            let value = defaults.get(key).size as f32;
-            size_shown[ix] = value;
-            let state = cx.new(|_| {
-                SliderState::new()
-                    .min(min as f32)
-                    .max(max as f32)
-                    .step(1.)
-                    .default_value(value)
-            });
-            let size_subscription =
-                cx.subscribe(&state, move |this, _, event: &SliderEvent, cx| {
-                    let (value, release) = match event {
-                        SliderEvent::Change(SliderValue::Single(value)) => (*value, false),
-                        SliderEvent::Release(SliderValue::Single(value)) => (*value, true),
-                        _ => return,
-                    };
-                    let active = this
-                        .scroll_layer(cx)
-                        .map(|layer| layer.active_tool().style_index())
-                        .unwrap_or_else(|| {
-                            this.session
-                                .read(cx)
-                                .annotations()
-                                .active_tool()
-                                .style_index()
-                        });
-                    if active != ix {
-                        return;
-                    }
+        let style_subscription = cx.subscribe(
+            &style_controls,
+            |this, _, event: &StyleEvent, cx| match *event {
+                StyleEvent::Color(color) => {
                     if let Some(controller) = this.scroll_controller() {
                         controller.update(cx, |controller, cx| {
-                            controller.set_scroll_annotation_size(value, cx)
+                            controller.set_scroll_annotation_color(color, cx)
                         });
                     } else {
                         this.session
-                            .update(cx, |session, cx| session.set_annotation_size(value, cx));
+                            .update(cx, |session, cx| session.set_annotation_color(color, cx));
                     }
-                    if release {
-                        this.flush_style_persist(cx);
+                }
+                StyleEvent::Size(size) => {
+                    if let Some(controller) = this.scroll_controller() {
+                        controller.update(cx, |controller, cx| {
+                            controller.set_scroll_annotation_size(size, cx)
+                        });
                     } else {
-                        // Keyboard/a11y changes never emit Release; the debounce
-                        // still saves them a moment later.
-                        this.schedule_style_persist(cx);
+                        this.session
+                            .update(cx, |session, cx| session.set_annotation_size(size, cx));
                     }
-                });
-            size_sliders.push(state);
-            size_subscriptions.push(size_subscription);
-        }
+                }
+                StyleEvent::Persist(tools) => this.persist_style(tools, cx),
+            },
+        );
         Self {
             session,
             frame_ix,
             focus_handle,
-            color_picker,
-            size_sliders,
-            color_shown: style_color,
-            size_shown,
-            persist_generation: 0,
+            style_controls,
             style_open: false,
             hover_handle: None,
             hover_shape: false,
@@ -407,72 +344,55 @@ impl OverlayView {
             style_bounds: Rc::new(Cell::new(None)),
             toolbar_drag: None,
             _subscription: subscription,
-            _color_subscription: color_subscription,
-            _size_subscriptions: size_subscriptions,
+            _style_subscription: style_subscription,
         }
     }
 
-    /// Debounce palette/slider drags. Every queued write carries a generation
-    /// so a newer edit (or the slider Release) cancels the earlier one.
-    fn schedule_style_persist(&mut self, cx: &mut Context<Self>) {
-        self.persist_generation = self.persist_generation.wrapping_add(1);
-        // Restyling a picked shape changes no defaults: skip the disk write.
-        if self
-            .scroll_layer(cx)
-            .is_some_and(|layer| layer.selected().is_some())
-        {
+    /// Save the listed tools' defaults from whichever layer the overlay edits.
+    fn persist_style(&mut self, tools: ToolSet, cx: &mut Context<Self>) {
+        if tools.is_empty() {
             return;
         }
-        let generation = self.persist_generation;
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            cx.background_executor().timer(STYLE_PERSIST_DELAY).await;
-            this.update(cx, |this, cx| {
-                if this.persist_generation == generation {
-                    this.flush_style_persist(cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn flush_style_persist(&mut self, cx: &mut Context<Self>) {
-        // Always flush on release/exit: a default edited just before a shape
-        // was picked may still be waiting in its debounce window.
-        self.persist_generation = self.persist_generation.wrapping_add(1);
         if let Some(controller) = self.scroll_controller() {
             controller.update(cx, |controller, cx| {
-                controller.persist_scroll_annotation_defaults(cx)
+                controller.persist_scroll_annotation_defaults(tools, cx)
             });
         } else {
-            self.session
-                .update(cx, |session, cx| session.persist_annotation_defaults(cx));
+            self.session.update(cx, |session, cx| {
+                session.persist_annotation_defaults(tools, cx)
+            });
         }
+    }
+
+    /// Save a style edit still waiting in its debounce window, synchronously,
+    /// before the overlay leaves the layer it belongs to.
+    fn flush_style_persist(&mut self, cx: &mut Context<Self>) {
+        let tools = self
+            .style_controls
+            .update(cx, |controls, _| controls.take_pending());
+        self.persist_style(tools, cx);
     }
 
     /// Keep the palette chip and the active tool's slider in sync with the
-    /// shape the toolbar is currently editing. `set_value` preserves the
-    /// slider's drag state, so this is safe during a drag.
+    /// shape the toolbar is currently editing.
     fn sync_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (style, active_tool) = if let Some(layer) = self.scroll_layer(cx) {
-            (layer.style(), layer.active_tool())
+        let (style, active_tool, picked) = if let Some(layer) = self.scroll_layer(cx) {
+            (
+                layer.style(),
+                layer.active_tool(),
+                layer.selected().is_some(),
+            )
         } else {
             let annotations = self.session.read(cx).annotations();
-            (annotations.style(), annotations.active_tool())
+            (
+                annotations.style(),
+                annotations.active_tool(),
+                annotations.selected().is_some(),
+            )
         };
-        let ix = active_tool.style_index();
-        if self.color_shown != style.color {
-            self.color_shown = style.color;
-            let color = Hsla::from(rgb(style.color));
-            self.color_picker
-                .update(cx, |state, cx| state.set_value(color, window, cx));
-        }
-        if self.size_shown[ix] != style.size {
-            self.size_shown[ix] = style.size;
-            self.size_sliders[ix].update(cx, |state, cx| {
-                state.set_value(style.size, window, cx);
-            });
-        }
+        self.style_controls.update(cx, |controls, cx| {
+            controls.sync(active_tool, style, !picked, window, cx)
+        });
     }
 
     /// Reveal the window once its frame is ready, with keyboard focus.
@@ -565,12 +485,14 @@ impl OverlayView {
     }
 
     pub fn exit_scroll_annotation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The pending style edits belong to the scroll layer that is going away.
+        self.flush_style_persist(cx);
         self._scroll_subscription = None;
         self.scroll_annotation = None;
         self.scroll_pause_render = None;
         self.style_open = false;
-        self.color_picker
-            .update(cx, |state, cx| state.set_open(false, cx));
+        self.style_controls
+            .update(cx, |controls, cx| controls.close_picker(cx));
         self.toolbar_position = None;
         self.toolbar_bounds.set(None);
         self.style_bounds.set(None);
@@ -1628,12 +1550,10 @@ impl OverlayView {
                             .inset_0()
                             .size_full(),
                         )
-                        .child(capture_toolbar::render_annotation_style_bar(
+                        .child(self.style_controls.read(cx).render_bar(
                             "sel-style",
                             active_tool,
                             style_size,
-                            &self.color_picker,
-                            &self.size_sliders[active_tool.style_index()],
                             on_delete,
                             &theme,
                         )),
@@ -2259,12 +2179,10 @@ impl OverlayView {
                 .inset_0()
                 .size_full(),
             )
-            .child(capture_toolbar::render_annotation_style_bar(
+            .child(self.style_controls.read(cx).render_bar(
                 "scroll-ann-style",
                 active,
                 style.size,
-                &self.color_picker,
-                &self.size_sliders[active.style_index()],
                 on_delete,
                 &theme,
             ));

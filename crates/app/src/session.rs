@@ -15,6 +15,7 @@ use snapit_recorder::RecordFormat;
 use snapit_store::AnnotationConfig;
 
 use crate::annotate::{self, Layer, Tool};
+use crate::annotation_style::ToolSet;
 
 /// Selections smaller than this (in logical px) count as a click.
 const MIN_SELECTION: f32 = 4.0;
@@ -1772,10 +1773,10 @@ impl CaptureSession {
     /// Only the remembered defaults are durable. A picked shape's style lives
     /// with this capture and is baked into the exported image: restyling a
     /// selection never touches `config()`, so this is safe even while a shape
-    /// is selected. The overlay debounces this while a control is dragged.
-    pub fn persist_annotation_defaults(&self, cx: &mut Context<Self>) {
-        let defaults = self.annotations.config().clone();
-        crate::settings::AppSettings::update(cx, |config| config.annotations = defaults);
+    /// is selected. The overlay debounces this while a control is dragged, and
+    /// only the tools the user edited here are written.
+    pub fn persist_annotation_defaults(&self, tools: ToolSet, cx: &mut Context<Self>) {
+        crate::annotation_style::persist_tool_defaults(self.annotations.config(), tools, cx);
     }
 
     /// Pick an annotation, grab one of its handles, or reopen a text

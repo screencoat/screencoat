@@ -1,0 +1,301 @@
+//! Annotation style controls shared by every view that hosts an annotation
+//! layer: one colour picker plus one size slider per tool, kept in sync with
+//! the host's layer, and a debounced write of the defaults the user changed.
+//!
+//! The host owns the layer; this component only reports what the user did
+//! ([`StyleEvent`]) and when the edited defaults should be saved.
+
+use std::time::Duration;
+
+use gpui_kit::component::{
+    Theme,
+    color_picker::{ColorPickerEvent, ColorPickerState},
+    slider::{SliderEvent, SliderState, SliderValue},
+};
+use gpui_kit::{
+    App, AppContext as _, AsyncApp, Context, Div, Entity, EventEmitter, Hsla, Subscription,
+    WeakEntity, Window, rgb,
+};
+use snapit_store::{AnnotationConfig, AnnotationTool};
+
+use crate::annotate::{Style, Tool};
+use crate::capture_toolbar::{self, DeleteHandler};
+use crate::settings::AppSettings;
+
+/// Palette and slider drags emit a change per frame; only the settled value is
+/// written to config.toml.
+const PERSIST_DELAY: Duration = Duration::from_millis(250);
+
+/// A set of annotation tools, such as the ones whose defaults changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToolSet(u32);
+
+impl ToolSet {
+    pub fn insert(&mut self, tool: AnnotationTool) {
+        self.0 |= 1 << tool.index();
+    }
+
+    pub fn contains(self, tool: AnnotationTool) -> bool {
+        self.0 & (1 << tool.index()) != 0
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = AnnotationTool> {
+        AnnotationTool::ALL
+            .into_iter()
+            .filter(move |tool| self.contains(*tool))
+    }
+}
+
+/// What the user did with the controls. The host applies `Color` / `Size` to
+/// its layer (a picked shape or the active tool's default) and writes the
+/// listed tools' defaults on `Persist`, usually with [`persist_tool_defaults`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StyleEvent {
+    Color(u32),
+    Size(f32),
+    Persist(ToolSet),
+}
+
+pub struct StyleControls {
+    color_picker: Entity<ColorPickerState>,
+    /// One slider per tool, indexed by [`AnnotationTool::index`]. Ranges stay
+    /// fixed, so switching tools never rebuilds a `SliderState` (which would
+    /// drop an in-flight Release).
+    size_sliders: Vec<Entity<SliderState>>,
+    /// Last values pushed into the controls, so `sync` only writes on change.
+    color_shown: u32,
+    size_shown: [f32; AnnotationTool::COUNT],
+    /// The host's active tool as of the last `sync`; slider events for other
+    /// tools are ignored.
+    active: AnnotationTool,
+    /// Whether the controls edit the active tool's defaults (nothing picked) or
+    /// a picked shape, whose style never reaches config.toml.
+    editing_defaults: bool,
+    /// Tools whose defaults changed since the last `Persist`.
+    edited: ToolSet,
+    /// Invalidates queued debounced writes when a newer edit arrives.
+    persist_generation: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<StyleEvent> for StyleControls {}
+
+impl StyleControls {
+    pub fn new(
+        defaults: &AnnotationConfig,
+        tool: Tool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let color = defaults.get(tool.key()).color;
+        let color_picker =
+            cx.new(|cx| ColorPickerState::new(window, cx).default_value(Hsla::from(rgb(color))));
+        let mut subscriptions =
+            vec![
+                cx.subscribe(&color_picker, |this, _, event: &ColorPickerEvent, cx| {
+                    let ColorPickerEvent::Change(Some(color)) = event else {
+                        return;
+                    };
+                    let color = capture_toolbar::color_to_rgb(*color);
+                    this.color_shown = color;
+                    cx.emit(StyleEvent::Color(color));
+                    this.note_edit(cx);
+                    this.schedule_persist(cx);
+                }),
+            ];
+        let mut size_sliders = Vec::with_capacity(AnnotationTool::COUNT);
+        let mut size_shown = [0.0; AnnotationTool::COUNT];
+        for key in AnnotationTool::ALL {
+            let (min, max) = key.size_range();
+            let value = defaults.get(key).size as f32;
+            size_shown[key.index()] = value;
+            let state = cx.new(|_| {
+                SliderState::new()
+                    .min(min as f32)
+                    .max(max as f32)
+                    .step(1.)
+                    .default_value(value)
+            });
+            subscriptions.push(
+                cx.subscribe(&state, move |this, _, event: &SliderEvent, cx| {
+                    let (value, release) = match event {
+                        SliderEvent::Change(SliderValue::Single(value)) => (*value, false),
+                        SliderEvent::Release(SliderValue::Single(value)) => (*value, true),
+                        _ => return,
+                    };
+                    if this.active != key {
+                        return;
+                    }
+                    this.size_shown[key.index()] = value;
+                    cx.emit(StyleEvent::Size(value));
+                    this.note_edit(cx);
+                    if release {
+                        this.flush(cx);
+                    } else {
+                        // Keyboard/a11y changes never emit Release; the
+                        // debounce still saves them a moment later.
+                        this.schedule_persist(cx);
+                    }
+                }),
+            );
+            size_sliders.push(state);
+        }
+        Self {
+            color_picker,
+            size_sliders,
+            color_shown: color,
+            size_shown,
+            active: tool.key(),
+            editing_defaults: true,
+            edited: ToolSet::default(),
+            persist_generation: 0,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Keep the palette chip and the active tool's slider in sync with what the
+    /// host is editing. Call it from the host's `render`. `set_value` emits no
+    /// change event and preserves the slider's drag state, so this is safe
+    /// during a drag.
+    pub fn sync(
+        &mut self,
+        tool: Tool,
+        style: Style,
+        editing_defaults: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active = tool.key();
+        self.editing_defaults = editing_defaults;
+        let ix = self.active.index();
+        if self.color_shown != style.color {
+            self.color_shown = style.color;
+            let color = Hsla::from(rgb(style.color));
+            self.color_picker
+                .update(cx, |state, cx| state.set_value(color, window, cx));
+        }
+        if self.size_shown[ix] != style.size {
+            self.size_shown[ix] = style.size;
+            self.size_sliders[ix].update(cx, |state, cx| state.set_value(style.size, window, cx));
+        }
+    }
+
+    /// The compact style strip for the active tool: colour picker (unless the
+    /// tool has no colour), size slider, value and an optional Delete button.
+    pub fn render_bar(
+        &self,
+        id_prefix: &'static str,
+        tool: Tool,
+        size_value: f32,
+        on_delete: Option<DeleteHandler>,
+        theme: &Theme,
+    ) -> Div {
+        capture_toolbar::render_annotation_style_bar(
+            id_prefix,
+            tool,
+            size_value,
+            &self.color_picker,
+            &self.size_sliders[tool.key().index()],
+            on_delete,
+            theme,
+        )
+    }
+
+    /// Close the colour picker's popover, e.g. when the hosting toolbar goes away.
+    pub fn close_picker(&self, cx: &mut App) {
+        self.color_picker
+            .update(cx, |state, cx| state.set_open(false, cx));
+    }
+
+    /// Ask the host to save every pending default now (slider release). A
+    /// no-op when nothing changed. The event reaches the host after its current
+    /// update, so exit paths use [`Self::take_pending`] instead.
+    pub fn flush(&mut self, cx: &mut Context<Self>) {
+        let edited = self.take_pending();
+        if !edited.is_empty() {
+            cx.emit(StyleEvent::Persist(edited));
+        }
+    }
+
+    /// Hand the pending edits to the host synchronously and cancel any queued
+    /// debounced write. Hosts call this right before they leave an annotation
+    /// mode or close, while they can still tell which layer the edits belong to.
+    pub fn take_pending(&mut self) -> ToolSet {
+        self.persist_generation = self.persist_generation.wrapping_add(1);
+        std::mem::take(&mut self.edited)
+    }
+
+    fn note_edit(&mut self, _cx: &mut Context<Self>) {
+        // Restyling a picked shape changes no defaults: nothing to save.
+        if self.editing_defaults {
+            self.edited.insert(self.active);
+        }
+    }
+
+    /// Debounce palette/slider drags. Every queued write carries a generation
+    /// so a newer edit (or the slider Release) cancels the earlier one.
+    fn schedule_persist(&mut self, cx: &mut Context<Self>) {
+        self.persist_generation = self.persist_generation.wrapping_add(1);
+        if self.edited.is_empty() {
+            return;
+        }
+        let generation = self.persist_generation;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(PERSIST_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.persist_generation == generation {
+                    this.flush(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+/// Write only the listed tools' defaults, so two annotation views open at the
+/// same time never overwrite each other's edits to other tools.
+pub fn persist_tool_defaults(defaults: &AnnotationConfig, tools: ToolSet, cx: &mut App) {
+    if tools.is_empty() {
+        return;
+    }
+    AppSettings::update(cx, |config| {
+        for tool in tools.iter() {
+            config.annotations.set(tool, defaults.get(tool));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_set_tracks_membership() {
+        let mut set = ToolSet::default();
+        assert!(set.is_empty());
+        set.insert(AnnotationTool::Pen);
+        set.insert(AnnotationTool::Step);
+        set.insert(AnnotationTool::Pen);
+        assert!(set.contains(AnnotationTool::Pen));
+        assert!(set.contains(AnnotationTool::Step));
+        assert!(!set.contains(AnnotationTool::Rect));
+        assert_eq!(
+            set.iter().collect::<Vec<_>>(),
+            [AnnotationTool::Pen, AnnotationTool::Step]
+        );
+    }
+
+    #[test]
+    fn every_tool_fits_in_a_tool_set() {
+        let mut set = ToolSet::default();
+        for tool in AnnotationTool::ALL {
+            set.insert(tool);
+        }
+        assert_eq!(set.iter().count(), AnnotationTool::COUNT);
+    }
+}

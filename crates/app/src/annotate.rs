@@ -107,19 +107,6 @@ impl Tool {
     pub fn size_range(self) -> (u32, u32) {
         self.key().size_range()
     }
-
-    /// Index into the per-tool slider states; matches `AnnotationTool::ALL`.
-    pub fn style_index(self) -> usize {
-        match self {
-            Self::Rect => 0,
-            Self::Arrow => 1,
-            Self::Line => 2,
-            Self::Pen => 3,
-            Self::Mosaic => 4,
-            Self::Text => 5,
-            Self::Step => 6,
-        }
-    }
 }
 
 /// A per-shape snapshot. `size` is a line width for strokes, a font size for

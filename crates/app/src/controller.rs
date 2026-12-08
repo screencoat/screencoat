@@ -29,6 +29,7 @@ use snapit_scroll::{
 use snapit_store::{EntryKind, ImageFormat as SaveFormat, WatermarkTarget};
 
 use crate::annotate::{Layer, Shape};
+use crate::annotation_style::ToolSet;
 use crate::appearance;
 use crate::clipboard;
 use crate::export::ExportComposition;
@@ -902,9 +903,9 @@ impl Controller {
         cx.notify();
     }
 
-    pub fn persist_scroll_annotation_defaults(&self, cx: &mut Context<Self>) {
+    pub fn persist_scroll_annotation_defaults(&self, tools: ToolSet, cx: &mut Context<Self>) {
         if let Some(defaults) = self.scroll_annotations().map(Layer::config) {
-            AppSettings::update(cx, |config| config.annotations = defaults.clone());
+            crate::annotation_style::persist_tool_defaults(defaults, tools, cx);
         }
     }
 
@@ -3810,10 +3811,15 @@ impl Controller {
         // `open_window` renders immediately and the views read the controller,
         // so it must run after this update has released the controller.
         cx.defer(move |cx| {
-            let opened =
-                open_panel_window(panel, controller.clone(), display_id, initial_settings_page, cx)
-                    .inspect_err(|err| log::error!("failed to open {panel:?} window: {err:#}"))
-                    .ok();
+            let opened = open_panel_window(
+                panel,
+                controller.clone(),
+                display_id,
+                initial_settings_page,
+                cx,
+            )
+            .inspect_err(|err| log::error!("failed to open {panel:?} window: {err:#}"))
+            .ok();
             controller.update(cx, |this, cx| {
                 this.pending_restore_app = None;
                 let slot = &mut this.panels[panel as usize];
