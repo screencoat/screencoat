@@ -1760,11 +1760,11 @@ impl CaptureSession {
         cx.notify();
     }
 
-    /// Only the remembered defaults are durable. A picked shape's style lives
-    /// with this capture and is baked into the exported image: restyling a
-    /// selection never touches `config()`, so this is safe even while a shape
-    /// is selected. The overlay debounces this while a control is dragged, and
-    /// only the tools the user edited here are written.
+    /// Only the remembered defaults are durable; a picked shape's style lives
+    /// with this capture and is baked into the exported image. Restyling a
+    /// picked shape also sets its tool's default, which this writes. The
+    /// overlay debounces this while a control is dragged, and only the tools
+    /// the user edited here are written.
     pub fn persist_annotation_defaults(&self, tools: ToolSet, cx: &mut Context<Self>) {
         crate::annotation_style::persist_tool_defaults(self.annotations.config(), tools, cx);
     }

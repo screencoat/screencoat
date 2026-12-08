@@ -36,7 +36,9 @@ use snapit_store::WatermarkTarget;
 
 use crate::annotate::input::{self, Pick, Press};
 use crate::annotate::{self, Layer, Shape, Tool};
-use crate::annotation_style::{StyleControls, StyleEvent, persist_tool_defaults};
+use crate::annotation_style::{
+    StyleControls, StyleEvent, persist_tool_defaults, wheel_changes_size,
+};
 use crate::appearance;
 use crate::capture_toolbar;
 use crate::controller::{Captured, Controller};
@@ -888,10 +890,8 @@ impl ImageEditorView {
     fn sync_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tool = self.annotations.active_tool();
         let style = self.annotations.style();
-        let editing_defaults = self.annotations.selected().is_none();
-        self.style_controls.update(cx, |controls, cx| {
-            controls.sync(tool, style, editing_defaults, window, cx)
-        });
+        self.style_controls
+            .update(cx, |controls, cx| controls.sync(tool, style, window, cx));
     }
 
     fn show_toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -1114,6 +1114,16 @@ impl ImageEditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The plain wheel scrolls the image; Alt+wheel changes the size, as in
+        // every annotation view.
+        if !self.crop_mode && wheel_changes_size(&event.modifiers, true) {
+            let current = self.annotations.style().size;
+            self.style_controls.update(cx, |controls, cx| {
+                controls.wheel_size(current, event.delta, cx)
+            });
+            cx.stop_propagation();
+            return;
+        }
         if !event.modifiers.platform && !event.modifiers.control {
             return;
         }

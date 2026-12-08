@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use crate::annotate::{self, Layer, Tool};
-use crate::annotation_style::{StyleControls, StyleEvent, ToolSet};
+use crate::annotation_style::{StyleControls, StyleEvent, ToolSet, wheel_changes_size};
 use crate::capture_toolbar;
 use crate::controller::Controller;
 use crate::session::{
@@ -377,23 +377,39 @@ impl OverlayView {
     /// Keep the palette chip and the active tool's slider in sync with the
     /// shape the toolbar is currently editing.
     fn sync_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (style, active_tool, picked) = if let Some(layer) = self.scroll_layer(cx) {
-            (
-                layer.style(),
-                layer.active_tool(),
-                layer.selected().is_some(),
-            )
+        let (style, active_tool) = self.annotation_style(cx);
+        self.style_controls.update(cx, |controls, cx| {
+            controls.sync(active_tool, style, window, cx)
+        });
+    }
+
+    /// The style and tool the toolbar edits, on whichever layer is annotated.
+    fn annotation_style(&self, cx: &App) -> (annotate::Style, Tool) {
+        if let Some(layer) = self.scroll_layer(cx) {
+            (layer.style(), layer.active_tool())
         } else {
             let annotations = self.session.read(cx).annotations();
-            (
-                annotations.style(),
-                annotations.active_tool(),
-                annotations.selected().is_some(),
-            )
-        };
+            (annotations.style(), annotations.active_tool())
+        }
+    }
+
+    /// The mouse wheel while annotating, as in every annotation view.
+    fn wheel_size(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) {
+        let (style, _) = self.annotation_style(cx);
         self.style_controls.update(cx, |controls, cx| {
-            controls.sync(active_tool, style, !picked, window, cx)
+            controls.wheel_size(style.size, delta, cx)
         });
+    }
+
+    /// Whether this overlay shows the annotation toolbar: a finished
+    /// selection on its display, to annotate before choosing what to do.
+    fn annotating(&self, cx: &App) -> bool {
+        let session = self.session.read(cx);
+        session.intent() == CaptureIntent::Choose
+            && !session.collecting()
+            && session.selection().is_some_and(|selection| {
+                selection.frame_ix() == self.frame_ix && !selection.is_dragging()
+            })
     }
 
     /// Reveal the window once its frame is ready, with keyboard focus.
@@ -972,6 +988,12 @@ impl OverlayView {
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.scroll_annotation.is_some() {
             cx.stop_propagation();
+            // The plain wheel scrolls the capture; Alt+wheel changes the size,
+            // as in every annotation view.
+            if wheel_changes_size(&event.modifiers, true) {
+                self.wheel_size(event.delta, cx);
+                return;
+            }
             let delta = event.delta.pixel_delta(window.line_height()).y.as_f32();
             if delta != 0.0
                 && let Some(controller) = self.scroll_controller()
@@ -980,6 +1002,14 @@ impl OverlayView {
                 controller.update(cx, |controller, cx| {
                     controller.shift_scroll_annotation_origin(-(delta * scale) as i64, cx);
                 });
+            }
+            return;
+        }
+        // Annotating, the wheel changes the size, as in every annotation view.
+        if self.annotating(cx) {
+            if wheel_changes_size(&event.modifiers, false) {
+                cx.stop_propagation();
+                self.wheel_size(event.delta, cx);
             }
             return;
         }

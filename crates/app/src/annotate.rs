@@ -145,14 +145,6 @@ impl Tool {
         self.key().uses_color()
     }
 
-    /// Tools whose size is a line width (see [`Style`]).
-    pub fn has_line_width(self) -> bool {
-        matches!(
-            self,
-            Self::Rect | Self::Arrow | Self::Line | Self::Pen | Self::Highlighter
-        )
-    }
-
     pub fn size_range(self) -> (u32, u32) {
         self.key().size_range()
     }
@@ -624,7 +616,8 @@ pub struct Layer {
     marked: Option<Range<usize>>,
     /// Remembered defaults for the next annotation of each tool.
     defaults: AnnotationConfig,
-    /// A picked shape; color and size edits then apply to it alone.
+    /// A picked shape; color and size edits restyle it (and become its tool's
+    /// default).
     selected: Option<usize>,
     /// The text annotation being re-edited. It stays in `shapes` as the
     /// pre-edit copy but is hidden from painting until the draft is committed.
@@ -640,8 +633,8 @@ pub struct Layer {
     style_run: Option<usize>,
     /// Presenter layer (live screen drawing): presses always draw and never
     /// pick, and no pick chrome is painted, because everything on that canvas
-    /// is broadcast. The last shape drawn with a line width stays picked,
-    /// invisibly, so the toolbar's colour and size restyle it.
+    /// is broadcast. The last shape drawn stays picked, as on every layer, so
+    /// the toolbar's colour and size restyle it; here the pick is invisible.
     draw_only: bool,
     /// Bumped on every history push, so a host can tell whether a gesture
     /// changed anything undoable.
@@ -767,46 +760,40 @@ impl Layer {
         Style::from_config(self.defaults.get(tool.key()))
     }
 
-    /// Restyle the picked shape, or change the remembered default for the
-    /// active tool. Existing shapes keep the style they were created with.
+    /// Restyle the picked shape, and make the colour the default for the
+    /// next shape of its tool (of the active tool when nothing is picked).
+    /// Other shapes keep the style they were created with.
     pub fn set_color(&mut self, color: u32) {
         if !self.active_tool().uses_color() {
             return;
         }
         let color = color & 0x00FF_FFFF;
-        if self.selected.is_some() {
-            if self.style().color == color {
-                return;
-            }
+        if self.selected.is_some() && self.style().color != color {
             self.push_style_undo();
             if let Some(shape) = self.selected_mut() {
                 shape.style_mut().color = color;
             }
-        } else {
-            let key = self.tool.key();
-            let mut style = self.defaults.get(key);
-            style.color = color;
-            self.defaults.set(key, style);
         }
+        let key = self.active_tool().key();
+        let mut style = self.defaults.get(key);
+        style.color = color;
+        self.defaults.set(key, style);
     }
 
+    /// Like [`Self::set_color`], for the size.
     pub fn set_size(&mut self, size: f32) {
         let (min, max) = self.size_range();
         let clamped = size.round().clamp(min as f32, max as f32);
-        if self.selected.is_some() {
-            if self.style().size == clamped {
-                return;
-            }
+        if self.selected.is_some() && self.style().size != clamped {
             self.push_style_undo();
             if let Some(shape) = self.selected_mut() {
                 shape.style_mut().size = clamped;
             }
-        } else {
-            let key = self.tool.key();
-            let mut style = self.defaults.get(key);
-            style.size = clamped as u32;
-            self.defaults.set(key, style);
         }
+        let key = self.active_tool().key();
+        let mut style = self.defaults.get(key);
+        style.size = clamped as u32;
+        self.defaults.set(key, style);
     }
 
     /// One undo step per style gesture. A palette click and every tick of a
@@ -1151,9 +1138,8 @@ impl Layer {
                 });
                 // A stamp is finished the moment it lands: pick it like the
                 // drag-drawn shapes so it can be restyled or deleted at once.
-                if !self.draw_only {
-                    self.selected = Some(self.shapes.len() - 1);
-                }
+                self.style_run = None;
+                self.selected = Some(self.shapes.len() - 1);
             }
         }
     }
@@ -1378,9 +1364,7 @@ impl Layer {
                 if shape.is_meaningful() {
                     Arc::make_mut(&mut self.shapes)[ix] = shape;
                     // The shape just edited stays picked, matching a new one.
-                    if !self.draw_only {
-                        self.selected = Some(ix);
-                    }
+                    self.selected = Some(ix);
                 } else {
                     // Emptying a text annotation removes it.
                     Arc::make_mut(&mut self.shapes).remove(ix);
@@ -1391,15 +1375,13 @@ impl Layer {
         }
         if shape.is_meaningful() {
             // The last annotation is picked as soon as it is finished, so its
-            // style can be tweaked or it can be deleted right away. A
-            // presenter layer keeps only a line width picked (see `draw_only`).
-            let pick = !self.draw_only || shape.tool().has_line_width();
+            // style can be tweaked or it can be deleted right away.
             self.snapshot();
             Arc::make_mut(&mut self.shapes).push(shape);
             // A new shape starts its own style run, even at an index that an
             // earlier run used.
             self.style_run = None;
-            self.selected = pick.then(|| self.shapes.len() - 1);
+            self.selected = Some(self.shapes.len() - 1);
         }
     }
 
@@ -3850,7 +3832,7 @@ mod tests {
     }
 
     #[test]
-    fn draw_only_layer_keeps_only_a_line_width_picked_and_never_shows_it() {
+    fn draw_only_layer_keeps_the_last_shape_picked_but_never_shows_it() {
         let mut layer = Layer::draw_only(AnnotationConfig::default());
         rect(&mut layer, (4.0, 4.0), (20.0, 20.0));
         assert_eq!(layer.selected(), Some(0), "the rectangle stays picked");
@@ -3859,13 +3841,34 @@ mod tests {
         layer.set_tool(Tool::Step);
         layer.pointer_down(40.0, 40.0);
         layer.pointer_up();
+        assert_eq!(layer.selected(), Some(1), "the step is picked");
         layer.set_tool(Tool::Text);
         layer.pointer_down(60.0, 60.0);
         layer.insert_text("hi");
         layer.commit();
         assert_eq!(layer.committed().len(), 3);
-        assert_eq!(layer.selected(), None, "steps and text are never picked");
+        assert_eq!(layer.selected(), Some(2), "the text is picked");
         assert!(!layer.shows_pick());
+        assert!(layer.selected_handles().is_empty());
+    }
+
+    #[test]
+    fn restyling_the_picked_shape_sets_the_next_shapes_style_too() {
+        let mut layer = Layer::new(AnnotationConfig::default());
+        rect(&mut layer, (4.0, 4.0), (40.0, 40.0));
+        layer.set_size(9.0);
+        layer.set_color(0x0012_3456);
+        assert_eq!(layer.committed()[0].style().size, 9.0);
+        let next = layer.config().get(Tool::Rect.key());
+        assert_eq!((next.size, next.color), (9, 0x0012_3456));
+        // An older shape of another tool picked while the pen is armed sets
+        // the default of its own tool.
+        layer.set_tool(Tool::Pen);
+        let pen = layer.config().get(Tool::Pen.key());
+        assert!(layer.select_at(4.0, 20.0));
+        layer.set_size(3.0);
+        assert_eq!(layer.config().get(Tool::Rect.key()).size, 3);
+        assert_eq!(layer.config().get(Tool::Pen.key()), pen);
     }
 
     #[test]
@@ -3973,11 +3976,12 @@ mod tests {
         rect(&mut layer, (60.0, 60.0), (80.0, 80.0));
         assert_eq!(layer.selected(), Some(1));
 
-        // The style controls now restyle the shape just drawn.
+        // The style controls now restyle the shape just drawn, and the next
+        // rectangle gets the same size.
         layer.set_size(12.0);
         assert_eq!(layer.committed()[1].style().size, 12.0);
         assert_eq!(layer.committed()[0].style(), Style::default());
-        assert_eq!(layer.config().rect, AnnotationTool::Rect.default_style());
+        assert_eq!(layer.config().rect.size, 12);
 
         // Starting the next shape drops the pick, so its own drag is clean.
         layer.pointer_down(200.0, 200.0);
@@ -4045,7 +4049,11 @@ mod tests {
         assert_eq!(layer.committed()[0].style().color, 0x3B82F6);
         assert_eq!(layer.committed()[0].style().size, 12.0);
         assert_eq!(layer.committed()[1].style(), Style::default());
-        assert_eq!(layer.config().rect, AnnotationTool::Rect.default_style());
+        // The restyle is the style of the next rectangle too.
+        assert_eq!(
+            (layer.config().rect.color, layer.config().rect.size),
+            (0x3B82F6, 12)
+        );
 
         assert!(layer.delete_selected());
         assert_eq!(layer.committed().len(), 1);
@@ -4317,7 +4325,7 @@ mod tests {
         assert!(layer.select_at(20.0, 10.0));
         layer.set_size(9.0);
         assert_eq!(layer.committed()[0].style().size, 9.0);
-        assert_eq!(layer.config().line, AnnotationTool::Line.default_style());
+        assert_eq!(layer.config().line.size, 9);
 
         layer.translate(3.0, 4.0);
         let Shape::Line { from, to, .. } = &layer.committed()[0] else {

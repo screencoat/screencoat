@@ -152,7 +152,7 @@ Once a region is selected, annotation tools appear on the left of the toolbar:
 </p>
 <p align="center"><sub>Rectangle, arrow, pen, mosaic, text and step annotations, with color and line width</sub></p>
 
-Everything except mosaic takes a color; rectangle, arrow, pen and highlighter also take a line width. Undo and clear buttons sit on the same toolbar, which can be dragged and stays where you drop it. Annotations live on the frozen screenshot: copy, save and pin bake them into the image, while OCR and recording use the unannotated selection. Watermarks sit above annotations, and Copy, Save, Pin and the history original share one frozen composed result.
+Everything except mosaic takes a color; rectangle, arrow, pen and highlighter also take a line width. The annotation you just drew (or the one you click) stays selected: changing the color or size restyles it, and the next annotation of that tool uses the same style. The mouse wheel changes the size while you annotate (up is bigger); where the wheel scrolls (the image editor, scroll annotation), use `Alt` + wheel, which works in every annotation view, Draw on Screen included. Undo and clear buttons sit on the same toolbar, which can be dragged and stays where you drop it. Annotations live on the frozen screenshot: copy, save and pin bake them into the image, while OCR and recording use the unannotated selection. Watermarks sit above annotations, and Copy, Save, Pin and the history original share one frozen composed result.
 
 ### Watermarks
 
@@ -202,12 +202,12 @@ Choose the language of the text in your captures in **Settings → Text Recognit
 Draw over the live desktop, with no screenshot involved: for a stream, a screen share, a lesson or a recording.
 
 1. Press `⌥⇧D` / `Alt+Shift+D`, choose **Draw on Screen** in the tray, or launch `snapit --draw` (handy for a Stream Deck button). Every display gets a transparent canvas and a one-row toolbar opens at the top of the display under the pointer: the same bar as when annotating a screenshot, with the colors as swatches next to the size.
-2. **Drawing** mode: the canvases take the mouse. Pick pen, highlighter, arrow, line, rectangle, text, numbered steps or the laser pointer, a color and a size on the toolbar. The last stroke, line, arrow or rectangle you drew stays selected until you draw something else or pick another tool: changing the color or size fixes it too, and the next one uses the same style. While drawing, the mouse wheel over the screen changes the size as well (up is bigger), like the toolbar's slider.
+2. **Drawing** mode: the canvases take the mouse. Pick pen, highlighter, arrow, line, rectangle, text, numbered steps or the laser pointer, a color and a size on the toolbar. As in screenshot annotation, the last thing you drew stays selected until you draw something else or pick another tool: changing the color or size (also with the mouse wheel over the screen) restyles it, and the next one uses the same style.
 3. Pick the **pointer**, the first tool on the toolbar (or press `Esc` on a canvas, or the same shortcut again), for **click-through** mode: the strokes stay on screen, but clicks, scrolling and the keyboard go to the apps underneath. The highlighted tool always shows which mode you are in. The shortcut switches back to the last drawing tool, and focus returns to the app you were using.
 4. Strokes stay until you undo (`⌘Z` / `Ctrl+Z`, or the toolbar) or clear them; Clear can be undone too. Undo follows the order you drew across displays, and numbered steps keep counting from one display to the next. The **laser pointer** never leaves a mark: its trail fades out about two seconds after it is drawn.
 5. Close the toolbar (×) or choose **Stop Drawing on Screen** in the tray to finish. The strokes are discarded.
 
-Shapes cannot be picked or moved here, and the selection of the last stroke is never shown, so no handles or outlines ever end up in a stream; restyling the last stroke, undo and clear are the way to correct. The toolbar can be dragged and remembers its place per display while SnapIt runs.
+Shapes cannot be picked or moved here, and the selection of the last one is never shown, so no handles or outlines ever end up in a stream; restyling the last stroke, undo and clear are the way to correct. The toolbar can be dragged and remembers its place per display while SnapIt runs.
 
 What sees the strokes:
 

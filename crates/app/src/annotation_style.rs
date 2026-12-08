@@ -14,13 +14,14 @@ use gpui_kit::component::{
     slider::{SliderEvent, SliderState, SliderValue},
 };
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, Div, Entity, EventEmitter, Hsla, Subscription,
-    WeakEntity, Window, rgb,
+    App, AppContext as _, AsyncApp, Context, Div, Entity, EventEmitter, Hsla, Modifiers,
+    ScrollDelta, Subscription, WeakEntity, Window, rgb,
 };
 use snapit_store::{AnnotationConfig, AnnotationTool};
 
 use crate::annotate::{Style, Tool};
 use crate::capture_toolbar::{self, ColorControl, ColorPickHandler, DeleteHandler};
+use crate::native_window;
 use crate::settings::AppSettings;
 
 /// Palette and slider drags emit a change per frame; only the settled value is
@@ -73,9 +74,9 @@ pub struct StyleControls {
     /// The host's active tool as of the last `sync`; slider events for other
     /// tools are ignored.
     active: AnnotationTool,
-    /// Whether the controls edit the active tool's defaults (nothing picked) or
-    /// a picked shape, whose style never reaches config.toml.
-    editing_defaults: bool,
+    /// Mouse-wheel notches not yet turned into a size step (high-resolution
+    /// wheels and touchpads send fractions of a notch).
+    wheel_pending: f32,
     /// Tools whose defaults changed since the last `Persist`.
     edited: ToolSet,
     /// Invalidates queued debounced writes when a newer edit arrives.
@@ -147,7 +148,7 @@ impl StyleControls {
             color_shown: color,
             size_shown,
             active: tool.key(),
-            editing_defaults: true,
+            wheel_pending: 0.0,
             edited: ToolSet::default(),
             persist_generation: 0,
             _subscriptions: subscriptions,
@@ -158,16 +159,8 @@ impl StyleControls {
     /// host is editing. Call it from the host's `render`. `set_value` emits no
     /// change event and preserves the slider's drag state, so this is safe
     /// during a drag.
-    pub fn sync(
-        &mut self,
-        tool: Tool,
-        style: Style,
-        editing_defaults: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn sync(&mut self, tool: Tool, style: Style, window: &mut Window, cx: &mut Context<Self>) {
         self.active = tool.key();
-        self.editing_defaults = editing_defaults;
         let ix = self.active.index();
         if self.color_shown != style.color {
             self.color_shown = style.color;
@@ -242,11 +235,21 @@ impl StyleControls {
         self.schedule_persist(cx);
     }
 
-    /// Change the active tool's size by `notches` mouse-wheel notches from
-    /// `current` (see [`wheel_size`]). Saved like a slider change; the host's
-    /// next [`Self::sync`] moves the slider.
-    pub fn nudge_size(&mut self, current: f32, notches: i32, cx: &mut Context<Self>) {
-        let value = wheel_size(self.active, current, notches);
+    /// The mouse wheel while annotating (see [`wheel_changes_size`]): change
+    /// the active tool's size from `current`, the host's style, by the whole
+    /// notches turned so far. Wheel up is bigger. Saved like a slider change;
+    /// the host's next [`Self::sync`] moves the slider.
+    pub fn wheel_size(&mut self, current: f32, delta: ScrollDelta, cx: &mut Context<Self>) {
+        let notches = match delta {
+            ScrollDelta::Lines(lines) => lines.y / native_window::wheel_lines_per_notch(),
+            ScrollDelta::Pixels(pixels) => pixels.y.as_f32() / WHEEL_PIXELS_PER_NOTCH,
+        };
+        let (steps, pending) = wheel_steps(self.wheel_pending, notches);
+        self.wheel_pending = pending;
+        if steps == 0 {
+            return;
+        }
+        let value = wheel_size(self.active, current, steps);
         if value == current {
             return;
         }
@@ -279,11 +282,9 @@ impl StyleControls {
         std::mem::take(&mut self.edited)
     }
 
+    /// Every edit sets its tool's default, a restyled picked shape's too.
     fn note_edit(&mut self, _cx: &mut Context<Self>) {
-        // Restyling a picked shape changes no defaults: nothing to save.
-        if self.editing_defaults {
-            self.edited.insert(self.active);
-        }
+        self.edited.insert(self.active);
     }
 
     /// Debounce palette/slider drags. Every queued write carries a generation
@@ -305,6 +306,33 @@ impl StyleControls {
         })
         .detach();
     }
+}
+
+/// Touchpad and precise-wheel scrolling that counts as one wheel notch.
+const WHEEL_PIXELS_PER_NOTCH: f32 = 40.;
+
+/// Whether a wheel event over an annotation view changes the size: Alt+wheel
+/// does in every view, the plain wheel too where it has nothing to scroll
+/// (`view_scrolls`: the image editor and scroll annotation scroll with it).
+/// Other modifiers keep their meaning (Ctrl zooms, Shift scrolls sideways).
+pub fn wheel_changes_size(modifiers: &Modifiers, view_scrolls: bool) -> bool {
+    if modifiers.control || modifiers.platform || modifiers.shift || modifiers.function {
+        return false;
+    }
+    modifiers.alt || !view_scrolls
+}
+
+/// Whole wheel notches in `pending + notches` and what is left over for the
+/// next event. Turning the wheel the other way drops the leftover.
+fn wheel_steps(pending: f32, notches: f32) -> (i32, f32) {
+    let pending = if pending * notches < 0.0 {
+        0.0
+    } else {
+        pending
+    };
+    let total = pending + notches;
+    let steps = total.trunc();
+    (steps as i32, total - steps)
 }
 
 /// The size `notches` mouse-wheel notches away from `current`, inside the
@@ -332,6 +360,34 @@ pub fn persist_tool_defaults(defaults: &AnnotationConfig, tools: ToolSet, cx: &m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_fractions_add_up_and_a_reversal_drops_them() {
+        assert_eq!(wheel_steps(0.0, 1.0), (1, 0.0));
+        assert_eq!(wheel_steps(0.0, -2.0), (-2, 0.0));
+        let (steps, pending) = wheel_steps(0.0, 0.5);
+        assert_eq!((steps, pending), (0, 0.5));
+        assert_eq!(wheel_steps(pending, 0.75), (1, 0.25));
+        assert_eq!(wheel_steps(0.5, -0.25), (0, -0.25), "reversal");
+    }
+
+    #[test]
+    fn alt_wheel_sizes_everywhere_the_plain_wheel_where_nothing_scrolls() {
+        let plain = Modifiers::default();
+        let alt = Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        };
+        let ctrl = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        assert!(wheel_changes_size(&plain, false));
+        assert!(!wheel_changes_size(&plain, true));
+        assert!(wheel_changes_size(&alt, true));
+        assert!(wheel_changes_size(&alt, false));
+        assert!(!wheel_changes_size(&ctrl, false), "Ctrl zooms");
+    }
 
     #[test]
     fn wheel_notches_cross_every_range_in_similar_steps() {
