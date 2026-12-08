@@ -853,7 +853,7 @@ impl Controller {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
-        active.annotations.clear();
+        active.annotations.clear_undoable();
         Self::resume_scroll_annotation_auto(active);
         cx.notify();
     }

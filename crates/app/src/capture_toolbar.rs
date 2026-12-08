@@ -19,57 +19,37 @@ use gpui_kit::{
 
 use crate::annotate::{self, Tool};
 
-struct ToolDescriptor {
-    tool: Tool,
-    slug: &'static str,
-    icon: LucideIcon,
-    label_key: &'static str,
+/// How a tool appears on a toolbar: element-id slug, icon and label key.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolDescriptor {
+    pub slug: &'static str,
+    pub icon: LucideIcon,
+    pub label_key: &'static str,
 }
 
-const ANNOTATION_TOOLS: [ToolDescriptor; 7] = [
+/// Exhaustive, so a new [`Tool`] cannot ship without its toolbar button.
+pub fn descriptor(tool: Tool) -> ToolDescriptor {
+    let (slug, icon, label_key) = match tool {
+        Tool::Rect => ("rect", LucideIcon::Square, "overlay.tool.rect"),
+        Tool::Arrow => ("arrow", LucideIcon::ArrowUpRight, "overlay.tool.arrow"),
+        Tool::Line => ("line", LucideIcon::Minus, "overlay.tool.line"),
+        Tool::Pen => ("pen", LucideIcon::Pencil, "overlay.tool.pen"),
+        Tool::Highlighter => (
+            "highlighter",
+            LucideIcon::Highlighter,
+            "overlay.tool.highlighter",
+        ),
+        Tool::Mosaic => ("mosaic", LucideIcon::Grid3x3, "overlay.tool.mosaic"),
+        Tool::Text => ("text", LucideIcon::Type, "overlay.tool.text"),
+        Tool::Step => ("step", LucideIcon::ListOrdered, "overlay.tool.step"),
+        Tool::Laser => ("laser", LucideIcon::WandSparkles, "overlay.tool.laser"),
+    };
     ToolDescriptor {
-        tool: Tool::Rect,
-        slug: "rect",
-        icon: LucideIcon::Square,
-        label_key: "overlay.tool.rect",
-    },
-    ToolDescriptor {
-        tool: Tool::Arrow,
-        slug: "arrow",
-        icon: LucideIcon::ArrowUpRight,
-        label_key: "overlay.tool.arrow",
-    },
-    ToolDescriptor {
-        tool: Tool::Line,
-        slug: "line",
-        icon: LucideIcon::Minus,
-        label_key: "overlay.tool.line",
-    },
-    ToolDescriptor {
-        tool: Tool::Pen,
-        slug: "pen",
-        icon: LucideIcon::Pencil,
-        label_key: "overlay.tool.pen",
-    },
-    ToolDescriptor {
-        tool: Tool::Mosaic,
-        slug: "mosaic",
-        icon: LucideIcon::Grid3x3,
-        label_key: "overlay.tool.mosaic",
-    },
-    ToolDescriptor {
-        tool: Tool::Text,
-        slug: "text",
-        icon: LucideIcon::Type,
-        label_key: "overlay.tool.text",
-    },
-    ToolDescriptor {
-        tool: Tool::Step,
-        slug: "step",
-        icon: LucideIcon::ListOrdered,
-        label_key: "overlay.tool.step",
-    },
-];
+        slug,
+        icon,
+        label_key,
+    }
+}
 
 /// Localized tooltips and accessibility labels for the trailing export actions.
 pub struct ExportActionLabels {
@@ -145,11 +125,12 @@ pub fn toolbar_button(
         .disabled(disabled)
 }
 
-/// Appends the 7 annotation tools plus Undo and Clear onto `toolbar`.
+/// Appends `tools` (e.g. [`Tool::CAPTURE`]) plus Undo and Clear onto `toolbar`.
 #[allow(clippy::too_many_arguments)]
 pub fn append_annotation_tools(
     mut toolbar: Toolbar,
     id_prefix: &'static str,
+    tools: &[Tool],
     current: Option<Tool>,
     can_undo: bool,
     disabled: bool,
@@ -159,9 +140,9 @@ pub fn append_annotation_tools(
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Toolbar {
     let on_select = Rc::new(on_select);
-    for spec in ANNOTATION_TOOLS {
+    for &tool in tools {
         let on_select = on_select.clone();
-        let tool = spec.tool;
+        let spec = descriptor(tool);
         let label = t!(spec.label_key).to_string();
         toolbar = toolbar.child(
             toolbar_button(

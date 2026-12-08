@@ -35,7 +35,7 @@ use snapit_capture::{DiskImage, HdrImage, ImageSource, WatermarkSpec};
 use snapit_store::WatermarkTarget;
 
 use crate::annotate::input::{self, Pick, Press};
-use crate::annotate::{self, Layer, Shape};
+use crate::annotate::{self, Layer, Shape, Tool};
 use crate::annotation_style::{StyleControls, StyleEvent, persist_tool_defaults};
 use crate::appearance;
 use crate::capture_toolbar;
@@ -1221,7 +1221,7 @@ impl ImageEditorView {
         match input::press(&mut self.annotations, local, event.click_count >= 2) {
             Press::Picked(Pick::Text) => self.style_open = false,
             Press::Picked(Pick::Shape | Pick::Handle) => self.style_open = true,
-            Press::Picked(Pick::None) | Press::Draw => {}
+            Press::Picked(Pick::None) | Press::Draw | Press::Ephemeral => {}
         }
         cx.stop_propagation();
         cx.notify();
@@ -1548,6 +1548,7 @@ impl Render for ImageEditorView {
                                 capture_toolbar::append_annotation_tools(
                                     Toolbar::new("image-editor-tools").min_h_0().p_0(),
                                     "ed",
+                                    &Tool::CAPTURE,
                                     if self.crop_mode || self.pan_mode {
                                         None
                                     } else {
@@ -1578,7 +1579,7 @@ impl Render for ImageEditorView {
                                     },
                                     move |_, _, cx| {
                                         clear_view.update(cx, |this, cx| {
-                                            this.annotations.clear();
+                                            this.annotations.clear_undoable();
                                             cx.notify();
                                         });
                                     },

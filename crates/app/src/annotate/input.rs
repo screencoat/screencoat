@@ -32,6 +32,9 @@ pub enum Press {
     Picked(Pick),
     /// Empty canvas: a new shape (or text draft) was started with the armed tool.
     Draw,
+    /// The armed tool is ephemeral (the laser): the host tracks the gesture
+    /// itself and the layer only finished whatever was in progress.
+    Ephemeral,
 }
 
 /// Pick an annotation, grab one of its handles, or reopen a text annotation
@@ -51,14 +54,22 @@ pub fn pick(layer: &mut Layer, at: [f32; 2], double_click: bool) -> Pick {
     }
 }
 
-/// A primary-button press: pick first, and only draw on empty canvas.
+/// A primary-button press: pick first, and only draw on empty canvas. A
+/// draw-only layer never picks, and an ephemeral tool never draws into the
+/// layer.
 pub fn press(layer: &mut Layer, at: [f32; 2], double_click: bool) -> Press {
-    match pick(layer, at, double_click) {
-        Pick::None => {
-            layer.pointer_down(at[0], at[1]);
-            Press::Draw
+    if !layer.is_draw_only() && !layer.tool().is_ephemeral() {
+        let picked = pick(layer, at, double_click);
+        if picked != Pick::None {
+            return Press::Picked(picked);
         }
-        picked => Press::Picked(picked),
+    }
+    // Also commits an open text draft and ends a stale gesture.
+    layer.pointer_down(at[0], at[1]);
+    if layer.tool().is_ephemeral() {
+        Press::Ephemeral
+    } else {
+        Press::Draw
     }
 }
 
@@ -238,6 +249,34 @@ mod tests {
         );
         assert!(layer.is_typing());
         assert_eq!(layer.draft_text(), Some("Hi"));
+    }
+
+    #[test]
+    fn a_draw_only_layer_draws_over_existing_shapes() {
+        let mut layer = Layer::draw_only(Default::default());
+        rect(&mut layer, [0.0, 0.0], [100.0, 100.0]);
+        assert_eq!(layer.selected(), None, "nothing is picked after drawing");
+        // A press right on the first rectangle's edge starts a second one.
+        rect(&mut layer, [0.0, 50.0], [40.0, 90.0]);
+        assert_eq!(layer.committed().len(), 2);
+        assert_eq!(layer.selected(), None);
+    }
+
+    #[test]
+    fn the_laser_never_reaches_the_layer() {
+        let mut layer = Layer::draw_only(Default::default());
+        layer.set_tool(Tool::Text);
+        press(&mut layer, [10.0, 10.0], false);
+        apply_text_key(&mut layer, TextKey::Insert("Hi"));
+        let revision = layer.revision();
+        layer.set_tool(Tool::Laser);
+        assert_eq!(press(&mut layer, [50.0, 50.0], false), Press::Ephemeral);
+        assert!(!layer.is_typing(), "the open text draft was committed");
+        assert_eq!(layer.committed().len(), 1);
+        assert!(!drag(&mut layer, [80.0, 80.0], [400.0, 400.0]));
+        assert!(!release(&mut layer));
+        assert_eq!(layer.committed().len(), 1);
+        assert_eq!(layer.revision(), revision + 1, "only the text commit");
     }
 
     #[test]

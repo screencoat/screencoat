@@ -19,7 +19,7 @@ use gpui_kit::{
     img, point, prelude::FluentBuilder as _, px, rgb, size,
 };
 
-use crate::annotate::{self, Layer};
+use crate::annotate::{self, Layer, Tool};
 use crate::annotation_style::{StyleControls, StyleEvent, ToolSet};
 use crate::capture_toolbar;
 use crate::controller::Controller;
@@ -165,10 +165,11 @@ const TOOLBAR_HEIGHT: f32 = 36.;
 const STYLE_ROW_HEIGHT: f32 = TOOLBAR_HEIGHT;
 const STYLE_ROW_GAP: f32 = 4.;
 const STYLE_ROW_WIDTH: f32 = 220.;
-/// Estimate of the one-row toolbar (seven annotation tools, scroll capture, two
-/// record buttons, crop/edit popup and the capture actions), used to
-/// right-align it and keep it inside the viewport.
-const TOOLBAR_WIDTH: f32 = 541.;
+/// Estimate of the one-row toolbar (the `Tool::CAPTURE` annotation tools,
+/// scroll capture, two record buttons, crop/edit popup and the capture
+/// actions), used to right-align it and keep it inside the viewport. Each
+/// toolbar button adds 32 px.
+const TOOLBAR_WIDTH: f32 = 573.;
 const TOOLBAR_GAP: f32 = 8.;
 
 /// The frozen region's pixels and the block colours sampled from them, kept
@@ -1377,6 +1378,7 @@ impl OverlayView {
                                 let this = capture_toolbar::append_annotation_tools(
                                     this,
                                     "sel",
+                                    &Tool::CAPTURE,
                                     Some(current),
                                     can_undo,
                                     false,

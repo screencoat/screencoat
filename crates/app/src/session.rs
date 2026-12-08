@@ -1907,8 +1907,9 @@ impl CaptureSession {
         cx.notify();
     }
 
+    /// The toolbar's Clear: one undoable step.
     pub fn clear_annotations(&mut self, cx: &mut Context<Self>) {
-        self.annotations.clear();
+        self.annotations.clear_undoable();
         cx.notify();
     }
 

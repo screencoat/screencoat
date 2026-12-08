@@ -45,7 +45,8 @@ actions!(
     ]
 );
 
-pub const SCROLL_BAR_SIZE: (f32, f32) = (586., 36.);
+/// Fits the `Tool::CAPTURE` annotation tools; each toolbar button adds 32 px.
+pub const SCROLL_BAR_SIZE: (f32, f32) = (618., 36.);
 const SCROLL_BAR_WARNING_HEIGHT: f32 = 28.;
 pub const SCROLL_BAR_EXPANDED_HEIGHT: f32 = SCROLL_BAR_SIZE.1 + SCROLL_BAR_WARNING_HEIGHT;
 pub const PREVIEW_WINDOW_WIDTH: f32 = 280.;
@@ -291,6 +292,7 @@ pub(crate) fn render_scroll_bar_card(
         capture_toolbar::append_annotation_tools(
             Toolbar::new(SharedString::from(format!("{id_prefix}-actions"))).p_0(),
             id_prefix,
+            &Tool::CAPTURE,
             active_tool,
             can_undo,
             !can_export,
@@ -620,8 +622,12 @@ fn desired_preview_request(
         let viewport_rows = (viewport_height / logical_per_source).ceil().max(1.0) as u32;
         (0, viewport_rows.saturating_mul(3).max(1), true)
     } else {
-        let (start, rows) =
-            preview_tile_range(target_top, viewport_height, logical_per_source, display_height);
+        let (start, rows) = preview_tile_range(
+            target_top,
+            viewport_height,
+            logical_per_source,
+            display_height,
+        );
         (start, rows, false)
     }
 }
