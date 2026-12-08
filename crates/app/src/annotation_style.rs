@@ -100,11 +100,7 @@ impl StyleControls {
                     let ColorPickerEvent::Change(Some(color)) = event else {
                         return;
                     };
-                    let color = capture_toolbar::color_to_rgb(*color);
-                    this.color_shown = color;
-                    cx.emit(StyleEvent::Color(color));
-                    this.note_edit(cx);
-                    this.schedule_persist(cx);
+                    this.choose_color(capture_toolbar::color_to_rgb(*color), cx);
                 }),
             ];
         let mut size_sliders = Vec::with_capacity(AnnotationTool::COUNT);
@@ -203,6 +199,20 @@ impl StyleControls {
             on_delete,
             theme,
         )
+    }
+
+    /// A colour picked outside the colour picker, e.g. from a row of swatches.
+    /// Persists like a picker change.
+    pub fn choose_color(&mut self, color: u32, cx: &mut Context<Self>) {
+        self.color_shown = color;
+        cx.emit(StyleEvent::Color(color));
+        self.note_edit(cx);
+        self.schedule_persist(cx);
+    }
+
+    /// The size slider of `tool`, for hosts that lay out their own style row.
+    pub fn size_slider(&self, tool: Tool) -> &Entity<SliderState> {
+        &self.size_sliders[tool.key().index()]
     }
 
     /// Close the colour picker's popover, e.g. when the hosting toolbar goes away.

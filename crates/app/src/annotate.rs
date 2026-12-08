@@ -24,6 +24,7 @@ use tiny_skia::{
 };
 
 pub(crate) mod input;
+pub(crate) mod laser;
 
 /// Selectable annotation colors (RGB).
 pub const COLORS: [u32; 6] = [0xEF4444, 0xF59E0B, 0x22C55E, 0x3B82F6, 0xFFFFFF, 0x1F2937];
@@ -158,7 +159,7 @@ pub struct Style {
 }
 
 impl Style {
-    fn from_config(style: AnnotationStyle) -> Self {
+    pub(crate) fn from_config(style: AnnotationStyle) -> Self {
         Self {
             color: style.color,
             size: style.size as f32,

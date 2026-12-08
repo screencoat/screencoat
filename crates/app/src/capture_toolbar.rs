@@ -13,8 +13,9 @@ use gpui_kit::component::{
     toolbar::Toolbar,
 };
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, Entity, Hsla, ParentElement as _, SharedString, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px, rgb,
+    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 
 use crate::annotate::{self, Tool};
@@ -244,6 +245,41 @@ pub fn append_export_actions(
                 .disabled(export_disabled)
                 .on_click(on_copy),
         )
+}
+
+/// The annotation palette as round swatches, the current colour ringed. Used
+/// where a colour picker popover would not fit, e.g. the live drawing toolbar
+/// whose window is exactly the size of its card.
+pub fn render_swatch_row(
+    id_prefix: &'static str,
+    current: u32,
+    theme: &Theme,
+    on_pick: impl Fn(u32, &ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_pick = Rc::new(on_pick);
+    h_flex()
+        .gap_1p5()
+        .items_center()
+        .children(annotate::COLORS.map(|color| {
+            let on_pick = on_pick.clone();
+            let selected = current == color;
+            div()
+                .id(SharedString::from(format!(
+                    "{id_prefix}-swatch-{color:06x}"
+                )))
+                .size(px(18.))
+                .rounded_full()
+                .border_2()
+                .border_color(if selected {
+                    theme.foreground
+                } else {
+                    theme.transparent
+                })
+                .p(px(2.))
+                .cursor_pointer()
+                .child(div().size_full().rounded_full().bg(rgb(color)))
+                .on_click(move |event, window, cx| on_pick(color, event, window, cx))
+        }))
 }
 
 /// Compact inline style strip matching the live scroll-annotation bar:

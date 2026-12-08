@@ -100,6 +100,9 @@ pub struct Hotkeys {
     pub gif: String,
     /// Record an MP4 video.
     pub video: String,
+    /// Start live screen drawing, or switch it between drawing and
+    /// pass-through.
+    pub live_annotation: String,
 }
 
 impl Default for Hotkeys {
@@ -110,6 +113,7 @@ impl Default for Hotkeys {
             ocr: "Alt+Shift+O".into(),
             gif: "Alt+Shift+G".into(),
             video: "Alt+Shift+V".into(),
+            live_annotation: "Alt+Shift+D".into(),
         }
     }
 }
@@ -1520,6 +1524,18 @@ size = 0
             Config::from_toml("[hotkeys]\ngif = \"Alt+Shift+G\"\nocr = \"Alt+Shift+O\"\n").unwrap();
         assert_eq!(config.hotkeys.video, Hotkeys::default().video);
         assert_eq!(config.hotkeys.gif, "Alt+Shift+G");
+    }
+
+    #[test]
+    fn a_file_from_before_live_drawing_still_binds_it() {
+        let config = Config::from_toml(
+            "[hotkeys]
+screenshot = \"Alt+Shift+Q\"
+",
+        )
+        .unwrap();
+        assert_eq!(config.hotkeys.live_annotation, "Alt+Shift+D");
+        assert_eq!(config.hotkeys.screenshot, "Alt+Shift+Q");
     }
 
     #[test]

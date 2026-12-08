@@ -125,6 +125,18 @@ pub fn is_delete_key(stroke: &Keystroke) -> bool {
     is_plain(stroke) && matches!(stroke.key.as_str(), "backspace" | "delete")
 }
 
+/// Cmd+Z on macOS, Ctrl+Z elsewhere, for hosts without a key binding for
+/// undo (the live drawing canvas).
+pub fn is_undo_key(stroke: &Keystroke) -> bool {
+    let modifiers = &stroke.modifiers;
+    let secondary = if cfg!(target_os = "macos") {
+        modifiers.platform && !modifiers.control
+    } else {
+        modifiers.control && !modifiers.platform
+    };
+    secondary && !modifiers.alt && !modifiers.shift && stroke.key == "z"
+}
+
 /// Classify a key press while a text draft is open. Shortcuts (Ctrl / Cmd /
 /// Fn) are left to the host's key bindings, and control characters are never
 /// typed into the annotation.
@@ -299,6 +311,24 @@ mod tests {
         );
         assert_eq!(text_key(&keystroke("ctrl-a", Some("a"))), None);
         assert_eq!(text_key(&keystroke("tab", Some("\t"))), None);
+    }
+
+    #[test]
+    fn undo_uses_the_platform_modifier() {
+        let (undo, other) = if cfg!(target_os = "macos") {
+            ("cmd-z", "ctrl-z")
+        } else {
+            ("ctrl-z", "cmd-z")
+        };
+        assert!(is_undo_key(&keystroke(undo, None)));
+        assert!(!is_undo_key(&keystroke(other, None)));
+        assert!(!is_undo_key(&keystroke("z", Some("z"))));
+        let redo = if cfg!(target_os = "macos") {
+            "cmd-shift-z"
+        } else {
+            "ctrl-shift-z"
+        };
+        assert!(!is_undo_key(&keystroke(redo, None)));
     }
 
     #[test]

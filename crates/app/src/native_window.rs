@@ -1,23 +1,28 @@
 //! Native window flags SnapIt sets beyond what GPUI exposes: macOS window
 //! levels and pre-placement, click-through, capture exclusion, the caption
-//! drag of titlebar-less windows, and handing focus back to another app.
+//! drag of titlebar-less windows, non-activating control windows, the display
+//! under the pointer, and handing focus back to another app.
 //!
 //! Every helper takes a GPUI `Window` and reaches the platform handle through
 //! `raw-window-handle`; all of them are no-ops when the handle is unavailable.
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{App, Window};
+use gpui_kit::{App, DisplayId, Window};
 
 /// macOS window levels, lowest first. GPUI's `PopUp` default (pins, the
-/// recording bar, the scroll bar) sits at 101, between the recording outline
-/// and the selection overlay.
+/// recording bar, the scroll bar, the live drawing toolbar) sits at 101,
+/// between the recording outline and the selection overlay.
 #[cfg(target_os = "macos")]
 pub mod level {
     /// The selection overlay (including scroll annotation) sits above pins.
     pub const OVERLAY: isize = 102;
     /// The recording / scroll outline drops below the control bars.
     pub const RECORDING_OUTLINE: isize = 100;
+    /// Live drawing canvases stay under the recording outline, so strokes
+    /// outside the recorded region are dimmed like the rest of the screen,
+    /// and under every SnapIt control.
+    pub const LIVE_CANVAS: isize = 99;
 }
 
 /// Run after the window has presented a frame with its current content.
@@ -65,41 +70,21 @@ pub(crate) fn exclude_from_capture(window: &mut Window) {
 }
 
 /// Let pointer events fall through to whatever is underneath. macOS has a window
-/// flag for this; on Windows the extended style does the hit-testing.
+/// flag for this. On Windows only a *layered* window with `WS_EX_TRANSPARENT` is
+/// skipped by hit-testing; `WS_EX_TRANSPARENT` alone still takes the clicks.
 pub(crate) fn make_click_through(window: &mut Window) {
-    #[cfg(target_os = "macos")]
-    macos::set_ignores_mouse_events(window, true);
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
-            WS_EX_TRANSPARENT,
-        };
+    set_click_through(window, true);
+}
 
-        let Some(hwnd) = win::hwnd(window) else {
-            return;
-        };
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
-                hwnd,
-                GWL_EXSTYLE,
-                style | WS_EX_TRANSPARENT as isize | WS_EX_NOACTIVATE as isize,
-            );
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-            );
-        }
-    }
+/// Switch pointer pass-through on or off without activating the window, as
+/// the live drawing canvases do on every mode change.
+pub(crate) fn set_click_through(window: &mut Window, click_through: bool) {
+    #[cfg(target_os = "macos")]
+    macos::set_ignores_mouse_events(window, click_through);
+    #[cfg(target_os = "windows")]
+    win::set_pass_through(window, click_through, false);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
+    let _ = (window, click_through);
 }
 
 /// Undo [`make_click_through`]. On Windows the frame change also activates the
@@ -108,35 +93,190 @@ pub(crate) fn make_interactive_window(window: &mut Window) {
     #[cfg(target_os = "macos")]
     macos::set_ignores_mouse_events(window, false);
     #[cfg(target_os = "windows")]
+    win::set_pass_through(window, false, true);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = window;
+}
+
+/// Let a recording outline appear in other apps' captures again after
+/// [`exclude_from_capture`] (Windows `WDA_NONE`; a no-op elsewhere).
+pub(crate) fn include_in_capture(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_NONE};
+
+        if let Some(hwnd) = win::hwnd(window) {
+            unsafe { SetWindowDisplayAffinity(hwnd, WDA_NONE) };
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
+/// A control window (the live drawing toolbar) that takes clicks without
+/// taking focus, so typing in another window is never interrupted.
+pub(crate) fn make_non_activating(window: &mut Window) {
+    #[cfg(target_os = "macos")]
+    macos::make_non_activating(window);
+    #[cfg(target_os = "windows")]
+    win::make_non_activating(window);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = window;
+}
+
+/// Bring a topmost control window back above other topmost windows, e.g. the
+/// live drawing toolbar after a canvas was activated. macOS orders windows by
+/// level instead, so this is a no-op there.
+pub(crate) fn raise_topmost(window: &mut Window) {
+    #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+            HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        };
+
+        if let Some(hwnd) = win::hwnd(window) {
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                )
+            };
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
+/// Drop the 1 px system border and the rounded corners Windows 11 draws
+/// around a display-sized transparent window; they would show in OBS.
+pub(crate) fn remove_window_border(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+            DWMWCP_DONOTROUND, DwmSetWindowAttribute,
         };
 
         let Some(hwnd) = win::hwnd(window) else {
             return;
         };
+        let color = DWMWA_COLOR_NONE;
+        let corners = DWMWCP_DONOTROUND;
+        // Older Windows versions reject the attributes; there is nothing to
+        // remove there.
         unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            SetWindowLongPtrW(
+            DwmSetWindowAttribute(
                 hwnd,
-                GWL_EXSTYLE,
-                style & !(WS_EX_TRANSPARENT as isize | WS_EX_NOACTIVATE as isize),
+                DWMWA_BORDER_COLOR as u32,
+                (&raw const color).cast(),
+                size_of_val(&color) as u32,
             );
-            SetWindowPos(
+            DwmSetWindowAttribute(
                 hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const corners).cast(),
+                size_of_val(&corners) as u32,
             );
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "windows"))]
     let _ = window;
+}
+
+/// The display under the mouse pointer, as a GPUI display id.
+pub(crate) fn display_under_cursor() -> Option<DisplayId> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+        let mut point = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut point) } == 0 {
+            return None;
+        }
+        // GPUI's Windows display ids are the HMONITOR values.
+        let monitor = unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) };
+        (!monitor.is_null()).then(|| DisplayId::new(monitor as u64))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::display_under_cursor()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+/// Whatever had keyboard focus in another app, so it can get it back after
+/// SnapIt took focus for a while (live drawing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FocusTarget {
+    #[cfg(target_os = "windows")]
+    hwnd: isize,
+    #[cfg(target_os = "macos")]
+    pid: i32,
+}
+
+impl FocusTarget {
+    /// The foreground window or app, unless it is SnapIt itself.
+    pub(crate) fn current() -> Option<Self> {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, GetWindowThreadProcessId,
+            };
+
+            let hwnd = unsafe { GetForegroundWindow() };
+            if hwnd.is_null() {
+                return None;
+            }
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            (pid != unsafe { GetCurrentProcessId() }).then_some(Self {
+                hwnd: hwnd as isize,
+            })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            frontmost_other_app().map(|pid| Self { pid })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            None
+        }
+    }
+
+    /// Hand focus back. Only works while SnapIt is in the foreground, which it
+    /// is whenever it took the focus in the first place.
+    pub(crate) fn restore(self) {
+        #[cfg(target_os = "windows")]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+
+            let hwnd = self.hwnd as *mut std::ffi::c_void;
+            if unsafe { IsWindow(hwnd) } != 0 {
+                unsafe { SetForegroundWindow(hwnd) };
+            }
+        }
+        #[cfg(target_os = "macos")]
+        restore_frontmost_app(self.pid);
+    }
+}
+
+/// Give up keyboard focus when there is no app to hand it back to: macOS
+/// deactivates SnapIt so the next app in line becomes active. On Windows the
+/// activation simply stays until the user clicks elsewhere.
+pub(crate) fn resign_focus() {
+    #[cfg(target_os = "macos")]
+    macos::deactivate_app();
 }
 
 /// Prepare a window that covers the recorded display: keep it out of the
@@ -226,6 +366,106 @@ pub(crate) mod win {
             return None;
         };
         Some(handle.hwnd.get() as *mut std::ffi::c_void)
+    }
+
+    /// Toggle hit-test pass-through. The window is made layered (fully opaque
+    /// layer alpha, so DirectComposition content shows unchanged) because only
+    /// layered windows honour `WS_EX_TRANSPARENT` for hit-testing. `activate`
+    /// keeps the old interactive hand-off, which activates through the frame
+    /// change.
+    pub fn set_pass_through(window: &mut Window, pass_through: bool, activate: bool) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
+            SetWindowPos, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+        };
+
+        let Some(hwnd) = hwnd(window) else {
+            return;
+        };
+        let pass = (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as isize;
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if style & WS_EX_LAYERED as isize == 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+                // A layered window stays invisible until its attributes are set.
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = if pass_through {
+                style | pass
+            } else {
+                style & !pass
+            };
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let mut flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+            if pass_through || !activate {
+                flags |= SWP_NOACTIVATE;
+            }
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags);
+        }
+    }
+
+    /// GPUI answers `WM_MOUSEACTIVATE` with `MA_ACTIVATE`, so every click
+    /// activates the window. The control windows that must not steal focus get
+    /// a window procedure in front of GPUI's that answers `MA_NOACTIVATE` and
+    /// forwards everything else.
+    pub fn make_non_activating(window: &mut Window) {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+
+        use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CallWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetWindowLongPtrW, MA_NOACTIVATE,
+            SetWindowLongPtrW, WM_MOUSEACTIVATE, WM_NCDESTROY, WNDPROC, WS_EX_NOACTIVATE,
+        };
+
+        /// Original window procedures by window handle.
+        fn originals() -> &'static Mutex<HashMap<isize, isize>> {
+            static ORIGINALS: OnceLock<Mutex<HashMap<isize, isize>>> = OnceLock::new();
+            ORIGINALS.get_or_init(Default::default)
+        }
+
+        unsafe extern "system" fn proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            if msg == WM_MOUSEACTIVATE {
+                return MA_NOACTIVATE as LRESULT;
+            }
+            let original = {
+                let mut map = originals().lock().unwrap_or_else(|err| err.into_inner());
+                if msg == WM_NCDESTROY {
+                    map.remove(&(hwnd as isize))
+                } else {
+                    map.get(&(hwnd as isize)).copied()
+                }
+            };
+            let Some(original) = original else {
+                return 0;
+            };
+            let original: WNDPROC = unsafe { std::mem::transmute(original) };
+            unsafe { CallWindowProcW(original, hwnd, msg, wparam, lparam) }
+        }
+
+        let Some(hwnd) = hwnd(window) else {
+            return;
+        };
+        let mut map = originals().lock().unwrap_or_else(|err| err.into_inner());
+        if map.contains_key(&(hwnd as isize)) {
+            return;
+        }
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
+            let ours = proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+            let original = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours as usize as isize);
+            if original != 0 {
+                map.insert(hwnd as isize, original);
+            }
+        }
     }
 
     /// The window has no titlebar, so the drag has to start as a caption drag.
@@ -437,6 +677,133 @@ pub(crate) mod macos {
         };
         unsafe {
             let _: () = msg_send![native_window, setLevel: level];
+        }
+    }
+
+    /// Show a pre-placed window without making it key or activating SnapIt
+    /// (live drawing canvases in pass-through).
+    pub fn reveal_passive(window: &mut Window, level: isize) {
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        unsafe {
+            let _: () = msg_send![native_window, setLevel: level];
+            let _: () = msg_send![native_window, setAlphaValue: 1.0f64];
+            let _: () = msg_send![
+                native_window,
+                orderFront: std::ptr::null_mut::<AnyObject>()
+            ];
+        }
+    }
+
+    pub fn set_alpha(window: &mut Window, alpha: f64) {
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        unsafe {
+            let _: () = msg_send![native_window, setAlphaValue: alpha];
+        }
+    }
+
+    /// Follow the user across Spaces and over full-screen apps, and stay out
+    /// of Cmd-` cycling. The previous value is logged, since GPUI's defaults
+    /// for its panels are not documented.
+    pub fn set_collection_behavior(window: &mut Window) {
+        const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+        const STATIONARY: usize = 1 << 4;
+        const IGNORES_CYCLE: usize = 1 << 6;
+        const FULL_SCREEN_AUXILIARY: usize = 1 << 8;
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        unsafe {
+            let previous: usize = msg_send![native_window, collectionBehavior];
+            let level: isize = msg_send![native_window, level];
+            let next = CAN_JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULL_SCREEN_AUXILIARY;
+            log::info!(
+                "live annotation: window level={level} collectionBehavior {previous:#x} -> {next:#x}"
+            );
+            let _: () = msg_send![native_window, setCollectionBehavior: next];
+        }
+    }
+
+    /// A panel that takes clicks without activating SnapIt
+    /// (`NSWindowStyleMaskNonactivatingPanel`) and only becomes key when a
+    /// control needs the keyboard.
+    pub fn make_non_activating(window: &mut Window) {
+        const NONACTIVATING_PANEL: usize = 1 << 7;
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        unsafe {
+            let mask: usize = msg_send![native_window, styleMask];
+            let _: () = msg_send![native_window, setStyleMask: mask | NONACTIVATING_PANEL];
+            let responds: Bool = msg_send![
+                native_window,
+                respondsToSelector: sel!(setBecomesKeyOnlyIfNeeded:)
+            ];
+            if responds.as_bool() {
+                let _: () = msg_send![native_window, setBecomesKeyOnlyIfNeeded: Bool::YES];
+            }
+            log::info!("live annotation: toolbar style mask {mask:#x} -> nonactivating");
+        }
+    }
+
+    /// The window server number, which ScreenCaptureKit reports as `windowID`.
+    pub fn window_number(window: &Window) -> Option<u32> {
+        let native_window = native_window(window)?;
+        let number: isize = unsafe { msg_send![native_window, windowNumber] };
+        u32::try_from(number).ok().filter(|number| *number > 0)
+    }
+
+    /// Resign activation so the next app in line gets the keyboard back.
+    pub fn deactivate_app() {
+        let Some(app_class) = AnyClass::get(c"NSApplication") else {
+            return;
+        };
+        unsafe {
+            let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+            if !app.is_null() {
+                let _: () = msg_send![app, deactivate];
+            }
+        }
+    }
+
+    pub fn display_under_cursor() -> Option<gpui_kit::DisplayId> {
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct CGPoint {
+            x: f64,
+            y: f64,
+        }
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+            fn CGEventGetLocation(event: *mut std::ffi::c_void) -> CGPoint;
+            fn CGGetDisplaysWithPoint(
+                point: CGPoint,
+                max_displays: u32,
+                displays: *mut u32,
+                count: *mut u32,
+            ) -> i32;
+        }
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFRelease(cf: *const std::ffi::c_void);
+        }
+        unsafe {
+            let event = CGEventCreate(std::ptr::null());
+            if event.is_null() {
+                return None;
+            }
+            // Global display coordinates, the space CGDisplayBounds uses.
+            let point = CGEventGetLocation(event);
+            CFRelease(event);
+            let mut display = 0u32;
+            let mut count = 0u32;
+            let status = CGGetDisplaysWithPoint(point, 1, &mut display, &mut count);
+            // GPUI's macOS display ids are the CGDirectDisplayIDs.
+            (status == 0 && count > 0).then(|| gpui_kit::DisplayId::new(u64::from(display)))
         }
     }
 

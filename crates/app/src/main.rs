@@ -29,6 +29,7 @@ mod hotkey;
 mod i18n;
 mod image_editor;
 mod instance;
+mod live_annotate;
 mod logging;
 mod native_window;
 mod ocr_view;

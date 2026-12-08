@@ -1,0 +1,1463 @@
+//! Live screen drawing ("Draw on Screen"): annotate the live desktop, e.g.
+//! while streaming, without taking a screenshot first.
+//!
+//! - [`LiveSession`] owns the mode, the armed tool and its style, one
+//!   [`LiveCanvas`] window per display and the floating [`LiveToolbar`].
+//! - In [`LiveMode::Drawing`] the canvases take the pointer; in
+//!   [`LiveMode::PassThrough`] they are click-through and the strokes stay on
+//!   screen while the user works in other apps.
+//! - Each canvas owns a draw-only [`Layer`] (nothing is ever picked, so no
+//!   handles or outlines reach the broadcast) and the laser trails, which fade
+//!   on their own and never become shapes.
+//!
+//! The canvases are ordinary on-screen content: they are never excluded from
+//! capture, so OBS and SnapIt's own recordings and screenshots include them.
+//! Only the toolbar is kept out of captures.
+//!
+//! Re-entrancy: the session pushes changes into canvases with `update`, so a
+//! canvas never updates the session synchronously; it defers (`cx.defer`).
+//! Windows are opened and closed in deferred callbacks as well.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Theme, h_flex, slider::Slider, toolbar::Toolbar, v_flex,
+};
+use gpui_kit::{
+    App, AppContext as _, AsyncApp, Bounds, Context, CursorStyle, DisplayId, ElementInputHandler,
+    Entity, EntityInputHandler, EventEmitter, FocusHandle, Global, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, Styled as _, Subscription, UTF16Selection,
+    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, canvas, div, point, prelude::FluentBuilder as _, px, size,
+};
+use snapit_store::{AnnotationConfig, AnnotationStyle};
+
+use crate::annotate::input::{self, Press};
+use crate::annotate::laser::LaserTrails;
+use crate::annotate::{self, Layer, Style, Tool};
+use crate::annotation_style::{StyleControls, StyleEvent, persist_tool_defaults};
+use crate::capture_toolbar;
+use crate::native_window::{self, FocusTarget};
+use crate::settings::AppSettings;
+
+/// Toolbar window size in logical px: two rows (mode, tools and actions; then
+/// the tool's name, colour swatches and size). The window is exactly the card,
+/// so no transparent margin exposes the system window border.
+pub const LIVE_TOOLBAR_SIZE: (f32, f32) = (468., 84.);
+const TOOLBAR_MARGIN: f32 = 12.;
+const CANVAS_CONTEXT: &str = "SnapItLiveCanvas";
+/// Display changes arrive in bursts (resolution, arrangement, wake); one
+/// reconcile after they settle.
+const RECONCILE_DELAY: Duration = Duration::from_millis(300);
+/// Undo groups kept across all displays.
+const EDIT_LOG_LIMIT: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveMode {
+    /// The canvases take the pointer and the keyboard.
+    Drawing,
+    /// The canvases are click-through; strokes stay visible.
+    PassThrough,
+}
+
+impl LiveMode {
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Drawing => Self::PassThrough,
+            Self::PassThrough => Self::Drawing,
+        }
+    }
+
+    pub fn is_drawing(self) -> bool {
+        self == Self::Drawing
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Drawing => t!("live.mode.drawing").to_string(),
+            Self::PassThrough => t!("live.mode.pass_through").to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveEvent {
+    ModeChanged(LiveMode),
+    /// A canvas took focus and was raised; topmost control windows of other
+    /// features (the recording bar) should go back above it.
+    CanvasActivated,
+    /// Every window is closing; the owner drops the session.
+    Closed,
+}
+
+struct CanvasSlot {
+    display_id: DisplayId,
+    bounds: Bounds<Pixels>,
+    window: WindowHandle<LiveCanvas>,
+    view: Entity<LiveCanvas>,
+}
+
+pub struct LiveSession {
+    mode: LiveMode,
+    tool: Tool,
+    /// Per-tool styles; written to config.toml for the tools the user changed.
+    defaults: AnnotationConfig,
+    canvases: Vec<CanvasSlot>,
+    toolbar: Option<WindowHandle<LiveToolbar>>,
+    /// Undo groups, oldest first: the displays one edit (or one Clear) touched.
+    edit_log: Vec<Vec<DisplayId>>,
+    /// Who had the keyboard before Drawing took it.
+    focus_target: Option<FocusTarget>,
+    /// Scroll capture is running: Drawing is refused.
+    drawing_blocked: bool,
+    reconcile_generation: u64,
+    closed: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<LiveEvent> for LiveSession {}
+
+impl LiveSession {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_displays({
+                let this = cx.weak_entity();
+                move |event, cx| {
+                    log::info!("live annotation: display event {event:?}");
+                    this.update(cx, |this, cx| this.schedule_reconcile(cx)).ok();
+                }
+            }),
+            cx.on_system_wake({
+                let this = cx.weak_entity();
+                move |cx| {
+                    this.update(cx, |this, cx| {
+                        log::info!("live annotation: system woke, pass-through");
+                        this.set_mode(LiveMode::PassThrough, cx);
+                        this.schedule_reconcile(cx);
+                    })
+                    .ok();
+                }
+            }),
+        ];
+        Self {
+            mode: LiveMode::PassThrough,
+            tool: Tool::Pen,
+            defaults: AppSettings::get(cx).annotations.clone(),
+            canvases: Vec::new(),
+            toolbar: None,
+            edit_log: Vec::new(),
+            focus_target: None,
+            drawing_blocked: false,
+            reconcile_generation: 0,
+            closed: false,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Open one canvas per display and the toolbar, then start drawing.
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        let session = cx.entity();
+        let displays: Vec<_> = cx
+            .displays()
+            .iter()
+            .map(|display| (display.id(), display.bounds()))
+            .collect();
+        log::info!(
+            "live annotation: start on {} display(s) {displays:?}",
+            displays.len()
+        );
+        cx.defer(move |cx| {
+            for (display_id, bounds) in displays {
+                open_canvas(&session, display_id, bounds, None, cx);
+            }
+            let toolbar = open_toolbar(&session, cx);
+            session.update(cx, |this, cx| {
+                this.toolbar = toolbar;
+                this.set_mode(LiveMode::Drawing, cx);
+            });
+        });
+    }
+
+    pub fn mode(&self) -> LiveMode {
+        self.mode
+    }
+
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    pub fn style(&self) -> Style {
+        Style::from_config(self.defaults.get(self.tool.key()))
+    }
+
+    pub fn defaults(&self) -> &AnnotationConfig {
+        &self.defaults
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// The hotkey and the tray: Drawing ↔ PassThrough. Never closes.
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.set_mode(self.mode.toggled(), cx);
+    }
+
+    pub fn set_mode(&mut self, mode: LiveMode, cx: &mut Context<Self>) {
+        let mode = if self.drawing_blocked {
+            LiveMode::PassThrough
+        } else {
+            mode
+        };
+        if self.closed {
+            return;
+        }
+        let was = self.mode;
+        if mode.is_drawing() && !was.is_drawing() {
+            self.focus_target = FocusTarget::current();
+        }
+        self.mode = mode;
+        for slot in &self.canvases {
+            slot.window
+                .update(cx, |canvas, window, cx| canvas.apply_mode(mode, window, cx))
+                .ok();
+        }
+        if mode.is_drawing() {
+            self.activate_canvas_under_cursor(cx);
+        } else if was.is_drawing() {
+            match self.focus_target.take() {
+                Some(target) => target.restore(),
+                None => native_window::resign_focus(),
+            }
+        }
+        if mode != was {
+            log::info!("live annotation: mode {was:?} -> {mode:?}");
+            cx.emit(LiveEvent::ModeChanged(mode));
+        }
+        cx.notify();
+    }
+
+    /// Scroll capture forces pass-through and refuses Drawing until it ends.
+    pub fn set_drawing_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
+        self.drawing_blocked = blocked;
+        if blocked {
+            self.set_mode(LiveMode::PassThrough, cx);
+        }
+        cx.notify();
+    }
+
+    /// Before a screenshot: commit drafts and end gestures (no caret or
+    /// half-drawn shape in the frozen frame), and stop taking the pointer
+    /// without handing focus back, since the capture overlay takes it next.
+    /// Returns whether the canvases repaint, so the caller can wait a frame.
+    pub fn prepare_for_capture(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut repaint = false;
+        for slot in &self.canvases {
+            repaint |= slot
+                .window
+                .update(cx, |canvas, window, cx| {
+                    let changed = canvas.finish_gesture(cx);
+                    canvas.apply_mode(LiveMode::PassThrough, window, cx);
+                    changed
+                })
+                .unwrap_or(false);
+        }
+        if self.mode.is_drawing() {
+            self.mode = LiveMode::PassThrough;
+            log::info!("live annotation: mode Drawing -> PassThrough (capture)");
+            cx.emit(LiveEvent::ModeChanged(LiveMode::PassThrough));
+        }
+        cx.notify();
+        repaint
+    }
+
+    /// The app that had focus before Drawing, for the capture overlay to hand
+    /// focus back to when it closes. Taking it leaves pass-through alone.
+    pub fn take_focus_target(&mut self) -> Option<FocusTarget> {
+        self.focus_target.take()
+    }
+
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if !Tool::LIVE.contains(&tool) {
+            return;
+        }
+        self.tool = tool;
+        for slot in &self.canvases {
+            slot.view.update(cx, |canvas, cx| canvas.set_tool(tool, cx));
+        }
+        // Picking a tool means the user wants to draw with it.
+        if !self.mode.is_drawing() {
+            self.set_mode(LiveMode::Drawing, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_color(&mut self, color: u32, cx: &mut Context<Self>) {
+        let key = self.tool.key();
+        let style = self.defaults.get(key);
+        self.set_style(
+            AnnotationStyle {
+                color: color & 0x00FF_FFFF,
+                ..style
+            },
+            cx,
+        );
+    }
+
+    fn set_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let key = self.tool.key();
+        let (min, max) = key.size_range();
+        let style = self.defaults.get(key);
+        self.set_style(
+            AnnotationStyle {
+                size: (size.round() as u32).clamp(min, max),
+                ..style
+            },
+            cx,
+        );
+    }
+
+    fn set_style(&mut self, style: AnnotationStyle, cx: &mut Context<Self>) {
+        let key = self.tool.key();
+        if self.defaults.get(key) == style {
+            return;
+        }
+        self.defaults.set(key, style);
+        let defaults = self.defaults.clone();
+        for slot in &self.canvases {
+            let defaults = defaults.clone();
+            slot.view
+                .update(cx, |canvas, cx| canvas.set_defaults(defaults, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn can_undo(&self, cx: &App) -> bool {
+        self.canvases
+            .iter()
+            .any(|slot| slot.view.read(cx).layer.can_undo())
+    }
+
+    /// Undo the latest edit on any display.
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        let undoable: Vec<DisplayId> = self
+            .canvases
+            .iter()
+            .filter(|slot| slot.view.read(cx).layer.can_undo())
+            .map(|slot| slot.display_id)
+            .collect();
+        let mut targets = pop_undo_group(&mut self.edit_log, |id| undoable.contains(&id));
+        if targets.is_empty() {
+            // Shapes that were never logged (e.g. a text commit on a display
+            // that has since been rebuilt): fall back to any display with
+            // something to undo.
+            targets.extend(undoable.first().copied());
+        }
+        for slot in &self.canvases {
+            if targets.contains(&slot.display_id) {
+                slot.view.update(cx, |canvas, cx| canvas.undo(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Clear every display as one undo step.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        let mut cleared = Vec::new();
+        for slot in &self.canvases {
+            if slot.view.update(cx, |canvas, cx| canvas.clear(cx)) {
+                cleared.push(slot.display_id);
+            }
+        }
+        if !cleared.is_empty() {
+            push_edit(&mut self.edit_log, cleared);
+        }
+        cx.notify();
+    }
+
+    fn note_edit(&mut self, display_id: DisplayId, cx: &mut Context<Self>) {
+        push_edit(&mut self.edit_log, vec![display_id]);
+        cx.notify();
+    }
+
+    /// The highest step number on any display but `except`, so numbering
+    /// continues across displays.
+    fn step_floor(&self, except: gpui_kit::EntityId, cx: &App) -> u32 {
+        self.canvases
+            .iter()
+            .filter(|slot| slot.view.entity_id() != except)
+            .map(|slot| slot.view.read(cx).layer.max_step())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Close every window. The strokes are gone with them: live drawing is
+    /// ephemeral by design.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        if self.mode.is_drawing() {
+            self.set_mode(LiveMode::PassThrough, cx);
+        }
+        self.closed = true;
+        if let Some(toolbar) = self.toolbar.take() {
+            let pending = toolbar
+                .update(cx, |toolbar, _, cx| toolbar.take_pending_style(cx))
+                .unwrap_or_default();
+            persist_tool_defaults(&self.defaults, pending, cx);
+            cx.defer(move |cx| {
+                toolbar
+                    .update(cx, |_, window, _| native_window::close_window(window))
+                    .ok();
+            });
+        }
+        let windows: Vec<_> = self.canvases.drain(..).map(|slot| slot.window).collect();
+        cx.defer(move |cx| {
+            for window in windows {
+                window
+                    .update(cx, |_, window, _| native_window::close_window(window))
+                    .ok();
+            }
+        });
+        log::info!("live annotation: stopped");
+        cx.emit(LiveEvent::Closed);
+        cx.notify();
+    }
+
+    /// The canvas under the pointer takes the keyboard; the others only take
+    /// the pointer.
+    fn activate_canvas_under_cursor(&mut self, cx: &mut Context<Self>) {
+        let under = native_window::display_under_cursor();
+        let Some(slot) = self
+            .canvases
+            .iter()
+            .find(|slot| Some(slot.display_id) == under)
+            .or_else(|| self.canvases.first())
+        else {
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        native_window::activate_app_single_window();
+        slot.window
+            .update(cx, |canvas, window, cx| {
+                window.activate_window();
+                canvas.focus_handle.focus(window, cx);
+            })
+            .ok();
+    }
+
+    /// Keep the toolbar above the canvases after one was activated (Windows
+    /// brings an activated topmost window to the top of the topmost band).
+    fn raise_controls(&mut self, cx: &mut Context<Self>) {
+        if let Some(toolbar) = self.toolbar {
+            toolbar
+                .update(cx, |_, window, _| native_window::raise_topmost(window))
+                .ok();
+        }
+        cx.emit(LiveEvent::CanvasActivated);
+    }
+
+    fn schedule_reconcile(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_generation = self.reconcile_generation.wrapping_add(1);
+        let generation = self.reconcile_generation;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            cx.background_executor().timer(RECONCILE_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.reconcile_generation == generation {
+                    this.reconcile_displays(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Match the canvases to the connected displays: close the ones whose
+    /// display is gone, reopen moved or resized ones with their strokes, and
+    /// open canvases on new displays.
+    fn reconcile_displays(&mut self, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        let displays: Vec<_> = cx
+            .displays()
+            .iter()
+            .map(|display| (display.id(), display.bounds()))
+            .collect();
+        let plan = reconcile_plan(
+            self.canvases
+                .iter()
+                .map(|slot| (slot.display_id, slot.bounds)),
+            &displays,
+        );
+        if plan.is_noop() {
+            return;
+        }
+        log::info!("live annotation: reconcile displays {displays:?}: {plan:?}");
+        self.set_mode(LiveMode::PassThrough, cx);
+        let mut reopen = Vec::new();
+        let mut close = Vec::new();
+        self.canvases.retain(|slot| {
+            if plan.keep.contains(&slot.display_id) {
+                return true;
+            }
+            if let Some(bounds) = plan.moved_bounds(slot.display_id) {
+                reopen.push((
+                    slot.display_id,
+                    bounds,
+                    Some(slot.view.read(cx).layer.clone()),
+                ));
+            }
+            close.push(slot.window);
+            false
+        });
+        reopen.extend(plan.added.iter().map(|&(id, bounds)| (id, bounds, None)));
+        let session = cx.entity();
+        cx.defer(move |cx| {
+            for window in close {
+                window
+                    .update(cx, |_, window, _| native_window::close_window(window))
+                    .ok();
+            }
+            for (display_id, bounds, layer) in reopen {
+                open_canvas(&session, display_id, bounds, layer, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn add_canvas(&mut self, slot: CanvasSlot, cx: &mut Context<Self>) {
+        let mode = self.mode;
+        slot.window
+            .update(cx, |canvas, window, cx| canvas.apply_mode(mode, window, cx))
+            .ok();
+        self.canvases.push(slot);
+        cx.notify();
+    }
+}
+
+/// Record one undo group, dropping the oldest past the limit.
+fn push_edit(log: &mut Vec<Vec<DisplayId>>, group: Vec<DisplayId>) {
+    if log.len() >= EDIT_LOG_LIMIT {
+        log.remove(0);
+    }
+    log.push(group);
+}
+
+/// Pop the newest undo group that still has something to undo, and return
+/// the displays in it that do. Groups whose displays were all undone by other
+/// means (or are gone) are discarded on the way.
+fn pop_undo_group(
+    log: &mut Vec<Vec<DisplayId>>,
+    can_undo: impl Fn(DisplayId) -> bool,
+) -> Vec<DisplayId> {
+    while let Some(group) = log.pop() {
+        let targets: Vec<_> = group.into_iter().filter(|id| can_undo(*id)).collect();
+        if !targets.is_empty() {
+            return targets;
+        }
+    }
+    Vec::new()
+}
+
+/// What a display change means for the canvases.
+#[derive(Debug, Default, PartialEq)]
+struct ReconcilePlan {
+    keep: Vec<DisplayId>,
+    moved: Vec<(DisplayId, Bounds<Pixels>)>,
+    removed: Vec<DisplayId>,
+    added: Vec<(DisplayId, Bounds<Pixels>)>,
+}
+
+impl ReconcilePlan {
+    fn is_noop(&self) -> bool {
+        self.moved.is_empty() && self.removed.is_empty() && self.added.is_empty()
+    }
+
+    fn moved_bounds(&self, id: DisplayId) -> Option<Bounds<Pixels>> {
+        self.moved
+            .iter()
+            .find(|(moved, _)| *moved == id)
+            .map(|(_, bounds)| *bounds)
+    }
+}
+
+fn reconcile_plan(
+    canvases: impl IntoIterator<Item = (DisplayId, Bounds<Pixels>)>,
+    displays: &[(DisplayId, Bounds<Pixels>)],
+) -> ReconcilePlan {
+    let mut plan = ReconcilePlan::default();
+    let mut seen = Vec::new();
+    for (id, bounds) in canvases {
+        seen.push(id);
+        match displays.iter().find(|(display, _)| *display == id) {
+            Some((_, now)) if *now == bounds => plan.keep.push(id),
+            Some((_, now)) => plan.moved.push((id, *now)),
+            None => plan.removed.push(id),
+        }
+    }
+    plan.added = displays
+        .iter()
+        .filter(|(id, _)| !seen.contains(id))
+        .copied()
+        .collect();
+    plan
+}
+
+fn open_canvas(
+    session: &Entity<LiveSession>,
+    display_id: DisplayId,
+    bounds: Bounds<Pixels>,
+    layer: Option<Layer>,
+    cx: &mut App,
+) {
+    let (tool, defaults) = {
+        let session = session.read(cx);
+        (session.tool, session.defaults.clone())
+    };
+    let layer = layer.unwrap_or_else(|| Layer::draw_only(defaults.clone()));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        focus: false,
+        // macOS orders a shown window front before GPUI applies the
+        // transparent background, flashing the screen white; the canvas is
+        // pre-placed at zero alpha instead and revealed after its first frame.
+        show: !cfg!(target_os = "macos"),
+        kind: WindowKind::PopUp,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: Some(display_id),
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let weak = session.downgrade();
+    let opened = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| LiveCanvas::new(weak, display_id, layer, tool, defaults, window, cx))
+    });
+    let window = match opened {
+        Ok(window) => window,
+        Err(err) => {
+            log::error!("live annotation: failed to open the canvas on {display_id:?}: {err:#}");
+            return;
+        }
+    };
+    let Ok(view) = window.entity(cx) else {
+        return;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            native_window::remove_window_border(window);
+            native_window::set_click_through(window, true);
+            #[cfg(target_os = "macos")]
+            {
+                use crate::native_window::{level, macos};
+                macos::pre_place(window, cx, level::LIVE_CANVAS);
+                macos::set_collection_behavior(window);
+                native_window::after_presented_frame(window, cx, |window, _| {
+                    macos::reveal_passive(window, level::LIVE_CANVAS);
+                });
+            }
+            // Alt+F4 on an active canvas must not tear down one display.
+            window.on_window_should_close(cx, |_, _| false);
+        })
+        .ok();
+    let slot = CanvasSlot {
+        display_id,
+        bounds,
+        window,
+        view,
+    };
+    let orphan = session.update(cx, |session, cx| {
+        if session.closed {
+            return Some(slot.window);
+        }
+        session.add_canvas(slot, cx);
+        None
+    });
+    if let Some(window) = orphan {
+        window
+            .update(cx, |_, window, _| native_window::close_window(window))
+            .ok();
+    }
+}
+
+/// Where the toolbar went last on each display, for the rest of the app run.
+#[derive(Default)]
+struct ToolbarPlacements(HashMap<String, Point<Pixels>>);
+
+impl Global for ToolbarPlacements {}
+
+fn display_key(display: &dyn gpui_kit::PlatformDisplay) -> String {
+    display
+        .uuid()
+        .map(|uuid| uuid.to_string())
+        .unwrap_or_else(|_| format!("{:?}", display.id()))
+}
+
+/// Top centre of the display under the pointer, or where the user left it.
+fn toolbar_bounds(display: &dyn gpui_kit::PlatformDisplay, cx: &App) -> Bounds<Pixels> {
+    let bar = size(px(LIVE_TOOLBAR_SIZE.0), px(LIVE_TOOLBAR_SIZE.1));
+    let visible = display.visible_bounds();
+    let remembered = cx
+        .try_global::<ToolbarPlacements>()
+        .and_then(|placements| placements.0.get(&display_key(display)).copied())
+        .map(|offset| display.bounds().origin + offset);
+    let origin = remembered.unwrap_or_else(|| {
+        point(
+            visible.origin.x + (visible.size.width - bar.width) / 2.,
+            visible.origin.y + px(TOOLBAR_MARGIN),
+        )
+    });
+    // Keep it fully inside the usable area, e.g. after a resolution change.
+    let max_x = visible.origin.x + (visible.size.width - bar.width).max(px(0.));
+    let max_y = visible.origin.y + (visible.size.height - bar.height).max(px(0.));
+    Bounds::new(
+        point(
+            origin.x.clamp(visible.origin.x, max_x),
+            origin.y.clamp(visible.origin.y, max_y),
+        ),
+        bar,
+    )
+}
+
+fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<WindowHandle<LiveToolbar>> {
+    let under = native_window::display_under_cursor();
+    let displays = cx.displays();
+    let display = displays
+        .iter()
+        .find(|display| Some(display.id()) == under)
+        .cloned()
+        .or_else(|| cx.primary_display())?;
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(toolbar_bounds(display.as_ref(), cx))),
+        titlebar: None,
+        focus: false,
+        show: true,
+        kind: WindowKind::PopUp,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        display_id: Some(display.id()),
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    let session = session.clone();
+    // Plain window: `gpui_kit::open_window` would paint the theme background
+    // behind the card's rounded corners.
+    cx.open_window(options, move |window, cx| {
+        cx.new(|cx| LiveToolbar::new(session, window, cx))
+    })
+    .inspect_err(|err| log::error!("live annotation: failed to open the toolbar: {err:#}"))
+    .ok()
+}
+
+pub struct LiveCanvas {
+    session: WeakEntity<LiveSession>,
+    display_id: DisplayId,
+    layer: Layer,
+    laser: LaserTrails,
+    laser_style: Style,
+    focus_handle: FocusHandle,
+    drawing: bool,
+    /// The layer revision the session last heard about.
+    seen_revision: u64,
+    /// When the pending laser repaint timer fires.
+    wake_at: Option<Instant>,
+    size: [f32; 2],
+    _subscriptions: Vec<Subscription>,
+}
+
+impl LiveCanvas {
+    fn new(
+        session: WeakEntity<LiveSession>,
+        display_id: DisplayId,
+        mut layer: Layer,
+        tool: Tool,
+        defaults: AnnotationConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        layer.set_tool(tool);
+        let laser_style = Style::from_config(defaults.get(Tool::Laser.key()));
+        layer.set_defaults(defaults);
+        let size = window.bounds().size;
+        let subscriptions = vec![cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && this.drawing {
+                let session = this.session.clone();
+                cx.defer(move |cx| {
+                    session
+                        .update(cx, |session, cx| session.raise_controls(cx))
+                        .ok();
+                });
+            }
+        })];
+        Self {
+            session,
+            display_id,
+            seen_revision: layer.revision(),
+            layer,
+            laser: LaserTrails::default(),
+            laser_style,
+            focus_handle: cx.focus_handle(),
+            drawing: false,
+            wake_at: None,
+            size: [size.width.as_f32(), size.height.as_f32()],
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn apply_mode(&mut self, mode: LiveMode, window: &mut Window, cx: &mut Context<Self>) {
+        let drawing = mode.is_drawing();
+        if !drawing {
+            self.finish_gesture(cx);
+        }
+        if self.drawing != drawing {
+            self.drawing = drawing;
+            native_window::set_click_through(window, !drawing);
+        }
+        cx.notify();
+    }
+
+    /// Commit the text being typed and end any stroke or laser trail. Returns
+    /// whether that changed what is on screen.
+    fn finish_gesture(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = input::release(&mut self.layer);
+        if self.layer.is_typing() {
+            self.layer.commit();
+            changed = true;
+        }
+        changed |= self.laser.end();
+        self.after_edit(cx);
+        if changed {
+            cx.notify();
+        }
+        changed
+    }
+
+    fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.laser.end();
+        self.layer.set_tool(tool);
+        self.after_edit(cx);
+        cx.notify();
+    }
+
+    fn set_defaults(&mut self, defaults: AnnotationConfig, cx: &mut Context<Self>) {
+        self.laser_style = Style::from_config(defaults.get(Tool::Laser.key()));
+        self.layer.set_defaults(defaults);
+        cx.notify();
+    }
+
+    fn undo(&mut self, cx: &mut Context<Self>) {
+        self.layer.undo();
+        self.seen_revision = self.layer.revision();
+        cx.notify();
+    }
+
+    fn clear(&mut self, cx: &mut Context<Self>) -> bool {
+        self.laser.clear();
+        let cleared = self.layer.clear_undoable();
+        // Logged by the session as part of one Clear group.
+        self.seen_revision = self.layer.revision();
+        cx.notify();
+        cleared
+    }
+
+    /// Tell the session about an undoable edit on this display.
+    fn after_edit(&mut self, cx: &mut Context<Self>) {
+        let revision = self.layer.revision();
+        if revision == self.seen_revision {
+            return;
+        }
+        self.seen_revision = revision;
+        let session = self.session.clone();
+        let display_id = self.display_id;
+        cx.defer(move |cx| {
+            session
+                .update(cx, |session, cx| session.note_edit(display_id, cx))
+                .ok();
+        });
+    }
+
+    fn with_session(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut LiveSession, &mut Context<LiveSession>) + 'static,
+    ) {
+        let session = self.session.clone();
+        cx.defer(move |cx| {
+            session.update(cx, f).ok();
+        });
+    }
+
+    fn local(position: Point<Pixels>) -> [f32; 2] {
+        [position.x.as_f32(), position.y.as_f32()]
+    }
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.drawing {
+            return;
+        }
+        self.focus_handle.focus(window, cx);
+        let at = Self::local(event.position);
+        if self.layer.tool() == Tool::Step
+            && let Some(session) = self.session.upgrade()
+        {
+            let floor = session.read(cx).step_floor(cx.entity_id(), cx);
+            self.layer.set_step_floor(floor);
+        }
+        if input::press(&mut self.layer, at, event.click_count >= 2) == Press::Ephemeral {
+            self.laser.begin(at, Instant::now());
+        }
+        self.after_edit(cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.drawing {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            // The release happened outside this window.
+            let ended = self.laser.end() | input::release(&mut self.layer);
+            if ended {
+                self.after_edit(cx);
+                cx.notify();
+            }
+            return;
+        }
+        let at = Self::local(event.position);
+        let changed = if self.laser.is_drawing() {
+            self.laser.extend(at, Instant::now())
+        } else {
+            input::drag(&mut self.layer, at, self.size)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let ended = self.laser.end() | input::release(&mut self.layer);
+        if ended {
+            self.after_edit(cx);
+            cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let stroke = &event.keystroke;
+        if self.layer.is_typing() {
+            if let Some(key) = input::text_key(stroke) {
+                input::apply_text_key(&mut self.layer, key);
+                self.after_edit(cx);
+            } else if input::is_undo_key(stroke) {
+                // Undo while typing drops the draft on this display only.
+                self.layer.undo();
+            } else {
+                return;
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if input::is_undo_key(stroke) {
+            self.with_session(cx, |session, cx| session.undo(cx));
+            cx.stop_propagation();
+        } else if input::is_plain(stroke) && stroke.key == "escape" {
+            // Esc never clears or closes: it hands the screen back.
+            self.with_session(cx, |session, cx| {
+                session.set_mode(LiveMode::PassThrough, cx)
+            });
+            cx.stop_propagation();
+        }
+    }
+
+    /// Repaint while a laser trail fades; while points are merely held, one
+    /// timer for when the oldest starts fading; nothing when idle.
+    fn schedule_laser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.laser.prune(now);
+        match self.laser.next_change(now) {
+            Some(delay) if delay.is_zero() => window.request_animation_frame(),
+            Some(delay) => {
+                let due = now + delay;
+                if self.wake_at.is_some_and(|at| at <= due && at > now) {
+                    return;
+                }
+                self.wake_at = Some(due);
+                cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                    cx.background_executor().timer(delay).await;
+                    this.update(cx, |this, cx| {
+                        if this.wake_at == Some(due) {
+                            this.wake_at = None;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            None => self.wake_at = None,
+        }
+    }
+}
+
+impl Render for LiveCanvas {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.schedule_laser(window, cx);
+        let layer = self.layer.clone();
+        let laser = self.laser.clone();
+        let laser_style = self.laser_style;
+        let typing = layer.is_typing();
+        let focus = self.focus_handle.clone();
+        let entity = cx.entity();
+        div()
+            .id("live-canvas")
+            .key_context(CANVAS_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .when(self.drawing, |this| {
+                this.cursor(if typing {
+                    CursorStyle::IBeam
+                } else {
+                    CursorStyle::Crosshair
+                })
+            })
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        let mut mosaics = annotate::MosaicCache::default();
+                        annotate::paint_layer(
+                            &layer,
+                            bounds.origin,
+                            1.0,
+                            None,
+                            &mut mosaics,
+                            window,
+                            cx,
+                        );
+                        laser.paint(bounds.origin, laser_style, Instant::now(), window);
+                        if typing {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, entity),
+                                cx,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+impl EntityInputHandler for LiveCanvas {
+    fn text_for_range(
+        &mut self,
+        range_utf16: std::ops::Range<usize>,
+        actual_range: &mut Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        input::ime_text_for_range(&self.layer, range_utf16, actual_range)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        input::ime_selection(&self.layer)
+    }
+
+    fn marked_text_range(
+        &self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<std::ops::Range<usize>> {
+        self.layer.marked_text_range()
+    }
+
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layer.unmark_text();
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layer.replace_text(range_utf16, text);
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        _: Option<std::ops::Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layer.replace_and_mark_text(range_utf16, new_text);
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: std::ops::Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        input::ime_caret_bounds(&self.layer, element_bounds.origin, 1.0)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+pub struct LiveToolbar {
+    session: Entity<LiveSession>,
+    style_controls: Entity<StyleControls>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl LiveToolbar {
+    fn new(session: Entity<LiveSession>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        native_window::exclude_from_capture(window);
+        native_window::make_non_activating(window);
+        #[cfg(target_os = "macos")]
+        crate::native_window::macos::set_collection_behavior(window);
+        let (defaults, tool) = {
+            let session = session.read(cx);
+            (session.defaults.clone(), session.tool)
+        };
+        let style_controls = cx.new(|cx| StyleControls::new(&defaults, tool, window, cx));
+        let subscriptions = vec![
+            cx.observe(&session, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &style_controls,
+                |this, _, event: &StyleEvent, cx| match *event {
+                    StyleEvent::Color(color) => this
+                        .session
+                        .update(cx, |session, cx| session.set_color(color, cx)),
+                    StyleEvent::Size(size) => this
+                        .session
+                        .update(cx, |session, cx| session.set_size(size, cx)),
+                    StyleEvent::Persist(tools) => {
+                        let defaults = this.session.read(cx).defaults.clone();
+                        persist_tool_defaults(&defaults, tools, cx);
+                    }
+                },
+            ),
+            cx.observe_window_bounds(window, |_, window, cx| {
+                remember_toolbar_position(window, cx)
+            }),
+        ];
+        Self {
+            session,
+            style_controls,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn take_pending_style(&mut self, cx: &mut Context<Self>) -> crate::annotation_style::ToolSet {
+        self.style_controls
+            .update(cx, |controls, _| controls.take_pending())
+    }
+
+    fn render_mode_row(
+        &self,
+        mode: LiveMode,
+        tool: Tool,
+        can_undo: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let select_session = self.session.clone();
+        let undo_session = self.session.clone();
+        let clear_session = self.session.clone();
+        let tools = capture_toolbar::append_annotation_tools(
+            Toolbar::new("live-tools").p_0(),
+            "live",
+            &Tool::LIVE,
+            mode.is_drawing().then_some(tool),
+            can_undo,
+            false,
+            theme,
+            move |tool, _, _, cx| {
+                select_session.update(cx, |session, cx| session.set_tool(tool, cx));
+            },
+            move |_, _, cx| undo_session.update(cx, |session, cx| session.undo(cx)),
+            move |_, _, cx| clear_session.update(cx, |session, cx| session.clear(cx)),
+        );
+        let (mode_icon, mode_hint) = match mode {
+            LiveMode::Drawing => (
+                LucideIcon::PencilLine,
+                t!("live.mode.switch_to_pass_through"),
+            ),
+            LiveMode::PassThrough => (LucideIcon::MousePointer2, t!("live.mode.switch_to_drawing")),
+        };
+        h_flex()
+            .h(px(36.))
+            .items_center()
+            .gap_0p5()
+            .child(
+                div()
+                    .id("live-move")
+                    .h_full()
+                    .w(px(14.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme.muted_foreground)
+                    .cursor(CursorStyle::OpenHand)
+                    .child(gpui_kit::component::Icon::new(LucideIcon::GripVertical).size_3p5())
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
+                        native_window::begin_drag(window);
+                    }),
+            )
+            .child(
+                capture_toolbar::toolbar_button(
+                    "live-mode",
+                    mode_icon,
+                    mode_hint.to_string(),
+                    mode.is_drawing(),
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.update(cx, |session, cx| session.toggle(cx));
+                })),
+            )
+            .child(capture_toolbar::toolbar_divider(theme))
+            .child(tools)
+            .child(capture_toolbar::toolbar_divider(theme))
+            .child(
+                capture_toolbar::toolbar_button(
+                    "live-close",
+                    IconName::Close,
+                    t!("live.stop").to_string(),
+                    false,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.update(cx, |session, cx| session.close(cx));
+                })),
+            )
+    }
+
+    fn render_style_row(
+        &self,
+        mode: LiveMode,
+        tool: Tool,
+        style: Style,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let controls = self.style_controls.clone();
+        let keys = crate::hotkey::label(&AppSettings::get(cx).hotkeys.live_annotation);
+        let name = t!(capture_toolbar::descriptor(tool).label_key).to_string();
+        let status = if mode.is_drawing() {
+            name
+        } else {
+            mode.label()
+        };
+        h_flex()
+            .h(px(32.))
+            .px_1()
+            .gap_2()
+            .items_center()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_xs().truncate().child(status))
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(theme.muted_foreground)
+                            .child(t!("live.toggle_hint", keys = keys).to_string()),
+                    ),
+            )
+            .child(capture_toolbar::render_swatch_row(
+                "live",
+                style.color,
+                theme,
+                move |color, _, _, cx| {
+                    controls.update(cx, |controls, cx| controls.choose_color(color, cx));
+                },
+            ))
+            .child(
+                div()
+                    .w(px(88.))
+                    .flex_none()
+                    .child(Slider::new(self.style_controls.read(cx).size_slider(tool))),
+            )
+            .child(
+                div()
+                    .w(px(36.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(t!("overlay.size_value", value = style.size.round() as u32).to_string()),
+            )
+    }
+}
+
+fn remember_toolbar_position(window: &mut Window, cx: &mut App) {
+    let Some(display) = window.display(cx) else {
+        return;
+    };
+    let offset = window.bounds().origin - display.bounds().origin;
+    let key = display_key(display.as_ref());
+    cx.default_global::<ToolbarPlacements>()
+        .0
+        .insert(key, offset);
+}
+
+impl Render for LiveToolbar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (mode, tool, style) = {
+            let session = self.session.read(cx);
+            (session.mode, session.tool, session.style())
+        };
+        let can_undo = self.session.read(cx).can_undo(cx);
+        self.style_controls.update(cx, |controls, cx| {
+            controls.sync(tool, style, true, window, cx)
+        });
+        let theme = cx.theme().clone();
+        v_flex()
+            .id("live-toolbar")
+            .size_full()
+            .px_1()
+            .py_0p5()
+            .rounded(theme.radius)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .border_1()
+            // The accent border tells the two modes apart at a glance.
+            .border_color(if mode.is_drawing() {
+                theme.primary
+            } else {
+                theme.border
+            })
+            .child(self.render_mode_row(mode, tool, can_undo, &theme, cx))
+            .child(self.render_style_row(mode, tool, style, &theme, cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(value: u64) -> DisplayId {
+        DisplayId::new(value)
+    }
+
+    fn bounds(x: f32, width: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(0.)), size(px(width), px(900.)))
+    }
+
+    #[test]
+    fn modes_toggle_both_ways() {
+        assert_eq!(LiveMode::Drawing.toggled(), LiveMode::PassThrough);
+        assert_eq!(LiveMode::PassThrough.toggled(), LiveMode::Drawing);
+        assert!(LiveMode::Drawing.is_drawing());
+        assert!(!LiveMode::PassThrough.is_drawing());
+    }
+
+    #[test]
+    fn undo_follows_the_latest_edit_across_displays() {
+        let mut log = Vec::new();
+        push_edit(&mut log, vec![id(1)]);
+        push_edit(&mut log, vec![id(2)]);
+        push_edit(&mut log, vec![id(1)]);
+        assert_eq!(pop_undo_group(&mut log, |_| true), [id(1)]);
+        assert_eq!(pop_undo_group(&mut log, |_| true), [id(2)]);
+        assert_eq!(pop_undo_group(&mut log, |_| true), [id(1)]);
+        assert!(pop_undo_group(&mut log, |_| true).is_empty());
+    }
+
+    #[test]
+    fn undo_skips_displays_with_nothing_left() {
+        let mut log = vec![vec![id(1)], vec![id(2)], vec![id(3)]];
+        // Display 3 was unplugged and display 2 already undone by hand.
+        assert_eq!(
+            pop_undo_group(&mut log, |display| display == id(1)),
+            [id(1)]
+        );
+        assert!(log.is_empty());
+    }
+
+    #[test]
+    fn a_clear_on_several_displays_is_one_undo_step() {
+        let mut log = Vec::new();
+        push_edit(&mut log, vec![id(1)]);
+        push_edit(&mut log, vec![id(1), id(2)]);
+        assert_eq!(pop_undo_group(&mut log, |_| true), [id(1), id(2)]);
+        assert_eq!(log.len(), 1);
+    }
+
+    #[test]
+    fn the_edit_log_is_bounded() {
+        let mut log = Vec::new();
+        for ix in 0..EDIT_LOG_LIMIT as u64 + 10 {
+            push_edit(&mut log, vec![id(ix)]);
+        }
+        assert_eq!(log.len(), EDIT_LOG_LIMIT);
+        assert_eq!(log[0], [id(10)]);
+    }
+
+    #[test]
+    fn reconcile_keeps_moves_drops_and_adds_canvases() {
+        let canvases = [
+            (id(1), bounds(0., 1440.)),
+            (id(2), bounds(1440., 1920.)),
+            (id(3), bounds(3360., 1280.)),
+        ];
+        let displays = [
+            (id(1), bounds(0., 1440.)),
+            (id(2), bounds(1440., 2560.)),
+            (id(4), bounds(4000., 800.)),
+        ];
+        let plan = reconcile_plan(canvases, &displays);
+        assert_eq!(plan.keep, [id(1)]);
+        assert_eq!(plan.moved, [(id(2), bounds(1440., 2560.))]);
+        assert_eq!(plan.removed, [id(3)]);
+        assert_eq!(plan.added, [(id(4), bounds(4000., 800.))]);
+        assert!(!plan.is_noop());
+        assert!(reconcile_plan(canvases[..1].to_vec(), &displays[..1]).is_noop());
+    }
+}
