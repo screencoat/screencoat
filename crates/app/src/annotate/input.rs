@@ -267,11 +267,14 @@ mod tests {
     fn a_draw_only_layer_draws_over_existing_shapes() {
         let mut layer = Layer::draw_only(Default::default());
         rect(&mut layer, [0.0, 0.0], [100.0, 100.0]);
-        assert_eq!(layer.selected(), None, "nothing is picked after drawing");
-        // A press right on the first rectangle's edge starts a second one.
+        assert_eq!(layer.selected(), Some(0), "the last stroke stays picked");
+        let first = format!("{:?}", layer.committed()[0]);
+        // A press right on the first rectangle's edge (even while it is
+        // picked) starts a second one instead of moving it.
         rect(&mut layer, [0.0, 50.0], [40.0, 90.0]);
         assert_eq!(layer.committed().len(), 2);
-        assert_eq!(layer.selected(), None);
+        assert_eq!(format!("{:?}", layer.committed()[0]), first);
+        assert_eq!(layer.selected(), Some(1));
     }
 
     #[test]

@@ -145,6 +145,14 @@ impl Tool {
         self.key().uses_color()
     }
 
+    /// Tools whose size is a line width (see [`Style`]).
+    pub fn has_line_width(self) -> bool {
+        matches!(
+            self,
+            Self::Rect | Self::Arrow | Self::Line | Self::Pen | Self::Highlighter
+        )
+    }
+
     pub fn size_range(self) -> (u32, u32) {
         self.key().size_range()
     }
@@ -630,9 +638,10 @@ pub struct Layer {
     /// slider drag emits one change per pixel, and each of those must not cost
     /// its own undo step: the run shares the snapshot taken by its first edit.
     style_run: Option<usize>,
-    /// Presenter layer (live screen drawing): presses always draw, finished
-    /// shapes are never picked and no pick chrome is painted, because
-    /// everything on that canvas is broadcast.
+    /// Presenter layer (live screen drawing): presses always draw and never
+    /// pick, and no pick chrome is painted, because everything on that canvas
+    /// is broadcast. The last shape drawn with a line width stays picked,
+    /// invisibly, so the toolbar's colour and size restyle it.
     draw_only: bool,
     /// Bumped on every history push, so a host can tell whether a gesture
     /// changed anything undoable.
@@ -686,9 +695,11 @@ impl Layer {
     }
 
     /// Replace the remembered per-tool defaults; existing shapes keep theirs.
+    /// A style run on the picked shape goes on: a presenter host restyles the
+    /// picked shape and then sets the same style as the default, once per
+    /// slider tick.
     pub fn set_defaults(&mut self, defaults: AnnotationConfig) {
         self.defaults = defaults;
-        self.style_run = None;
     }
 
     /// Changes whenever an undoable edit lands.
@@ -888,6 +899,9 @@ impl Layer {
 
     /// Handles drawn on the picked shape (live preview only).
     pub fn selected_handles(&self) -> Handles {
+        if !self.shows_pick() {
+            return Handles::new();
+        }
         self.selected
             .and_then(|ix| self.shapes.get(ix))
             .map(Shape::handles)
@@ -1321,6 +1335,7 @@ impl Layer {
         self.snapshot();
         self.shapes = Arc::default();
         self.selected = None;
+        self.style_run = None;
         true
     }
 
@@ -1375,13 +1390,16 @@ impl Layer {
             return;
         }
         if shape.is_meaningful() {
+            // The last annotation is picked as soon as it is finished, so its
+            // style can be tweaked or it can be deleted right away. A
+            // presenter layer keeps only a line width picked (see `draw_only`).
+            let pick = !self.draw_only || shape.tool().has_line_width();
             self.snapshot();
             Arc::make_mut(&mut self.shapes).push(shape);
-            // The last annotation is picked as soon as it is finished, so its
-            // style can be tweaked or it can be deleted right away.
-            if !self.draw_only {
-                self.selected = Some(self.shapes.len() - 1);
-            }
+            // A new shape starts its own style run, even at an index that an
+            // earlier run used.
+            self.style_run = None;
+            self.selected = pick.then(|| self.shapes.len() - 1);
         }
     }
 
@@ -3832,9 +3850,12 @@ mod tests {
     }
 
     #[test]
-    fn draw_only_layer_never_picks() {
+    fn draw_only_layer_keeps_only_a_line_width_picked_and_never_shows_it() {
         let mut layer = Layer::draw_only(AnnotationConfig::default());
         rect(&mut layer, (4.0, 4.0), (20.0, 20.0));
+        assert_eq!(layer.selected(), Some(0), "the rectangle stays picked");
+        assert!(!layer.shows_pick());
+        assert!(layer.selected_handles().is_empty());
         layer.set_tool(Tool::Step);
         layer.pointer_down(40.0, 40.0);
         layer.pointer_up();
@@ -3843,8 +3864,37 @@ mod tests {
         layer.insert_text("hi");
         layer.commit();
         assert_eq!(layer.committed().len(), 3);
-        assert_eq!(layer.selected(), None);
+        assert_eq!(layer.selected(), None, "steps and text are never picked");
         assert!(!layer.shows_pick());
+    }
+
+    #[test]
+    fn draw_only_restyle_of_the_last_stroke_is_one_undo_step() {
+        let mut layer = Layer::draw_only(AnnotationConfig::default());
+        layer.set_tool(Tool::Pen);
+        layer.pointer_down(0.0, 0.0);
+        layer.pointer_move(30.0, 30.0);
+        layer.pointer_up();
+        let drawn = layer.style();
+        let revision = layer.revision();
+        // A slider drag: every tick restyles the stroke, then the host sets
+        // the same size as the default.
+        for size in [5.0, 6.0, 7.0] {
+            layer.set_size(size);
+            let mut defaults = layer.config().clone();
+            let mut style = defaults.get(Tool::Pen.key());
+            style.size = size as u32;
+            defaults.set(Tool::Pen.key(), style);
+            layer.set_defaults(defaults);
+        }
+        layer.set_color(0x00FF_0000);
+        assert_eq!(layer.style().size, 7.0);
+        assert_eq!(layer.style().color, 0x00FF_0000);
+        assert_eq!(layer.revision(), revision + 1, "one undo step for the run");
+        layer.undo();
+        assert_eq!(layer.committed()[0].style(), drawn);
+        assert_eq!(layer.committed().len(), 1);
+        assert_eq!(layer.selected(), None);
     }
 
     #[test]

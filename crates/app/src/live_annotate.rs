@@ -391,19 +391,20 @@ impl LiveSession {
         cx.notify();
     }
 
+    /// The toolbar's colour restyles the last stroke (see `restyle_picked`)
+    /// and becomes the tool's default.
     fn set_color(&mut self, color: u32, cx: &mut Context<Self>) {
+        let color = color & 0x00FF_FFFF;
+        self.restyle_picked(|layer| layer.set_color(color), cx);
         let key = self.tool.key();
         let style = self.defaults.get(key);
-        self.set_style(
-            AnnotationStyle {
-                color: color & 0x00FF_FFFF,
-                ..style
-            },
-            cx,
-        );
+        self.set_style(AnnotationStyle { color, ..style }, cx);
     }
 
+    /// The toolbar's size restyles the last stroke (see `restyle_picked`)
+    /// and becomes the tool's default.
     fn set_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        self.restyle_picked(|layer| layer.set_size(size), cx);
         let key = self.tool.key();
         let (min, max) = key.size_range();
         let style = self.defaults.get(key);
@@ -414,6 +415,17 @@ impl LiveSession {
             },
             cx,
         );
+    }
+
+    /// The last shape drawn with a line width stays picked on its display
+    /// (invisibly: the canvas is broadcast), so the toolbar's colour and size
+    /// fix it as well as setting up the next one. Only one display holds a
+    /// pick: see `note_edit`.
+    fn restyle_picked(&mut self, restyle: impl Fn(&mut Layer), cx: &mut Context<Self>) {
+        for slot in &self.canvases {
+            slot.view
+                .update(cx, |canvas, cx| canvas.restyle_picked(&restyle, cx));
+        }
     }
 
     fn set_style(&mut self, style: AnnotationStyle, cx: &mut Context<Self>) {
@@ -476,6 +488,13 @@ impl LiveSession {
 
     fn note_edit(&mut self, display_id: DisplayId, cx: &mut Context<Self>) {
         push_edit(&mut self.edit_log, vec![display_id]);
+        // The newest shape is the one the toolbar restyles: a pick left on
+        // another display goes.
+        for slot in &self.canvases {
+            if slot.display_id != display_id {
+                slot.view.update(cx, |canvas, _| canvas.layer.deselect());
+            }
+        }
         cx.notify();
     }
 
@@ -993,6 +1012,15 @@ impl LiveCanvas {
     fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.laser.end();
         self.layer.set_tool(tool);
+        self.after_edit(cx);
+        cx.notify();
+    }
+
+    fn restyle_picked(&mut self, restyle: &impl Fn(&mut Layer), cx: &mut Context<Self>) {
+        if self.layer.selected().is_none() {
+            return;
+        }
+        restyle(&mut self.layer);
         self.after_edit(cx);
         cx.notify();
     }
