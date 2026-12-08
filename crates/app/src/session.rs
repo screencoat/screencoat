@@ -44,9 +44,9 @@ impl CapturedFrame {
 
 /// Freeze every monitor. BGRA conversion happens before overlay windows map.
 /// `hdr` comes from [`snapit_capture::hdr_candidates`], which needs the main
-/// thread (AppKit).
-pub fn capture_shots(hdr: &[u32]) -> Result<Vec<Screenshot>> {
-    snapit_capture::capture_all(hdr)
+/// thread (AppKit). `keep` are the live drawing canvases' window numbers.
+pub fn capture_shots(hdr: &[u32], keep: &[u32]) -> Result<Vec<Screenshot>> {
+    snapit_capture::capture_all(hdr, keep)
 }
 
 /// GPUI renders BGRA, captures are RGBA.

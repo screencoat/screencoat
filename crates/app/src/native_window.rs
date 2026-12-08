@@ -46,6 +46,20 @@ pub(crate) fn after_presented_frame(
     macos::request_native_display(window, _cx);
 }
 
+/// The number ScreenCaptureKit knows this window by, for the keep-lists of
+/// SnapIt's own recordings and HDR screenshots. Only macOS needs one: Windows
+/// capture includes every window that is not excluded with
+/// `WDA_EXCLUDEFROMCAPTURE`.
+pub(crate) fn capture_window_number(window: &Window) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    return macos::window_number(window);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// Keep a control window out of the recording.
 ///
 /// Windows honours `WDA_EXCLUDEFROMCAPTURE` for Desktop Duplication. The macOS
@@ -757,6 +771,13 @@ pub(crate) mod macos {
             }
             log::info!("live annotation: toolbar style mask {mask:#x} -> nonactivating");
         }
+    }
+
+    /// The window server number, which ScreenCaptureKit reports as `windowID`.
+    pub fn window_number(window: &Window) -> Option<u32> {
+        let native_window = native_window(window)?;
+        let number: isize = unsafe { msg_send![native_window, windowNumber] };
+        u32::try_from(number).ok().filter(|number| *number > 0)
     }
 
     /// Resign activation so the next app in line gets the keyboard back.

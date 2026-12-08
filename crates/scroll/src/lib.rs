@@ -773,6 +773,9 @@ fn capture_loop(
                 false,
                 OutputSize::Native,
                 DynamicRange::Sdr,
+                // No keep-list: live drawing canvases would smear the
+                // stitched page, so they stay out with the other windows.
+                &[],
                 Some(XCAP_SCROLL_CHANNEL_CAPACITY),
                 Some(pool.clone()),
             ) {

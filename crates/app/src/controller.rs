@@ -147,6 +147,8 @@ struct ActiveRecording {
     dest: PathBuf,
     /// The file the recorder is writing; removed if encoding fails.
     part: PathBuf,
+    /// The live drawing canvases the recorder keeps (macOS window numbers).
+    kept_windows: Vec<u32>,
 }
 
 struct ScrollAnnotationMode {
@@ -1174,6 +1176,7 @@ impl Controller {
         match event {
             LiveEvent::ModeChanged(_) => {}
             LiveEvent::CanvasActivated => self.raise_control_windows(cx),
+            LiveEvent::ToolbarShown => self.refresh_recording_kept_windows(cx),
             LiveEvent::Closed => {
                 self.live = None;
                 crate::tray::set_live_annotation(false, cx);
@@ -1201,6 +1204,41 @@ impl Controller {
                 })
                 .ok();
         }
+    }
+
+    /// The live drawing canvases' window numbers, which SnapIt's own macOS
+    /// recordings and HDR screenshots keep while leaving its other windows
+    /// out. Read at the time of use: a canvas reopens when its display changes.
+    fn live_kept_window_numbers(&mut self, cx: &mut Context<Self>) -> Vec<u32> {
+        let Some(live) = &self.live else {
+            return Vec::new();
+        };
+        live.session
+            .update(cx, |live, cx| live.kept_window_numbers(cx))
+    }
+
+    /// Live drawing opened during a recording, or while its recorder started:
+    /// keep the canvases and leave the toolbar out. On macOS the recorder
+    /// fixes the list of excluded windows when it starts, so windows opened
+    /// later would be recorded. Windows needs nothing (the list stays empty).
+    fn refresh_recording_kept_windows(&mut self, cx: &mut Context<Self>) {
+        let kept = self.live_kept_window_numbers(cx);
+        let Some(active) = self.recording.as_mut() else {
+            return;
+        };
+        let Some(recorder) = active.recorder.as_ref() else {
+            // Still starting: checked again once the recorder is ready.
+            return;
+        };
+        if kept == active.kept_windows {
+            return;
+        }
+        log::info!(
+            "live annotation: recording keep-list {:?} -> {kept:?}",
+            active.kept_windows
+        );
+        recorder.refresh_kept_windows(kept.clone());
+        active.kept_windows = kept;
     }
 
     /// Let scroll capture start or end around the live drawing canvases.
@@ -1413,10 +1451,14 @@ impl Controller {
         let hdr = snapit_capture::hdr_candidates();
         let hdr_ms = ms(hdr_started.elapsed());
         log::info!("HDR candidates: {:?} ({} ms)", hdr, hdr_ms);
+        let keep = self.live_kept_window_numbers(cx);
+        if self.live.is_some() {
+            log::info!("live annotation: HDR capture keeps canvases {keep:?}");
+        }
         self.set_live_toolbar_hidden(true, cx);
         let capture = cx.background_spawn(async move {
             let capture_started = Instant::now();
-            let shots = session::capture_shots(&hdr)?;
+            let shots = session::capture_shots(&hdr, &keep)?;
             let captured = capture_started.elapsed();
             let convert_started = Instant::now();
             let frames = shots
@@ -2357,9 +2399,10 @@ impl Controller {
     ) {
         self.log_operation = Some(crate::logging::begin_recording());
         log::info!("recording start: format={format:?} display={monitor_id} region={region:?}");
+        let kept_windows = self.live_kept_window_numbers(cx);
         if let Some(live) = &self.live {
             log::info!(
-                "live annotation: recording includes the canvases (mode={:?})",
+                "live annotation: recording includes the canvases (mode={:?} kept={kept_windows:?})",
                 live.session.read(cx).mode()
             );
         }
@@ -2418,7 +2461,8 @@ impl Controller {
             // The recorder ignores this for GIF/APNG, which have no extended range.
             .with_hdr(hdr_requested)
             .with_mp4_bitrate_kbps(recording.mp4_bitrate_kbps)
-            .with_watermark(watermark);
+            .with_watermark(watermark)
+            .with_kept_windows(kept_windows.clone());
         log::info!(
             "recording options: fps={fps} hdr_requested={hdr_requested} captures_cursor={} \
              click_effects={} click_effect={:?} mp4_bitrate_kbps={:?} watermark={}",
@@ -2457,6 +2501,7 @@ impl Controller {
             format,
             dest,
             part: output.clone(),
+            kept_windows,
         });
         self.open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
@@ -2564,6 +2609,7 @@ impl Controller {
                         active.start = None;
                         active.recorder = Some(recorder);
                         active.started = true;
+                        this.refresh_recording_kept_windows(cx);
                         cx.notify();
                         Self::tick_recording(cx);
                     }

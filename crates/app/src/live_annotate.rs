@@ -89,6 +89,9 @@ pub enum LiveEvent {
     /// A canvas took focus and was raised; topmost control windows of other
     /// features (the recording bar) should go back above it.
     CanvasActivated,
+    /// The toolbar has presented its first frame: a recording that started
+    /// before live drawing can now leave it out while keeping the canvases.
+    ToolbarShown,
     /// Every window is closing; the owner drops the session.
     Closed,
 }
@@ -179,7 +182,33 @@ impl LiveSession {
                 this.toolbar = toolbar;
                 this.set_mode(LiveMode::Drawing, cx);
             });
+            if let Some(toolbar) = toolbar {
+                toolbar
+                    .update(cx, |_, window, cx| {
+                        native_window::after_presented_frame(window, cx, move |_, cx| {
+                            session.update(cx, |_, cx| cx.emit(LiveEvent::ToolbarShown));
+                        });
+                    })
+                    .ok();
+            }
         });
+    }
+
+    /// The canvases' capture window numbers: SnapIt's own recordings and HDR
+    /// screenshots leave the process's windows out, except these. Always empty
+    /// on Windows, where the canvases are captured like any other window.
+    pub fn kept_window_numbers(&self, cx: &mut Context<Self>) -> Vec<u32> {
+        self.canvases
+            .iter()
+            .filter_map(|slot| {
+                slot.window
+                    .update(cx, |_, window, _| {
+                        native_window::capture_window_number(window)
+                    })
+                    .ok()
+                    .flatten()
+            })
+            .collect()
     }
 
     pub fn mode(&self) -> LiveMode {

@@ -312,6 +312,9 @@ pub struct RecordOptions {
     /// Frozen for the whole recording and rasterized after the first frame's
     /// physical dimensions are known.
     pub watermark: WatermarkSpec,
+    /// Window numbers of this process to record although its other windows
+    /// are left out (live drawing canvases). macOS only.
+    pub kept_windows: Vec<u32>,
 }
 
 impl Default for RecordOptions {
@@ -328,6 +331,7 @@ impl Default for RecordOptions {
             hdr: false,
             mp4_bitrate_kbps: None,
             watermark: WatermarkSpec::default(),
+            kept_windows: Vec::new(),
         }
     }
 }
@@ -361,6 +365,11 @@ impl RecordOptions {
 
     pub fn with_cursor(mut self, captures_cursor: bool) -> Self {
         self.captures_cursor = captures_cursor;
+        self
+    }
+
+    pub fn with_kept_windows(mut self, kept_windows: Vec<u32>) -> Self {
+        self.kept_windows = kept_windows;
         self
     }
 
@@ -491,6 +500,8 @@ pub struct Recorder {
     stop: Arc<AtomicBool>,
     paused: Arc<PauseClock>,
     frames: Arc<AtomicUsize>,
+    /// A new keep-list for the capture thread to apply.
+    kept_windows: Arc<Mutex<Option<Vec<u32>>>>,
     started: Instant,
     max_duration: Duration,
     output: PathBuf,
@@ -541,6 +552,7 @@ impl Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(PauseClock::default());
         let frames = Arc::new(AtomicUsize::new(0));
+        let kept_windows = Arc::new(Mutex::new(None));
         // AVFoundation takes about a second to start delivering frames. Wait
         // for the first one so the UI timer and the saved clip share an origin
         // and the first second is not silently lost.
@@ -556,6 +568,7 @@ impl Recorder {
                 stop,
                 paused: paused.clone(),
                 frames,
+                kept_windows: kept_windows.clone(),
             };
             thread::Builder::new()
                 .name("snapit-capture".into())
@@ -620,6 +633,7 @@ impl Recorder {
             stop,
             paused,
             frames,
+            kept_windows,
             started: media_origin,
             max_duration: options.max_duration,
             output,
@@ -646,6 +660,17 @@ impl Recorder {
     /// draining the platform recorder so its queue cannot grow while paused.
     pub fn set_paused(&self, paused: bool) {
         self.paused.set_paused(paused);
+    }
+
+    /// Replace the keep-list of a running recording (see
+    /// [`RecordOptions::kept_windows`]); the process's other windows on
+    /// screen now are left out. The capture thread applies it before its next
+    /// frame. macOS only; elsewhere the call has no effect.
+    pub fn refresh_kept_windows(&self, kept_windows: Vec<u32>) {
+        *self
+            .kept_windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(kept_windows);
     }
 
     pub fn max_duration(&self) -> Duration {
@@ -1658,6 +1683,7 @@ struct CaptureJob {
     stop: Arc<AtomicBool>,
     paused: Arc<PauseClock>,
     frames: Arc<AtomicUsize>,
+    kept_windows: Arc<Mutex<Option<Vec<u32>>>>,
 }
 
 #[derive(Default)]
@@ -1744,6 +1770,7 @@ fn capture_loop(
         stop,
         paused,
         frames,
+        kept_windows,
     } = job;
     let configured_click_effects = options.click_effects;
     options.click_effects = options.click_effects_enabled();
@@ -1772,6 +1799,10 @@ fn capture_loop(
         options.hdr,
         options.format
     );
+    log::info!(
+        "recorder keeps own windows {:?} (live drawing canvases)",
+        options.kept_windows
+    );
     let live = match LiveRecorder::start_with(
         monitor_id,
         region,
@@ -1779,6 +1810,7 @@ fn capture_loop(
         options.captures_cursor,
         output_size,
         dynamic_range,
+        &options.kept_windows,
     ) {
         Ok(live) => live,
         Err(err) => {
@@ -1857,6 +1889,17 @@ fn capture_loop(
             options.max_duration,
         )
     {
+        let refresh = kept_windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(keep) = refresh {
+            let recorder = live.0.as_ref().expect("recorder is active");
+            match recorder.refresh_kept_windows(&keep) {
+                Ok(()) => log::info!("recorder keeps own windows {keep:?} (refreshed)"),
+                Err(err) => log::warn!("recorder could not refresh its keep-list: {err:#}"),
+            }
+        }
         // Bounds how long a stop request waits for this thread to notice it
         // without busy-waiting: 4 ms costs ~0.1% of a core, 0 ms pegs one.
         match live
@@ -2516,6 +2559,7 @@ mod tests {
             stop,
             paused: Arc::new(PauseClock::default()),
             frames: Arc::new(AtomicUsize::new(0)),
+            kept_windows: Arc::default(),
             started: Instant::now(),
             max_duration: Duration::ZERO,
             output: dir.join("unused.gif"),
