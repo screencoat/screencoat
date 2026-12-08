@@ -13,6 +13,13 @@ inputs:
       Names what the job builds (e.g. "check" or "test"), so jobs that build
       different things on the same OS keep separate caches.
     required: true
+  save-cache:
+    description: >
+      "false" to restore the cache without saving it. A run for a tag can
+      only restore its own caches and main's, so a cache it saves is never
+      used again and only pushes CI caches out.
+    required: false
+    default: "true"
 
 runs:
   using: composite
@@ -33,3 +40,4 @@ runs:
     - uses: Swatinem/rust-cache@v2
       with:
         shared-key: ${{ inputs.cache-key }}
+        save-if: ${{ inputs.save-cache }}
