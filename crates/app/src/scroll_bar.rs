@@ -29,7 +29,7 @@ use snapit_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning
 use crate::annotate::{self, Tool};
 use crate::capture_toolbar::{self, ExportActionLabels};
 use crate::controller::{Controller, ScrollFinishAction};
-use crate::recording_bar::exclude_from_capture;
+use crate::native_window::exclude_from_capture;
 use crate::session;
 
 actions!(
@@ -238,12 +238,7 @@ pub struct ScrollBar {
 }
 
 fn drag_window(window: &mut Window) {
-    #[cfg(target_os = "macos")]
-    window.start_window_move();
-    #[cfg(target_os = "windows")]
-    crate::recording_bar::native_drag(window);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
+    crate::native_window::begin_drag(window);
 }
 
 /// Unified scrolling-capture control bar card shared by the floating
@@ -753,12 +748,7 @@ impl ScrollPreview {
     }
 
     fn drag(&mut self, window: &mut Window) {
-        #[cfg(target_os = "macos")]
-        window.start_window_move();
-        #[cfg(target_os = "windows")]
-        crate::recording_bar::native_drag(window);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        let _ = window;
+        crate::native_window::begin_drag(window);
     }
 
     fn content_width(&self) -> f32 {

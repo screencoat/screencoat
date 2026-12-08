@@ -29,6 +29,7 @@ mod i18n;
 mod image_editor;
 mod instance;
 mod logging;
+mod native_window;
 mod ocr_view;
 mod overlay;
 mod permission_view;

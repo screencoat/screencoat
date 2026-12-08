@@ -1,0 +1,584 @@
+//! Native window flags SnapIt sets beyond what GPUI exposes: macOS window
+//! levels and pre-placement, click-through, capture exclusion, the caption
+//! drag of titlebar-less windows, and handing focus back to another app.
+//!
+//! Every helper takes a GPUI `Window` and reaches the platform handle through
+//! `raw-window-handle`; all of them are no-ops when the handle is unavailable.
+
+use std::{cell::RefCell, rc::Rc};
+
+use gpui_kit::{App, Window};
+
+/// macOS window levels, lowest first. GPUI's `PopUp` default (pins, the
+/// recording bar, the scroll bar) sits at 101, between the recording outline
+/// and the selection overlay.
+#[cfg(target_os = "macos")]
+pub mod level {
+    /// The selection overlay (including scroll annotation) sits above pins.
+    pub const OVERLAY: isize = 102;
+    /// The recording / scroll outline drops below the control bars.
+    pub const RECORDING_OUTLINE: isize = 100;
+}
+
+/// Run after the window has presented a frame with its current content.
+pub(crate) fn after_presented_frame(
+    window: &mut Window,
+    _cx: &mut App,
+    callback: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let pending = Rc::new(RefCell::new(Some(callback)));
+    window.on_next_frame(move |window, _cx| {
+        let pending = pending.clone();
+        window.on_next_frame(move |window, cx| {
+            if let Some(callback) = pending.borrow_mut().take() {
+                callback(window, cx);
+            }
+        });
+        #[cfg(target_os = "macos")]
+        macos::request_native_display(window, _cx);
+    });
+    #[cfg(target_os = "macos")]
+    macos::request_native_display(window, _cx);
+}
+
+/// Keep a control window out of the recording.
+///
+/// Windows honours `WDA_EXCLUDEFROMCAPTURE` for Desktop Duplication. The macOS
+/// recorder drops the process's own windows through ScreenCaptureKit, so it
+/// needs no per-window call.
+pub(crate) fn exclude_from_capture(window: &mut Window) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+
+        let Some(hwnd) = win::hwnd(window) else {
+            return;
+        };
+        if unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } == 0 {
+            log::debug!("display affinity is not available on this Windows version");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
+}
+
+/// Let pointer events fall through to whatever is underneath. macOS has a window
+/// flag for this; on Windows the extended style does the hit-testing.
+pub(crate) fn make_click_through(window: &mut Window) {
+    #[cfg(target_os = "macos")]
+    macos::set_ignores_mouse_events(window, true);
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE,
+            WS_EX_TRANSPARENT,
+        };
+
+        let Some(hwnd) = win::hwnd(window) else {
+            return;
+        };
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_EXSTYLE,
+                style | WS_EX_TRANSPARENT as isize | WS_EX_NOACTIVATE as isize,
+            );
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = window;
+}
+
+/// Undo [`make_click_through`]. On Windows the frame change also activates the
+/// window, which is what the scroll-annotation hand-off relies on.
+pub(crate) fn make_interactive_window(window: &mut Window) {
+    #[cfg(target_os = "macos")]
+    macos::set_ignores_mouse_events(window, false);
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SetWindowLongPtrW, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+        };
+
+        let Some(hwnd) = win::hwnd(window) else {
+            return;
+        };
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(
+                hwnd,
+                GWL_EXSTYLE,
+                style & !(WS_EX_TRANSPARENT as isize | WS_EX_NOACTIVATE as isize),
+            );
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = window;
+}
+
+/// Prepare a window that covers the recorded display: keep it out of the
+/// capture and let pointer events reach the app being recorded.
+///
+/// Never use this on a window whose pixels are meant to be captured (it also
+/// hides the window from other capture apps on Windows).
+pub(crate) fn make_recording_window(window: &mut Window) {
+    exclude_from_capture(window);
+    make_click_through(window);
+}
+
+/// Move a titlebar-less window with the system drag loop. Call it from a left
+/// mouse-down handler.
+pub(crate) fn begin_drag(window: &mut Window) {
+    #[cfg(target_os = "macos")]
+    window.start_window_move();
+    #[cfg(target_os = "windows")]
+    win::caption_drag(window);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = window;
+}
+
+/// PID of the frontmost other application (when SnapIt itself is not frontmost).
+pub fn frontmost_other_app() -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::frontmost_other_app()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// Activates SnapIt alone (on macOS, without NSApplicationActivateAllWindows) so
+/// settings/history/editor windows already open in the background are not pulled
+/// to the front along with it.
+#[cfg(target_os = "macos")]
+pub fn activate_app_single_window() {
+    macos::activate_app_single_window();
+}
+
+/// After a capture/recording ends, hands focus back to the previously frontmost
+/// app, so AppKit does not automatically promote another open SnapIt window to
+/// key window on top of the window the user was working in.
+pub fn restore_frontmost_app(pid: i32) {
+    #[cfg(target_os = "macos")]
+    macos::restore_frontmost_app(pid);
+    #[cfg(not(target_os = "macos"))]
+    let _ = pid;
+}
+
+/// Removes the window from the screen immediately without destroying the GPUI
+/// window. On Copy/Save, destroying a fullscreen overlay costs ~37 ms on the
+/// main thread (Metal layer + renderer drop), which would sit in front of the
+/// clipboard write. `orderOut` makes the overlay vanish instantly, and detaching
+/// the delegate and tracking areas keeps later resign-key or mouse events from
+/// reaching the detached window; the real `remove_window` runs once the write
+/// has finished.
+#[cfg(target_os = "macos")]
+pub fn hide(window: &mut Window) {
+    macos::hide(window);
+}
+
+/// Closes and destroys the window. On macOS `Window::remove_window()` defers the
+/// native `[NSWindow close]` to the next foreground task; meanwhile AppKit can
+/// still send mouse-tracking or resign-key callbacks to a `WindowId` GPUI has
+/// already removed (logging `window not found` errors). So first synchronously
+/// detach the delegate/firstResponder/trackingAreas and `orderOut:`, then call
+/// `remove_window()`.
+pub fn close_window(window: &mut Window) {
+    #[cfg(target_os = "macos")]
+    macos::hide(window);
+    window.remove_window();
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) mod win {
+    use gpui_kit::Window;
+
+    pub fn hwnd(window: &Window) -> Option<*mut std::ffi::c_void> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return None;
+        };
+        Some(handle.hwnd.get() as *mut std::ffi::c_void)
+    }
+
+    /// The window has no titlebar, so the drag has to start as a caption drag.
+    pub fn caption_drag(window: &mut Window) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            HTCAPTION, SendMessageW, WM_NCLBUTTONDOWN,
+        };
+
+        let Some(hwnd) = hwnd(window) else {
+            return;
+        };
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) mod macos {
+    use std::sync::{Once, OnceLock};
+
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
+    use objc2::{ffi, msg_send, sel};
+    use objc2_foundation::NSRect;
+
+    use gpui_kit::{App, Window};
+
+    type ConstrainFn =
+        unsafe extern "C-unwind" fn(&AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
+
+    static ORIGINAL: OnceLock<Imp> = OnceLock::new();
+
+    /// Display-sized frames are returned unchanged so AppKit does not push them
+    /// below the menu bar; small windows (pins/recording bar) still go through the
+    /// original constraint. While the window is being created it is not on screen
+    /// yet and `screen` is nil, so the frame must also be matched against the full
+    /// size of every screen; otherwise the original constraint would already shift
+    /// the fullscreen frame down at this step and the whole overlay would sit low.
+    unsafe extern "C-unwind" fn constrain_frame_rect(
+        this: &AnyObject,
+        selector: Sel,
+        frame: NSRect,
+        screen: *mut AnyObject,
+    ) -> NSRect {
+        let full = unsafe { is_full_screen_frame(frame, screen) };
+        if full {
+            return frame;
+        }
+        match ORIGINAL.get() {
+            Some(&imp) => unsafe {
+                std::mem::transmute::<Imp, ConstrainFn>(imp)(this, selector, frame, screen)
+            },
+            None => frame,
+        }
+    }
+
+    unsafe fn is_full_screen_frame(frame: NSRect, screen: *mut AnyObject) -> bool {
+        let full = |screen_frame: NSRect| {
+            (frame.size.width - screen_frame.size.width).abs() < 1.0
+                && (frame.size.height - screen_frame.size.height).abs() < 1.0
+        };
+        if !screen.is_null() {
+            return full(unsafe { msg_send![screen, frame] });
+        }
+        let Some(class) = AnyClass::get(c"NSScreen") else {
+            return false;
+        };
+        let screens: *mut AnyObject = unsafe { msg_send![class, screens] };
+        let count: usize = unsafe { msg_send![screens, count] };
+        for index in 0..count {
+            let screen: *mut AnyObject = unsafe { msg_send![screens, objectAtIndex: index] };
+            if full(unsafe { msg_send![screen, frame] }) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn native_view_and_window(window: &Window) -> Option<(*mut AnyObject, *mut AnyObject)> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+            return None;
+        };
+        unsafe {
+            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+            let native_window: *mut AnyObject = msg_send![view, window];
+            (!native_window.is_null()).then_some((view, native_window))
+        }
+    }
+
+    fn native_window(window: &Window) -> Option<*mut AnyObject> {
+        native_view_and_window(window).map(|(_, native_window)| native_window)
+    }
+
+    unsafe fn remove_tracking_areas(view: *mut AnyObject) {
+        if view.is_null() {
+            return;
+        }
+        let areas: *mut AnyObject = unsafe { msg_send![view, trackingAreas] };
+        if areas.is_null() {
+            return;
+        }
+        let count: usize = unsafe { msg_send![areas, count] };
+        let mut list = Vec::with_capacity(count);
+        for index in 0..count {
+            let area: *mut AnyObject = unsafe { msg_send![areas, objectAtIndex: index] };
+            if !area.is_null() {
+                list.push(area);
+            }
+        }
+        for area in list {
+            unsafe {
+                let _: () = msg_send![view, removeTrackingArea: area];
+            }
+        }
+    }
+
+    unsafe fn detach_native_window(native_window: *mut AnyObject, ns_view: *mut AnyObject) {
+        unsafe {
+            // The delegate must be cleared before orderOut; otherwise hiding the
+            // window fires windowDidResignKey and delivers activate_callback to a
+            // GPUI WindowId that is about to be, or has already been, removed.
+            let _: () = msg_send![native_window, setDelegate: std::ptr::null_mut::<AnyObject>()];
+            let _: Bool =
+                msg_send![native_window, makeFirstResponder: std::ptr::null_mut::<AnyObject>()];
+            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::YES];
+            remove_tracking_areas(ns_view);
+            let content_view: *mut AnyObject = msg_send![native_window, contentView];
+            if !content_view.is_null() {
+                remove_tracking_areas(content_view);
+                let subviews: *mut AnyObject = msg_send![content_view, subviews];
+                if !subviews.is_null() {
+                    let count: usize = msg_send![subviews, count];
+                    let mut list = Vec::with_capacity(count);
+                    for index in 0..count {
+                        let subview: *mut AnyObject = msg_send![subviews, objectAtIndex: index];
+                        if !subview.is_null() {
+                            list.push(subview);
+                        }
+                    }
+                    for subview in list {
+                        remove_tracking_areas(subview);
+                    }
+                }
+            }
+            let _: () = msg_send![native_window, orderOut: std::ptr::null_mut::<AnyObject>()];
+        }
+    }
+
+    /// Pre-placed windows are ordered front at zero alpha: GPUI can build the
+    /// surface and draw the transparent first frame during the freeze, while
+    /// AppKit's opaque default background never shows. When GPUI creates a window
+    /// it calls `orderFront` before applying `window_background`, so a plain
+    /// `show: true` flashes the whole screen white. A zero-alpha window also takes
+    /// no part in screenshot compositing, so the frozen frame still contains only
+    /// the real desktop, and it blocks stray clicks during the freeze.
+    ///
+    /// A `CAMetalLayer` that has never presented a frame is opaque black by
+    /// default, so `reveal` would flash one black frame as soon as alpha is
+    /// restored. Clearing the layer background to transparent here means that what
+    /// shows through when the window comes to the front is the desktop itself.
+    pub(crate) fn request_native_display(window: &Window, cx: &mut App) {
+        let Some((native_view, native_window)) = native_view_and_window(window) else {
+            return;
+        };
+        // GPUI's frame source can remain stopped for a window created hidden.
+        // Run its AppKit display callback after the current update releases App.
+        let _native_window =
+            unsafe { Retained::retain(native_window) }.expect("live overlay window");
+        cx.foreground_executor()
+            .spawn(async move {
+                unsafe {
+                    let _: () = msg_send![
+                        native_view,
+                        displayLayer: std::ptr::null_mut::<AnyObject>()
+                    ];
+                }
+            })
+            .detach();
+    }
+
+    pub fn pre_place(window: &mut Window, cx: &mut App, level: isize) {
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        unsafe {
+            let occlusion: usize = msg_send![native_window, occlusionState];
+            log::info!(target: "timing", "overlay pre-place: occlusion={occlusion}");
+            let _: () = msg_send![native_window, setLevel: level];
+            let _: () = msg_send![native_window, setAlphaValue: 0.0f64];
+            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::YES];
+            clear_layer_background(native_window);
+            let _: () = msg_send![
+                native_window,
+                orderFront: std::ptr::null_mut::<AnyObject>()
+            ];
+        }
+        request_native_display(window, cx);
+    }
+
+    pub fn set_window_level(window: &mut Window, level: isize) {
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        unsafe {
+            let _: () = msg_send![native_window, setLevel: level];
+        }
+    }
+
+    pub fn set_ignores_mouse_events(window: &mut Window, ignores: bool) {
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        unsafe {
+            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::new(ignores)];
+        }
+    }
+
+    pub fn frontmost_other_app() -> Option<i32> {
+        let workspace_class = AnyClass::get(c"NSWorkspace")?;
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![workspace_class, sharedWorkspace];
+            if workspace.is_null() {
+                return None;
+            }
+            let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
+            if app.is_null() {
+                return None;
+            }
+            let pid: i32 = msg_send![app, processIdentifier];
+            (pid > 0 && pid != std::process::id() as i32).then_some(pid)
+        }
+    }
+
+    pub fn activate_app_single_window() {
+        // NSApplicationActivateIgnoringOtherApps = 1 << 1; deliberately omit
+        // NSApplicationActivateAllWindows (1 << 0) so other background panels are
+        // not pulled to the front.
+        const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+        let Some(app_class) = AnyClass::get(c"NSRunningApplication") else {
+            return;
+        };
+        unsafe {
+            let app: *mut AnyObject = msg_send![app_class, currentApplication];
+            if !app.is_null() {
+                let _: Bool = msg_send![app, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS];
+            }
+        }
+    }
+
+    pub fn restore_frontmost_app(pid: i32) {
+        const ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+        let Some(app_class) = AnyClass::get(c"NSRunningApplication") else {
+            return;
+        };
+        unsafe {
+            let app: *mut AnyObject =
+                msg_send![app_class, runningApplicationWithProcessIdentifier: pid];
+            if !app.is_null() {
+                let _: Bool = msg_send![app, activateWithOptions: ACTIVATE_IGNORING_OTHER_APPS];
+            }
+        }
+    }
+
+    unsafe fn clear_layer_background(native_window: *mut AnyObject) {
+        let content_view: *mut AnyObject = unsafe { msg_send![native_window, contentView] };
+        if content_view.is_null() {
+            return;
+        }
+        let layer: *mut AnyObject = unsafe { msg_send![content_view, layer] };
+        if layer.is_null() {
+            return;
+        }
+        let Some(color_class) = AnyClass::get(c"NSColor") else {
+            return;
+        };
+        let clear: *mut AnyObject = unsafe { msg_send![color_class, clearColor] };
+        let cg_color: *mut AnyObject = unsafe { msg_send![clear, CGColor] };
+        unsafe {
+            let _: () = msg_send![layer, setBackgroundColor: cg_color];
+            let _: () = msg_send![layer, setOpaque: Bool::NO];
+        }
+    }
+
+    /// Removes the window from the screen and detaches its event callbacks,
+    /// keeping the GPUI state for a later `remove_window` to destroy. `orderOut`
+    /// is synchronous and nearly free; the expensive part is the 37 ms GPUI spends
+    /// releasing the fullscreen layer.
+    pub fn hide(window: &mut Window) {
+        let Some((ns_view, native_window)) = native_view_and_window(window) else {
+            return;
+        };
+        unsafe {
+            detach_native_window(native_window, ns_view);
+        }
+    }
+
+    /// Brings the window to the front and makes it key immediately. GPUI's
+    /// `activate_window` hands activation to the async executor, and the
+    /// pre-placed transparent overlay only needs keyboard input once the frozen
+    /// frame has been written; ordering it front synchronously guarantees key
+    /// focus from the first frame, so no keystrokes are lost between app
+    /// activation and rendering. The window only becomes visible once alpha is
+    /// restored to 1.
+    pub fn reveal(window: &mut Window, level: isize) {
+        let Some(native_window) = native_window(window) else {
+            return;
+        };
+        activate_app_single_window();
+        unsafe {
+            let _: () = msg_send![native_window, setLevel: level];
+            let _: () = msg_send![native_window, setAlphaValue: 1.0f64];
+            let _: () = msg_send![native_window, setIgnoresMouseEvents: Bool::NO];
+            let _: () = msg_send![
+                native_window,
+                makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()
+            ];
+        }
+    }
+
+    /// GPUI creates overlays as titled panels, which AppKit pushes below the menu
+    /// bar by default; switching them to borderless asynchronously and moving them
+    /// back to fullscreen then flickers. Replacing GPUIPanel's
+    /// constrainFrameRect:toScreen: keeps the fullscreen frame from being pushed
+    /// down from creation onward (the titled panel has no chrome left, and level
+    /// 101 covers the menu bar), so no asynchronous style change is needed.
+    pub fn install() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| unsafe {
+            let Some(class) = AnyClass::get(c"GPUIPanel") else {
+                log::warn!("constrain override: GPUIPanel class not found");
+                return;
+            };
+            let selector = sel!(constrainFrameRect:toScreen:);
+            let Some(method) = class.instance_method(selector) else {
+                log::warn!("constrain override: constrainFrameRect method not found");
+                return;
+            };
+            let _ = ORIGINAL.set(method.implementation());
+            let types = ffi::method_getTypeEncoding(method);
+            let imp = std::mem::transmute::<ConstrainFn, Imp>(constrain_frame_rect as ConstrainFn);
+            ffi::class_replaceMethod(
+                class as *const AnyClass as *mut AnyClass,
+                selector,
+                imp,
+                types,
+            );
+            log::info!("constrain override installed on GPUIPanel");
+        });
+    }
+}
