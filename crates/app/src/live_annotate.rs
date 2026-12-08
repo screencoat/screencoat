@@ -111,8 +111,9 @@ pub struct LiveSession {
     edit_log: Vec<Vec<DisplayId>>,
     /// Who had the keyboard before Drawing took it.
     focus_target: Option<FocusTarget>,
-    /// Scroll capture is running: Drawing is refused.
-    drawing_blocked: bool,
+    /// Scroll capture is running: Drawing is refused, and on Windows the
+    /// canvases are kept out of the stitched frames.
+    scroll_capture: bool,
     reconcile_generation: u64,
     closed: bool,
     _subscriptions: Vec<Subscription>,
@@ -150,7 +151,7 @@ impl LiveSession {
             toolbar: None,
             edit_log: Vec::new(),
             focus_target: None,
-            drawing_blocked: false,
+            scroll_capture: false,
             reconcile_generation: 0,
             closed: false,
             _subscriptions: subscriptions,
@@ -185,20 +186,8 @@ impl LiveSession {
         self.mode
     }
 
-    pub fn tool(&self) -> Tool {
-        self.tool
-    }
-
     pub fn style(&self) -> Style {
         Style::from_config(self.defaults.get(self.tool.key()))
-    }
-
-    pub fn defaults(&self) -> &AnnotationConfig {
-        &self.defaults
-    }
-
-    pub fn is_closed(&self) -> bool {
-        self.closed
     }
 
     /// The hotkey and the tray: Drawing ↔ PassThrough. Never closes.
@@ -207,7 +196,7 @@ impl LiveSession {
     }
 
     pub fn set_mode(&mut self, mode: LiveMode, cx: &mut Context<Self>) {
-        let mode = if self.drawing_blocked {
+        let mode = if self.scroll_capture {
             LiveMode::PassThrough
         } else {
             mode
@@ -241,12 +230,85 @@ impl LiveSession {
     }
 
     /// Scroll capture forces pass-through and refuses Drawing until it ends.
-    pub fn set_drawing_blocked(&mut self, blocked: bool, cx: &mut Context<Self>) {
-        self.drawing_blocked = blocked;
-        if blocked {
+    /// The strokes would otherwise be stitched into the long image: macOS
+    /// already leaves SnapIt's windows out of scroll frames, Windows needs the
+    /// canvases excluded from capture for the duration (which also hides them
+    /// from OBS meanwhile).
+    pub fn set_scroll_capture(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.scroll_capture == active {
+            return;
+        }
+        self.scroll_capture = active;
+        log::info!("live annotation: scroll capture {active}");
+        for slot in &self.canvases {
+            slot.window
+                .update(cx, |_, window, _| set_canvas_excluded(window, active))
+                .ok();
+        }
+        if active {
             self.set_mode(LiveMode::PassThrough, cx);
         }
         cx.notify();
+    }
+
+    /// Run `f` once every canvas has presented its current content, e.g. a
+    /// committed text without its caret, before a screenshot freezes the
+    /// screen. A canvas that never presents (hidden, closing) cannot hold the
+    /// capture back for more than a moment.
+    pub fn when_presented(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut App) + 'static) {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        const FALLBACK: Duration = Duration::from_millis(250);
+        let pending = Rc::new(Cell::new(self.canvases.len()));
+        let f = Rc::new(RefCell::new(Some(f)));
+        let run = {
+            let f = f.clone();
+            move |cx: &mut App| {
+                let f = f.borrow_mut().take();
+                if let Some(f) = f {
+                    f(cx);
+                }
+            }
+        };
+        if self.canvases.is_empty() {
+            cx.defer(run);
+            return;
+        }
+        for slot in &self.canvases {
+            let pending = pending.clone();
+            let run = run.clone();
+            slot.window
+                .update(cx, |_, window, cx| {
+                    native_window::after_presented_frame(window, cx, move |_, cx| {
+                        pending.set(pending.get().saturating_sub(1));
+                        if pending.get() == 0 {
+                            run(cx);
+                        }
+                    });
+                })
+                .ok();
+        }
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            cx.background_executor().timer(FALLBACK).await;
+            cx.update(|cx| run(cx));
+        })
+        .detach();
+    }
+
+    /// macOS: keep the toolbar out of the frozen screenshot. Windows keeps it
+    /// out of every capture already (`WDA_EXCLUDEFROMCAPTURE`).
+    pub fn set_toolbar_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if let Some(toolbar) = self.toolbar {
+            toolbar
+                .update(cx, |_, window, _| {
+                    native_window::macos::set_alpha(window, if hidden { 0.0 } else { 1.0 })
+                })
+                .ok();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (hidden, cx);
     }
 
     /// Before a screenshot: commit drafts and end gestures (no caret or
@@ -615,9 +677,13 @@ fn open_canvas(
     layer: Option<Layer>,
     cx: &mut App,
 ) {
-    let (tool, defaults) = {
+    let (tool, defaults, excluded) = {
         let session = session.read(cx);
-        (session.tool, session.defaults.clone())
+        (
+            session.tool,
+            session.defaults.clone(),
+            session.scroll_capture,
+        )
     };
     let layer = layer.unwrap_or_else(|| Layer::draw_only(defaults.clone()));
     let options = WindowOptions {
@@ -654,6 +720,9 @@ fn open_canvas(
         .update(cx, |_, window, cx| {
             native_window::remove_window_border(window);
             native_window::set_click_through(window, true);
+            if excluded {
+                set_canvas_excluded(window, true);
+            }
             #[cfg(target_os = "macos")]
             {
                 use crate::native_window::{level, macos};
@@ -684,6 +753,16 @@ fn open_canvas(
         window
             .update(cx, |_, window, _| native_window::close_window(window))
             .ok();
+    }
+}
+
+/// Windows: keep a canvas out of captures while scroll capture stitches
+/// frames. Canvases are content otherwise and must never stay excluded.
+fn set_canvas_excluded(window: &mut Window, excluded: bool) {
+    if excluded {
+        native_window::exclude_from_capture(window);
+    } else {
+        native_window::include_in_capture(window);
     }
 }
 

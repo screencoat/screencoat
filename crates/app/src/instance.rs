@@ -1,6 +1,7 @@
 //! One process per data directory. A second launch would add a duplicate tray
 //! icon and fail to register the same global hotkeys, so it exits after handing
-//! any requested action (`--capture` / `--settings` / `--history`) to the owner.
+//! any requested action (`--capture` / `--draw` / `--settings` / `--history`)
+//! to the owner.
 //!
 //! The hand-off uses a request file next to the lock rather than a socket: it
 //! needs no port, no listener thread, and works the same on macOS and Windows.
@@ -29,6 +30,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchRequest {
     Capture,
+    /// Same as the live drawing hotkey: start it, or switch its mode (handy
+    /// for a Stream Deck button).
+    Draw,
     Settings,
     History,
 }
@@ -39,6 +43,7 @@ impl LaunchRequest {
     pub(crate) fn from_args(args: &[String]) -> Option<Self> {
         args.iter().find_map(|arg| match arg.as_str() {
             "--capture" => Some(Self::Capture),
+            "--draw" => Some(Self::Draw),
             "--settings" => Some(Self::Settings),
             "--history" => Some(Self::History),
             _ => None,
@@ -48,6 +53,7 @@ impl LaunchRequest {
     fn as_str(self) -> &'static str {
         match self {
             Self::Capture => "capture",
+            Self::Draw => "draw",
             Self::Settings => "settings",
             Self::History => "history",
         }
@@ -56,6 +62,7 @@ impl LaunchRequest {
     fn parse(text: &str) -> Option<Self> {
         match text {
             "capture" => Some(Self::Capture),
+            "draw" => Some(Self::Draw),
             "settings" => Some(Self::Settings),
             "history" => Some(Self::History),
             _ => None,
@@ -180,6 +187,8 @@ pub(crate) fn dispatch(request: LaunchRequest, cx: &mut App) {
         LaunchRequest::Capture => Controller::global(cx).update(cx, |controller, cx| {
             controller.start_capture(CaptureIntent::Choose, cx)
         }),
+        LaunchRequest::Draw => Controller::global(cx)
+            .update(cx, |controller, cx| controller.toggle_live_annotation(cx)),
         LaunchRequest::Settings => Controller::global(cx).update(cx, |controller, cx| {
             controller.open_panel(Panel::Settings, cx)
         }),
@@ -236,6 +245,10 @@ mod tests {
             LaunchRequest::from_args(&args(&["--capture", "--settings"])),
             Some(LaunchRequest::Capture),
             "the first recognised flag wins"
+        );
+        assert_eq!(
+            LaunchRequest::from_args(&args(&["--draw"])),
+            Some(LaunchRequest::Draw)
         );
     }
 
@@ -319,6 +332,7 @@ mod tests {
         let dir = request_path(&dirs);
         for request in [
             LaunchRequest::Capture,
+            LaunchRequest::Draw,
             LaunchRequest::Settings,
             LaunchRequest::History,
         ] {

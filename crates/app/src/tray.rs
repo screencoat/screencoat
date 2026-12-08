@@ -25,6 +25,8 @@ enum TrayCommand {
     Animation,
     Video,
     Ocr,
+    /// Start live screen drawing, or stop it while it runs.
+    LiveAnnotation,
     Pin,
     History,
     Settings,
@@ -33,12 +35,13 @@ enum TrayCommand {
 }
 
 impl TrayCommand {
-    const ITEMS: [(Self, &'static str); 10] = [
+    const ITEMS: [(Self, &'static str); 11] = [
         (Self::Screenshot, "screenshot"),
         (Self::Scroll, "scroll"),
         (Self::Animation, "animation"),
         (Self::Video, "video"),
         (Self::Ocr, "ocr"),
+        (Self::LiveAnnotation, "live-annotation"),
         (Self::Pin, "pin"),
         (Self::History, "history"),
         (Self::Settings, "settings"),
@@ -46,12 +49,13 @@ impl TrayCommand {
         (Self::Quit, "quit"),
     ];
 
-    const TOP_LEVEL: [Self; 10] = [
+    const TOP_LEVEL: [Self; 11] = [
         Self::Screenshot,
         Self::Scroll,
         Self::Animation,
         Self::Video,
         Self::Ocr,
+        Self::LiveAnnotation,
         Self::Pin,
         Self::History,
         Self::Settings,
@@ -73,6 +77,7 @@ impl TrayCommand {
             Self::Animation => t!("action.gif").to_string(),
             Self::Video => t!("action.video").to_string(),
             Self::Ocr => t!("action.ocr").to_string(),
+            Self::LiveAnnotation => t!("action.live_annotation").to_string(),
             Self::Pin => t!("action.pin").to_string(),
             Self::History => t!("action.history").to_string(),
             Self::Settings => t!("action.settings").to_string(),
@@ -88,6 +93,7 @@ impl TrayCommand {
             Self::Animation => Some(HotkeyAction::Gif),
             Self::Video => Some(HotkeyAction::Video),
             Self::Ocr => Some(HotkeyAction::Ocr),
+            Self::LiveAnnotation => Some(HotkeyAction::LiveAnnotation),
             _ => None,
         }
     }
@@ -100,6 +106,8 @@ struct TrayService {
     _icon: TrayIcon,
     /// Every entry, so the menu can be re-labelled after a settings change.
     items: Vec<(TrayCommand, MenuItem)>,
+    /// Live drawing is running: its entry reads "Stop Drawing on Screen".
+    live_annotation: bool,
 }
 
 impl Global for TrayService {}
@@ -111,11 +119,25 @@ pub fn refresh(cx: &App) {
     };
     let hotkeys = &AppSettings::get(cx).hotkeys;
     for (command, item) in &service.items {
-        item.set_text(item_text(*command, hotkeys));
+        item.set_text(item_text(*command, hotkeys, service.live_annotation));
     }
 }
 
-fn item_text(command: TrayCommand, hotkeys: &Hotkeys) -> String {
+/// Switch the live drawing entry between start and stop. The controller
+/// reports the state; the tray never reads it back.
+pub fn set_live_annotation(active: bool, cx: &mut App) {
+    if !cx.has_global::<TrayService>() {
+        return;
+    }
+    let service = cx.global_mut::<TrayService>();
+    service.live_annotation = active;
+    refresh(cx);
+}
+
+fn item_text(command: TrayCommand, hotkeys: &Hotkeys, live_annotation: bool) -> String {
+    if command == TrayCommand::LiveAnnotation && live_annotation {
+        return t!("action.live_annotation_stop").to_string();
+    }
     match command.hotkey_action() {
         Some(action) => menu_label(action, action.binding(hotkeys)),
         None => command.label(),
@@ -140,7 +162,11 @@ pub fn init(cx: &mut App) {
         let hotkeys = AppSettings::get(cx).hotkeys.clone();
         match attach(&hotkeys) {
             Ok((icon, items)) => {
-                cx.set_global(TrayService { _icon: icon, items });
+                cx.set_global(TrayService {
+                    _icon: icon,
+                    items,
+                    live_annotation: false,
+                });
                 log::info!("tray icon ready");
             }
             Err(err) => log::error!("tray icon unavailable: {err:#}"),
@@ -178,6 +204,13 @@ fn handle(command: TrayCommand, cx: &mut App) {
         TrayCommand::Ocr => Controller::global(cx).update(cx, |controller, cx| {
             controller.start_capture(CaptureIntent::Recognize, cx)
         }),
+        TrayCommand::LiveAnnotation => Controller::global(cx).update(cx, |controller, cx| {
+            if controller.is_live_annotating() {
+                controller.stop_live_annotation(cx)
+            } else {
+                controller.toggle_live_annotation(cx)
+            }
+        }),
         TrayCommand::Pin => {
             Controller::global(cx).update(cx, |controller, cx| controller.pin_last(cx))
         }
@@ -205,7 +238,7 @@ fn attach(hotkeys: &Hotkeys) -> Result<BuiltTray> {
             .iter()
             .find_map(|(candidate, id)| (*candidate == command).then_some(*id))
             .expect("top-level tray command has an id");
-        let item = MenuItem::with_id(id, item_text(command, hotkeys), true, None);
+        let item = MenuItem::with_id(id, item_text(command, hotkeys, false), true, None);
         items.push((command, item.clone()));
         menu.append(&item).context("failed to build tray menu")?;
     }
@@ -286,6 +319,27 @@ mod tests {
         );
         assert_eq!(TrayCommand::from_id("gif"), None);
         assert_eq!(TrayCommand::from_id("apng"), None);
+    }
+
+    #[test]
+    fn live_label_switches_with_state() {
+        let hotkeys = Hotkeys::default();
+        let start = item_text(TrayCommand::LiveAnnotation, &hotkeys, false);
+        assert!(start.starts_with(&HotkeyAction::LiveAnnotation.label()));
+        assert!(start.contains(&hotkey::label(&hotkeys.live_annotation)));
+        assert_eq!(
+            item_text(TrayCommand::LiveAnnotation, &hotkeys, true),
+            t!("action.live_annotation_stop")
+        );
+        // Other entries ignore the live state.
+        assert_eq!(
+            item_text(TrayCommand::History, &hotkeys, true),
+            TrayCommand::History.label()
+        );
+        assert_eq!(
+            TrayCommand::from_id("live-annotation"),
+            Some(TrayCommand::LiveAnnotation)
+        );
     }
 
     #[test]

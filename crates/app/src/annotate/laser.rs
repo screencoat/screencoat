@@ -68,10 +68,6 @@ impl LaserTrails {
         self.head.is_some()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.head.is_none() && self.trails.is_empty()
-    }
-
     pub fn clear(&mut self) {
         self.trails.clear();
         self.head = None;
@@ -204,6 +200,10 @@ mod tests {
         Duration::from_millis(value)
     }
 
+    fn is_empty(trails: &LaserTrails) -> bool {
+        trails.head.is_none() && trails.trails.is_empty()
+    }
+
     #[test]
     fn points_hold_then_fade_linearly() {
         assert_eq!(opacity(Duration::ZERO), 1.0);
@@ -223,9 +223,9 @@ mod tests {
         trails.end();
         assert!(!trails.prune(start + ms(1000)), "nothing has faded yet");
         assert!(trails.prune(start + LASER_LIFETIME + ms(50)));
-        assert!(!trails.is_empty(), "the newer point is still fading");
+        assert!(!is_empty(&trails), "the newer point is still fading");
         assert!(trails.prune(start + LASER_LIFETIME + ms(150)));
-        assert!(trails.is_empty());
+        assert!(is_empty(&trails));
     }
 
     #[test]
@@ -282,7 +282,7 @@ mod tests {
     fn extend_without_a_press_is_ignored() {
         let mut trails = LaserTrails::default();
         assert!(!trails.extend([1.0, 1.0], Instant::now()));
-        assert!(trails.is_empty());
+        assert!(is_empty(&trails));
         assert!(!trails.end());
     }
 }

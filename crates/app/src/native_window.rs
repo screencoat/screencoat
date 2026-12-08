@@ -254,6 +254,19 @@ impl FocusTarget {
         }
     }
 
+    /// The macOS app to hand focus back to, in the form the capture overlay
+    /// keeps it (`None` on other platforms).
+    pub(crate) fn pid(self) -> Option<i32> {
+        #[cfg(target_os = "macos")]
+        {
+            Some(self.pid)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
     /// Hand focus back. Only works while SnapIt is in the foreground, which it
     /// is whenever it took the focus in the first place.
     pub(crate) fn restore(self) {
@@ -368,11 +381,13 @@ pub(crate) mod win {
         Some(handle.hwnd.get() as *mut std::ffi::c_void)
     }
 
-    /// Toggle hit-test pass-through. The window is made layered (fully opaque
-    /// layer alpha, so DirectComposition content shows unchanged) because only
-    /// layered windows honour `WS_EX_TRANSPARENT` for hit-testing. `activate`
-    /// keeps the old interactive hand-off, which activates through the frame
-    /// change.
+    /// Toggle hit-test pass-through. Only layered windows honour
+    /// `WS_EX_TRANSPARENT` for hit-testing, so pass-through adds
+    /// `WS_EX_LAYERED` with a fully opaque layer alpha (DirectComposition
+    /// content shows unchanged). Taking the pointer back drops the layered
+    /// style as well: a plain window takes every click, while a layered one
+    /// may let clicks on its transparent pixels fall through. `activate` keeps
+    /// the old interactive hand-off, which activates through the frame change.
     pub fn set_pass_through(window: &mut Window, pass_through: bool, activate: bool) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SWP_FRAMECHANGED, SWP_NOACTIVATE,
@@ -383,21 +398,16 @@ pub(crate) mod win {
         let Some(hwnd) = hwnd(window) else {
             return;
         };
-        let pass = (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as isize;
+        let pass = (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) as isize;
         unsafe {
             let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            if style & WS_EX_LAYERED as isize == 0 {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as isize);
+            if pass_through {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | pass);
                 // A layered window stays invisible until its attributes are set.
                 SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
-            }
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let next = if pass_through {
-                style | pass
             } else {
-                style & !pass
-            };
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !pass);
+            }
             let mut flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
             if pass_through || !activate {
                 flags |= SWP_NOACTIVATE;
@@ -747,13 +757,6 @@ pub(crate) mod macos {
             }
             log::info!("live annotation: toolbar style mask {mask:#x} -> nonactivating");
         }
-    }
-
-    /// The window server number, which ScreenCaptureKit reports as `windowID`.
-    pub fn window_number(window: &Window) -> Option<u32> {
-        let native_window = native_window(window)?;
-        let number: isize = unsafe { msg_send![native_window, windowNumber] };
-        u32::try_from(number).ok().filter(|number| *number > 0)
     }
 
     /// Resign activation so the next app in line gets the keyboard back.

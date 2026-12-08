@@ -203,6 +203,7 @@ fn main() {
             Some(instance::LaunchRequest::Capture) => {
                 controller.start_capture(CaptureIntent::Choose, cx)
             }
+            Some(instance::LaunchRequest::Draw) => controller.toggle_live_annotation(cx),
             Some(instance::LaunchRequest::Settings) => controller.open_panel(Panel::Settings, cx),
             Some(instance::LaunchRequest::History) => controller.open_panel(Panel::History, cx),
             None => controller.check_permissions_on_launch(!background, cx),
