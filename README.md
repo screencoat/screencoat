@@ -5,7 +5,7 @@
 <h1 align="center">SnapIt</h1>
 
 <p align="center">
-  <a href="https://github.com/jarven97/snapit/releases/latest"><img src="https://img.shields.io/github/v/release/jarven97/snapit?sort=semver" alt="Release"></a>
+  <a href="https://github.com/screencoat/snapit/releases/latest"><img src="https://img.shields.io/github/v/release/screencoat/snapit?sort=semver" alt="Release"></a>
 </p>
 
 SnapIt is a native screenshot tool for macOS and Windows, written in Rust with [gpui-kit](https://github.com/longbridge/gpui-kit) (Zed's GPUI) — no Electron, no WebView. It lives in the tray with no main window or launcher: a global shortcut freezes every display, and the overlay lets you copy, save, pin, recognize text or record a GIF / APNG / MP4 from the selection.
@@ -44,7 +44,7 @@ SnapIt is a native screenshot tool for macOS and Windows, written in Rust with [
 
 ## Download and install
 
-Download the file for your platform from [GitHub Releases](https://github.com/jarven97/snapit/releases/latest) (`<version>` is the version number):
+Download the file for your platform from [GitHub Releases](https://github.com/screencoat/snapit/releases/latest) (`<version>` is the version number):
 
 | Platform | File |
 | --- | --- |
@@ -449,10 +449,10 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) first checks the tag against the `Cargo.toml` version, then builds four targets:
+[`.github/workflows/release.yml`](.github/workflows/release.yml) first checks the tag against the `Cargo.toml` version on Linux, then tests and builds four targets, with one job per OS:
 
-- macOS arm64 and macOS Intel (`macos-latest`, cross-compiled, deployment target 13.0)
-- Windows x64 and Windows ARM64 (`windows-latest`, cross-compiled)
+- macOS arm64 and macOS Intel (one `macos-latest` job; Intel is cross-compiled; deployment target 13.0)
+- Windows x64 and Windows ARM64 (one `windows-latest` job; ARM64 is cross-compiled)
 
 Uploaded files:
 
@@ -463,7 +463,7 @@ Uploaded files:
 | Windows x64 | `SnapIt-<version>-windows-x86_64-setup.exe` |
 | Windows ARM64 | `SnapIt-<version>-windows-aarch64-setup.exe` |
 
-The release job also generates `SHA256SUMS.txt` and the `latest.json` update manifest (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers), then creates a GitHub Release with automatically generated notes. Tags containing `-` (for example `v0.2.0-beta.1`) become pre-releases, which the app can still find. You can also run `workflow_dispatch` for an **existing** tag from the Actions page; do not release from an untagged branch.
+macOS and Windows are independent: each one's packages are published as soon as they are built, without waiting for the other. The first to finish creates the GitHub Release with automatically generated notes. Each one then regenerates `SHA256SUMS.txt` and the `latest.json` update manifest from every package published so far (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers). If one OS fails, re-run its jobs and its packages join the same release. Until a platform's package is there, the app's automatic update check stays quiet on that platform. Tags containing `-` (for example `v0.2.0-beta.1`) become pre-releases, which the app can still find. You can also run `workflow_dispatch` for an **existing** tag from the Actions page; do not release from an untagged branch. Run it with the tag left empty for a dry run of the selected branch: it builds and checks everything and keeps the packages as workflow artifacts, but publishes nothing.
 
 `.github/workflows/ci.yml` runs on pull requests and on pushes to `main`, in two stages. First, clippy checks the macOS target on Linux. Then `cargo test --locked` runs on macOS and Windows, along with clippy on Windows. CI uses the 1.99.1 pin from `rust-toolchain.toml`; **do not change it to `stable`**.
 
@@ -499,7 +499,7 @@ Model lookup order: the `SNAPIT_OCR_MODELS` environment variable → `models/` n
 ## Credits and license
 
 - The UI is built on [gpui](https://www.gpui.rs/) and [gpui-kit](https://github.com/longbridge/gpui-kit) (pinned to `0.11.0`, which tracks GPUI `gpui-pre` 0.3.14), both Apache-2.0.
-- Capture uses [xcap](https://github.com/nashaofu/xcap); recording uses the [SnapIt fork](https://github.com/jarven97/xcap) pulled in as a submodule (ScreenCaptureKit on macOS, plus region capture, frame-rate cap, timestamps, cursor, own-window exclusion and `OutputSize` hints). GIF encoding uses [gif](https://github.com/image-rs/image-gif) with [color_quant](https://crates.io/crates/color_quant) for a shared palette, table-driven quantization and dirty-rectangle frames; APNG reuses the PNG dependency for lossless RGBA8 animation. SnapIt requests `OutputSize::Native` physical pixels by default; callers that need lower encoding cost can explicitly choose logical size or the integer box-mean CPU downscale instead of a general resize filter. MP4 goes through the system hardware encoder on macOS and Windows (AVFoundation / Media Foundation).
+- Capture uses [xcap](https://github.com/nashaofu/xcap); recording uses the [SnapIt fork](https://github.com/screencoat/xcap) (from [jarven97/xcap](https://github.com/jarven97/xcap)) pulled in as a submodule (ScreenCaptureKit on macOS, plus region capture, frame-rate cap, timestamps, cursor, own-window exclusion and `OutputSize` hints). GIF encoding uses [gif](https://github.com/image-rs/image-gif) with [color_quant](https://crates.io/crates/color_quant) for a shared palette, table-driven quantization and dirty-rectangle frames; APNG reuses the PNG dependency for lossless RGBA8 animation. SnapIt requests `OutputSize::Native` physical pixels by default; callers that need lower encoding cost can explicitly choose logical size or the integer box-mean CPU downscale instead of a general resize filter. MP4 goes through the system hardware encoder on macOS and Windows (AVFoundation / Media Foundation).
 - Pure-Rust OCR uses [ocrs](https://github.com/robertknight/ocrs).
 - Annotation baking uses [tiny-skia](https://github.com/RazrFalcon/tiny-skia); text bitmaps use [fontdue](https://github.com/mooman219/fontdue).
 - The tray, global shortcuts and launch at login use [tray-icon](https://github.com/tauri-apps/tray-icon), [global-hotkey](https://github.com/tauri-apps/global-hotkey) and [auto-launch](https://github.com/zzzgydi/auto-launch).

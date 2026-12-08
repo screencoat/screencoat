@@ -1,19 +1,31 @@
 name: Release
 
 # Push a tag matching [workspace.package] version, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
-# workflow_dispatch rebuilds an existing tag. Shape follows SwitchHostsLite: prepare → 4-target
-# matrix → latest.json + GitHub Release. macOS zip/DMG: ditto + hdiutil ULMO with an
-# /Applications symlink. Windows: NSIS all-users setup.exe (scripts/windows/snapit.nsi).
-# Developer ID / notarytool / stapler run when those secrets are set; otherwise ad-hoc, do not fail.
-# Do not float the rust-toolchain.toml pin (1.99.1).
+# workflow_dispatch with a tag rebuilds and publishes that existing tag. Without
+# a tag it is a dry run of the branch it was started on: everything is built
+# and checked and the packages are kept as workflow artifacts, but no release
+# is published.
+#
+# Shape: a Linux check (version, release scripts, macOS clippy) → one job per
+# OS that tests, then builds and packages every target of that OS → one
+# publish job per OS. The OSes are independent: each one's packages are
+# published as soon as they are ready, and latest.json grows with them. One
+# job per OS keeps the release to a single macOS runner (they are often
+# scarce), and the x86_64 macOS build reuses the host build scripts and proc
+# macros of the aarch64 one.
+# macOS zip/DMG: ditto + hdiutil ULMO with an /Applications symlink. Windows:
+# NSIS all-users setup.exe (scripts/windows/snapit.nsi). Developer ID /
+# notarytool / stapler run when those secrets are set; otherwise ad-hoc, do not
+# fail. Do not float the rust-toolchain.toml pin (1.99.1).
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and publish, e.g. v0.1.0"
-        required: true
+        description: "Existing tag to build and publish, e.g. v0.1.0. Leave empty for a dry run of the selected branch: it builds everything and publishes nothing."
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -24,42 +36,58 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # As in CI, so the tests restore main's CI caches.
+  CARGO_PROFILE_DEV_DEBUG: 0
   TAG: ${{ inputs.tag || github.ref_name }}
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
 
 jobs:
-  quality:
-    name: Tests, clippy and release scripts (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  # Linux, cheap and always available: a tag that does not match the version
+  # or a broken release script fails here, before the macOS and Windows
+  # runners start.
+  check:
+    name: Version, release scripts, macOS clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          # Empty for a tag push or a dry run: the ref that started the run.
+          ref: ${{ inputs.tag }}
           submodules: recursive
 
-      - name: Toolchain
-        shell: bash
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: aarch64-apple-darwin
+          cache-key: check
+          save-cache: false
+
+      - name: Tag matches Cargo.toml
+        id: version
         run: |
-          rustup toolchain install
-          rustup component add clippy
-          rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Tests
-        run: cargo test --locked --workspace
-
-      - name: Test xcap
-        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
-
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+          version="$(cargo metadata --format-version 1 --no-deps | python3 -c '
+          import json, sys
+          metadata = json.load(sys.stdin)
+          packages = [p for p in metadata["packages"] if p["name"] == "snapit"]
+          if len(packages) != 1:
+              raise SystemExit("cargo metadata did not return exactly one snapit package")
+          print(packages[0]["version"])
+          ')"
+          if [[ -z "$version" ]]; then
+            echo "::error::Could not read the snapit version from Cargo.toml"
+            exit 1
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "Dry run of $TAG: version $version, the tag check is skipped"
+          elif [[ "$TAG" != "v$version" ]]; then
+            echo "::error::Tag $TAG does not match the Cargo.toml version $version (expected v$version)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Release script syntax and version failure tests
-        if: runner.os == 'macOS'
         run: |
           for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
             bash -n "$script"
@@ -124,218 +152,181 @@ jobs:
               raise SystemExit(f"bad release asset keys: {sorted(assets)}")
           PY
 
-  prepare:
-    name: Check version
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.TAG }}
-          submodules: recursive
+      - uses: ./.github/actions/clippy-macos
 
-      - name: Tag matches Cargo.toml
-        id: version
-        run: |
-          version="$(cargo metadata --format-version 1 --no-deps | python3 -c '
-          import json, sys
-          metadata = json.load(sys.stdin)
-          packages = [p for p in metadata["packages"] if p["name"] == "snapit"]
-          if len(packages) != 1:
-              raise SystemExit("cargo metadata did not return exactly one snapit package")
-          print(packages[0]["version"])
-          ')"
-          if [[ -z "$version" || "$TAG" != "v$version" ]]; then
-            echo "::error::Tag $TAG does not match the Cargo.toml version $version (expected v$version)"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-  build:
-    name: Build ${{ matrix.key }}
-    needs: [prepare, quality]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # macos-latest, the same label as SwitchHostsLite. Intel is cross-compiled
-          # because Intel runners are retired.
-          - key: macos-aarch64
-            os: macos-latest
-            target: aarch64-apple-darwin
-          - key: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
-          - key: windows-x86_64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-          # Cross-compiled on x64: gpui's shaders are compiled by the host's fxc.
-          - key: windows-aarch64
-            os: windows-latest
-            target: aarch64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
+  # One macOS runner for everything macOS: tests, then aarch64, then x86_64
+  # (cross-compiled, as Intel runners are retired). macos-latest is the same
+  # label as SwitchHostsLite.
+  macos:
+    name: macOS (tests, aarch64 and x86_64 packages)
+    needs: check
+    runs-on: macos-latest
+    timeout-minutes: 120
     env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      NAME: SnapIt-${{ needs.prepare.outputs.version }}-${{ matrix.key }}
-      # The updater checks the releases of the repository it was built from.
-      SNAPIT_UPDATE_REPO: ${{ github.repository }}
-      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      VERSION: ${{ needs.check.outputs.version }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ inputs.tag }}
           submodules: recursive
 
-      # Install the pin in rust-toolchain.toml (currently 1.99.1). Never `stable`.
-      - name: Toolchain
-        run: |
-          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | head -n 1)"
-          echo "rust-toolchain.toml channel=$channel"
-          rustup toolchain install "$channel"
-          rustup target add ${{ matrix.target }}
-          rustc --version
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-rust
         with:
-          key: ${{ matrix.target }}
+          targets: x86_64-apple-darwin
+          cache-key: test
+          save-cache: false
 
-      - name: Build
-        if: runner.os != 'macOS'
-        run: cargo build --release --locked --target ${{ matrix.target }} -p snapit
+      - name: Tests
+        run: cargo test --locked --workspace
 
-      # ---- macOS ---------------------------------------------------------
-      - name: Bundle app
-        if: runner.os == 'macOS'
-        run: scripts/bundle-macos.sh --target ${{ matrix.target }} --out dist
+      - name: Test xcap
+        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
 
-      # Same secret names as SwitchHostsLite. Empty on forks / unset repos → ad-hoc DMG.
-      # SwitchHostsLite keeps this block commented in YAML; SnapIt runs it from
-      # package-macos.sh so missing secrets skip signing instead of failing.
-      - name: Package macOS
-        if: runner.os == 'macOS'
+      # bundle-macos.sh builds the release binary for --target. Same secret
+      # names as SwitchHostsLite. Empty on forks / unset repos → ad-hoc DMG:
+      # package-macos.sh skips signing instead of failing.
+      - name: Build and package
         env:
+          # The updater checks the releases of the repository it was built from.
+          SNAPIT_UPDATE_REPO: ${{ github.repository }}
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
           MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: scripts/package-macos.sh --app dist/SnapIt.app --out out --name "$NAME"
-
-      # ---- Windows -------------------------------------------------------
-      # The windows-latest image no longer ships NSIS; Chocolatey's makensis is
-      # installed before the bundler looks for it.
-      - name: Install NSIS
-        if: runner.os == 'Windows'
-        run: choco install nsis -y --no-progress
-
-      # Optional: Authenticode signing so SmartScreen warns less. Needs
-      # WINDOWS_CERTIFICATE (base64 .pfx) and WINDOWS_CERTIFICATE_PASSWORD.
-      # - name: Sign exe
-      #   if: runner.os == 'Windows'
-      #   shell: pwsh
-      #   env:
-      #     WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-      #     WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-      #   run: |
-      #     $pfx = "$env:RUNNER_TEMP\cert.pfx"
-      #     [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-      #     $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
-      #     & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\${{ matrix.target }}\release\snapit.exe"
-
-      # Stages dist/windows/SnapIt/SnapIt.exe and writes
-      # out/SnapIt-<version>-windows-<arch>-setup.exe.
-      - name: Package Windows
-        if: runner.os == 'Windows'
         run: |
-          scripts/bundle-windows.sh \
-            --bin "target/${{ matrix.target }}/release/snapit.exe" \
-            --target "${{ matrix.target }}" \
-            --out dist/windows --setup-out out
+          for arch in aarch64 x86_64; do
+            echo "::group::macos-$arch"
+            scripts/bundle-macos.sh --target "$arch-apple-darwin" --out dist
+            scripts/package-macos.sh --app dist/SnapIt.app --out out --name "SnapIt-$VERSION-macos-$arch"
+            echo "::endgroup::"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.key }}
+          name: macos
           # Do not upload the unpacked SnapIt.app directory as a release asset.
           path: |
             out/*.zip
             out/*.dmg
-            out/*.exe
           if-no-files-found: error
 
-  release:
-    name: Publish release
-    needs: [prepare, quality, build]
-    runs-on: ubuntu-latest
+  # One Windows runner: tests and clippy, then x86_64 and aarch64
+  # (cross-compiled on x64: gpui's shaders are compiled by the host's fxc).
+  windows:
+    name: Windows (tests, x86_64 and aarch64 setups)
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 120
     env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ inputs.tag }}
           submodules: recursive
 
-      # Keep build artifacts out of the checked-out `assets/` directory: that
-      # directory holds the app icons, and `files: assets/*` would publish them
-      # as release downloads. `dist/` exists only in this job.
-      - uses: actions/download-artifact@v8
+      - uses: ./.github/actions/setup-rust
         with:
-          path: dist
-          merge-multiple: true
+          targets: aarch64-pc-windows-msvc
+          cache-key: test
+          save-cache: false
 
-      - name: Release notes
+      - name: Tests
+        run: cargo test --locked --workspace
+
+      - name: Test xcap
+        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # The windows-latest image no longer ships NSIS; Chocolatey's makensis is
+      # installed before the bundler looks for it.
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
+      # Optional: Authenticode signing so SmartScreen warns less. Needs
+      # WINDOWS_CERTIFICATE (base64 .pfx) and WINDOWS_CERTIFICATE_PASSWORD, and
+      # signtool run on each target/<target>/release/snapit.exe between the
+      # build and the bundle below:
+      #   $pfx = "$env:RUNNER_TEMP\cert.pfx"
+      #   [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+      #   $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+      #   & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\<target>\release\snapit.exe"
+
+      # Stages dist/windows/SnapIt/SnapIt.exe and writes
+      # out/SnapIt-<version>-windows-<arch>-setup.exe for each arch.
+      - name: Build and package
+        env:
+          # The updater checks the releases of the repository it was built from.
+          SNAPIT_UPDATE_REPO: ${{ github.repository }}
         run: |
-          gh api "repos/${{ github.repository }}/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
-          cat notes.md
+          for arch in x86_64 aarch64; do
+            target="$arch-pc-windows-msvc"
+            echo "::group::windows-$arch"
+            cargo build --release --locked --target "$target" -p snapit
+            scripts/bundle-windows.sh \
+              --bin "target/$target/release/snapit.exe" \
+              --target "$target" \
+              --out dist/windows --setup-out out
+            echo "::endgroup::"
+          done
 
-      - name: latest.json and SHA256SUMS.txt
-        run: |
-          python3 scripts/release-manifest.py --dir dist --version "$VERSION" --tag "$TAG" \
-            --repo "${{ github.repository }}" --notes-file notes.md
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib
-          version = os.environ["VERSION"]
-          expected = {
-              "macos-aarch64": "macos-aarch64.zip",
-              "macos-aarch64-dmg": "macos-aarch64.dmg",
-              "macos-x86_64": "macos-x86_64.zip",
-              "macos-x86_64-dmg": "macos-x86_64.dmg",
-              "windows-x86_64": "windows-x86_64-setup.exe",
-              "windows-aarch64": "windows-aarch64-setup.exe",
-          }
-          assets = json.loads(pathlib.Path("dist/latest.json").read_text())["assets"]
-          if set(assets) != set(expected):
-              raise SystemExit(f"incomplete release asset keys: {sorted(assets)}")
-          for key, suffix in expected.items():
-              name = f"SnapIt-{version}-{suffix}"
-              path = pathlib.Path("dist") / name
-              asset = assets[key]
-              if not path.is_file() or path.stat().st_size == 0:
-                  raise SystemExit(f"missing or empty release asset: {name}")
-              if not asset["url"].endswith("/" + name) or asset["size"] != path.stat().st_size:
-                  raise SystemExit(f"bad manifest entry for {name}")
-              with path.open("rb") as f:
-                  checksum = hashlib.file_digest(f, "sha256").hexdigest()
-              if asset["sha256"] != checksum:
-                  raise SystemExit(f"bad checksum for {name}")
-          PY
-          cat dist/latest.json dist/SHA256SUMS.txt
-          ls -l dist
-
-      # Pre-releases are marked so GitHub does not call them "latest", but the
-      # updater lists releases itself and includes them, so a beta build can
-      # move on to the next beta. The manifest names the macOS disk image
-      # `macos-<arch>-dmg`, which the updater prefers over the zip.
-      - uses: softprops/action-gh-release@v3
+      - uses: actions/upload-artifact@v7
         with:
-          tag_name: ${{ env.TAG }}
-          name: SnapIt ${{ env.VERSION }}
-          body_path: notes.md
-          prerelease: ${{ contains(env.TAG, '-') }}
-          files: dist/*
-          fail_on_unmatched_files: true
+          name: windows
+          path: out/*.exe
+          if-no-files-found: error
+
+  # Each OS publishes as soon as its own packages are ready, whatever the
+  # other OS does: the first to finish creates the release, and each one
+  # rebuilds latest.json from every package published so far. The shared
+  # concurrency group keeps the two from rewriting latest.json at once.
+  # Re-running a failed OS later adds its packages to the same release.
+  # A dry run writes and checks the manifest for its OS and publishes nothing.
+  publish-macos:
+    name: Publish macOS packages
+    needs: [check, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release-publish-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: ./.github/actions/publish-release
+        with:
+          artifact: macos
+          keys: macos-aarch64 macos-aarch64-dmg macos-x86_64 macos-x86_64-dmg
+          version: ${{ needs.check.outputs.version }}
+
+  publish-windows:
+    name: Publish Windows packages
+    needs: [check, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release-publish-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: ./.github/actions/publish-release
+        with:
+          artifact: windows
+          keys: windows-x86_64 windows-aarch64
+          version: ${{ needs.check.outputs.version }}

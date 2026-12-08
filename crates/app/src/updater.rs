@@ -2,6 +2,8 @@
 //!
 //! Every release carries a `latest.json` manifest naming one package per
 //! platform with its size and SHA-256 (see `.github/workflows/release.yml`).
+//! Each OS's packages are published as soon as they are built, so for a while
+//! a release can lack this platform's package.
 //! An update downloads that package and verifies it, then waits for the user:
 //! Windows installs the `-setup.exe` over the running app and restarts, macOS
 //! saves the disk image and leaves the installation to them. Pre-releases are
@@ -1735,7 +1737,14 @@ pub fn check(manual: bool, cx: &mut App) {
             state.checked = true;
             state.release = found;
             state.error = None;
-            let available = state.release.is_some();
+            // Each OS publishes its packages as soon as they are built, so a
+            // release can be out before this platform's package: an automatic
+            // check waits for the package instead of opening a panel that can
+            // only say it is missing. A manual check still shows the release.
+            let available = state
+                .release
+                .as_ref()
+                .is_some_and(|release| release.asset.is_some());
             cx.refresh_windows();
             // Never steal focus from a capture overlay or a running recording;
             // the release stays available from the menu and tray afterwards.
@@ -2349,6 +2358,15 @@ mod tests {
             !env!("CARGO_PKG_REPOSITORY").contains("/OWNER/")
                 || option_env!("SNAPIT_UPDATE_REPO").is_some()
         );
+    }
+
+    /// Builds made outside the release workflow (which names the repository
+    /// it runs in) check this fork's releases, not upstream's.
+    #[test]
+    fn local_builds_check_this_forks_releases() {
+        if option_env!("SNAPIT_UPDATE_REPO").is_none_or(|s| s.trim().is_empty()) {
+            assert_eq!(repo().as_deref(), Some("screencoat/snapit"));
+        }
     }
 
     #[test]
