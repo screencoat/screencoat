@@ -3,12 +3,21 @@
 //! drag of titlebar-less windows, non-activating control windows, the display
 //! under the pointer, and handing focus back to another app.
 //!
+//! Every `WindowKind::PopUp` window opens through [`open_popup`]: on Windows it
+//! moves the window until its client area is the requested rectangle (GPUI
+//! places a titlebar-less window half its bottom frame too high) and keeps it
+//! DWM-cloaked until it is in place, a control window until its first frame
+//! there is presented (GPUI shows the window before it has drawn anything).
+//!
 //! Every helper takes a GPUI `Window` and reaches the platform handle through
 //! `raw-window-handle`; all of them are no-ops when the handle is unavailable.
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui_kit::{App, Bounds, DisplayId, Pixels, Point, Size, Window};
+use gpui_kit::{
+    AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, Point, Size, Window, WindowHandle,
+    WindowOptions,
+};
 
 /// macOS window levels, lowest first. GPUI's `PopUp` default (pins, the
 /// recording bar, the scroll bar, the live drawing toolbar) sits at 101,
@@ -44,6 +53,136 @@ pub(crate) fn after_presented_frame(
     });
     #[cfg(target_os = "macos")]
     macos::request_native_display(window, _cx);
+}
+
+/// How a `WindowKind::PopUp` window goes on screen; see [`open_popup`]. Only
+/// Windows acts on it.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) struct Popup {
+    /// Names the window in the log.
+    label: &'static str,
+    reveal: PopupReveal,
+}
+
+/// When a PopUp, DWM-cloaked from its creation on, is uncloaked.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+enum PopupReveal {
+    /// Once a frame drawn at the corrected place is presented.
+    AfterFirstFrame,
+    /// Right after its origin is corrected, without waiting for a frame.
+    AfterCorrection,
+}
+
+impl Popup {
+    /// Bars, the live toolbar, the scroll preview and pins: kept off screen
+    /// (DWM-cloaked on Windows) until their first frame is drawn, so the
+    /// empty system frame never shows.
+    pub(crate) const fn control(label: &'static str) -> Self {
+        Self {
+            label,
+            reveal: PopupReveal::AfterFirstFrame,
+        }
+    }
+
+    /// Display-sized transparent layers (the selection overlay, the live
+    /// canvases): kept off screen (DWM-cloaked on Windows) only until their
+    /// origin is corrected. They may open with content (the frozen screen, a
+    /// reopened canvas's strokes), and GPUI can present it before the
+    /// correction runs; that frame moves with the window, and an undrawn
+    /// layer is transparent, so they need not wait for a frame.
+    pub(crate) const fn layer(label: &'static str) -> Self {
+        Self {
+            label,
+            reveal: PopupReveal::AfterCorrection,
+        }
+    }
+}
+
+/// What an open call returns, reduced to its window.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) trait OpenedWindow {
+    fn any_window(&self) -> AnyWindowHandle;
+}
+
+impl OpenedWindow for AnyWindowHandle {
+    fn any_window(&self) -> AnyWindowHandle {
+        *self
+    }
+}
+
+impl<V: 'static> OpenedWindow for WindowHandle<V> {
+    fn any_window(&self) -> AnyWindowHandle {
+        (*self).into()
+    }
+}
+
+/// The window and root view `gpui_kit::open_window` returns.
+impl<V> OpenedWindow for (AnyWindowHandle, Entity<V>) {
+    fn any_window(&self) -> AnyWindowHandle {
+        self.0
+    }
+}
+
+/// Open a `WindowKind::PopUp` window through `open` (`cx.open_window` or
+/// `gpui_kit::open_window`). Every PopUp opens through here.
+///
+/// On Windows, for a window opened with `show: true`:
+/// - GPUI splits the frame height evenly above and below the client area, but
+///   a titlebar-less window has no frame above it, so the client lands half
+///   the bottom frame higher than asked (4 px at 100 %). Once the window is
+///   open, a task moves it until the client area is the requested rectangle
+///   in device pixels.
+/// - GPUI shows the window before its first frame and may present one before
+///   the move, so the window is DWM-cloaked from its `WM_CREATE` on. A
+///   [`Popup::control`] window is uncloaked once a frame drawn at the
+///   corrected place has been presented, a [`Popup::layer`] right after the
+///   move (both after `REVEAL_FALLBACK` at the latest). `show` stays `true`:
+///   a window opened hidden is never painted and gets GPUI's stale placement,
+///   with focus, at its first `activate_window`.
+///
+/// Elsewhere it only calls `open`.
+pub(crate) fn open_popup<R: OpenedWindow>(
+    popup: Popup,
+    options: WindowOptions,
+    cx: &mut App,
+    open: impl FnOnce(WindowOptions, &mut App) -> anyhow::Result<R>,
+) -> anyhow::Result<R> {
+    #[cfg(target_os = "windows")]
+    {
+        use gpui_kit::{WindowBounds, WindowKind};
+
+        if options.kind != WindowKind::PopUp || !options.show {
+            return open(options, cx);
+        }
+        let requested = match options.window_bounds {
+            Some(WindowBounds::Windowed(bounds)) => Some(bounds),
+            _ => None,
+        };
+        // The display GPUI places the window on (`Window::new`).
+        let display = options
+            .display_id
+            .and_then(|id| cx.find_display(id))
+            .or_else(|| cx.primary_display())
+            .map(|display| display.id());
+        let target = requested
+            .zip(display)
+            .and_then(|(bounds, display)| win::requested_client_rect(popup.label, bounds, display));
+        let cloak = win::CloakNewWindows::install();
+        let opened = open(options, cx);
+        let cloaked = cloak.map(win::CloakNewWindows::finish).unwrap_or_default();
+        match &opened {
+            Ok(window) => win::settle_popup(popup, window.any_window(), target, cloaked, cx),
+            Err(_) => win::uncloak_strays(popup.label, &cloaked, None),
+        }
+        opened
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = popup;
+        open(options, cx)
+    }
 }
 
 /// The number ScreenCaptureKit knows this window by, for the keep-lists of
@@ -237,9 +376,7 @@ pub(crate) fn remove_window_shadow(window: &mut Window) {
 pub(crate) fn set_hit_area(window: &mut Window, area: Option<Bounds<Pixels>>) {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::Foundation::{POINT, RECT};
-        use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, SetWindowRgn};
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, SetWindowRgn};
 
         let Some(hwnd) = win::hwnd(window) else {
             return;
@@ -252,16 +389,8 @@ pub(crate) fn set_hit_area(window: &mut Window, area: Option<Bounds<Pixels>>) {
                 Some(area) => {
                     // The region is relative to the window rectangle, which
                     // includes GPUI's invisible resize borders.
-                    let mut frame = RECT {
-                        left: 0,
-                        top: 0,
-                        right: 0,
-                        bottom: 0,
-                    };
-                    let mut client = POINT { x: 0, y: 0 };
-                    GetWindowRect(hwnd, &mut frame);
-                    ClientToScreen(hwnd, &mut client);
-                    let (dx, dy) = (client.x - frame.left, client.y - frame.top);
+                    let (dx, dy) = win::Frame::measure(hwnd)
+                        .map_or((0, 0), |frame| (frame.margins.left, frame.margins.top));
                     CreateRectRgn(
                         dx + device(area.left()),
                         dy + device(area.top()),
@@ -315,53 +444,36 @@ pub(crate) fn move_and_resize(
 ) {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::Foundation::{POINT, RECT};
-        use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetClientRect, GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+            SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
         };
 
         let Some(hwnd) = win::hwnd(window) else {
             return;
         };
-        let scale = window.scale_factor();
-        let device = |value: Pixels| (value.as_f32() * scale).round() as i32;
-        let empty = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        let (mut frame, mut client) = (empty, empty);
-        let mut origin = POINT { x: 0, y: 0 };
-        let measured = unsafe {
-            GetWindowRect(hwnd, &mut frame) != 0
-                && GetClientRect(hwnd, &mut client) != 0
-                && ClientToScreen(hwnd, &mut origin) != 0
-        };
-        if !measured {
-            window.resize(size);
-            return;
-        }
         // The frame around the content: GPUI's invisible resize borders,
         // measured rather than assumed.
-        let left = origin.x - frame.left;
-        let top = origin.y - frame.top;
-        let right = frame.right - (origin.x + client.right);
-        let bottom = frame.bottom - (origin.y + client.bottom);
-        let x = origin.x + device(shift.x) - left;
-        let y = origin.y + device(shift.y) - top;
-        let width = device(size.width) + left + right;
-        let height = device(size.height) + top + bottom;
+        let Some(frame) = win::Frame::measure(hwnd) else {
+            window.resize(size);
+            return;
+        };
+        let scale = window.scale_factor();
+        let device = |value: Pixels| (value.as_f32() * scale).round() as i32;
+        let rect = frame.margins.expand(win::DeviceRect {
+            x: frame.client.x + device(shift.x),
+            y: frame.client.y + device(shift.y),
+            width: device(size.width),
+            height: device(size.height),
+        });
         let hwnd = hwnd as isize;
         cx.spawn(async move |_: &mut gpui_kit::AsyncApp| unsafe {
             SetWindowPos(
                 hwnd as _,
                 std::ptr::null_mut(),
-                x,
-                y,
-                width,
-                height,
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         })
@@ -557,7 +669,15 @@ pub fn close_window(window: &mut Window) {
 
 #[cfg(target_os = "windows")]
 pub(crate) mod win {
-    use gpui_kit::Window;
+    use std::cell::Cell;
+    use std::fmt;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+
+    use gpui_kit::{
+        AnyWindowHandle, App, AsyncApp, Bounds, DevicePixels, DisplayId, Pixels, Window,
+    };
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
     pub fn hwnd(window: &Window) -> Option<*mut std::ffi::c_void> {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -612,7 +732,6 @@ pub(crate) mod win {
         use std::collections::HashMap;
         use std::sync::{Mutex, OnceLock};
 
-        use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             CallWindowProcW, GWL_EXSTYLE, GWLP_WNDPROC, GetWindowLongPtrW, MA_NOACTIVATE,
             SetWindowLongPtrW, WM_MOUSEACTIVATE, WM_NCDESTROY, WNDPROC, WS_EX_NOACTIVATE,
@@ -679,6 +798,510 @@ pub(crate) mod win {
         unsafe {
             ReleaseCapture();
             SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        }
+    }
+
+    /// The class GPUI registers its windows under (gpui-pre-windows
+    /// `WINDOW_CLASS_NAME`); the cloak hook leaves every other window alone.
+    const GPUI_WINDOW_CLASS: &str = "Zed::Window";
+
+    /// How long a cloaked popup waits for its reveal (the correction, and for
+    /// a control window its first presented frame) before it is uncloaked
+    /// anyway.
+    const REVEAL_FALLBACK: Duration = Duration::from_millis(500);
+
+    /// Moves tried before a popup's client area is left where it is: the
+    /// second covers a DPI change that rewrote the rectangle during the first.
+    const CORRECTION_ATTEMPTS: usize = 2;
+
+    /// A rectangle in device pixels, in screen coordinates.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DeviceRect {
+        pub x: i32,
+        pub y: i32,
+        pub width: i32,
+        pub height: i32,
+    }
+
+    impl From<Bounds<DevicePixels>> for DeviceRect {
+        fn from(bounds: Bounds<DevicePixels>) -> Self {
+            Self {
+                x: bounds.origin.x.0,
+                y: bounds.origin.y.0,
+                width: bounds.size.width.0,
+                height: bounds.size.height.0,
+            }
+        }
+    }
+
+    impl DeviceRect {
+        fn same_size(self, other: Self) -> bool {
+            (self.width, self.height) == (other.width, other.height)
+        }
+    }
+
+    impl fmt::Display for DeviceRect {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "({},{} {}x{})", self.x, self.y, self.width, self.height)
+        }
+    }
+
+    /// The window frame around the client area on each side: GPUI's invisible
+    /// resize borders, none above a titlebar-less client.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Margins {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
+    }
+
+    impl Margins {
+        /// The window rectangle around a client area at `client`.
+        pub fn expand(self, client: DeviceRect) -> DeviceRect {
+            DeviceRect {
+                x: client.x - self.left,
+                y: client.y - self.top,
+                width: client.width + self.left + self.right,
+                height: client.height + self.top + self.bottom,
+            }
+        }
+    }
+
+    impl fmt::Display for Margins {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(
+                f,
+                "l{} t{} r{} b{}",
+                self.left, self.top, self.right, self.bottom
+            )
+        }
+    }
+
+    /// Where a window's client area is on screen and the frame around it,
+    /// measured.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Frame {
+        pub client: DeviceRect,
+        pub margins: Margins,
+    }
+
+    /// The window rectangle that puts a client area where it was asked for.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Correction {
+        /// The new window rectangle, frame included.
+        pub window: DeviceRect,
+        /// Whether the size changes too, not only the position.
+        pub resize: bool,
+    }
+
+    impl Frame {
+        /// `GetWindowRect` + `GetClientRect` + `ClientToScreen`.
+        pub fn measure(hwnd: HWND) -> Option<Self> {
+            use windows_sys::Win32::Foundation::{POINT, RECT};
+            use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+
+            let empty = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let (mut window, mut client) = (empty, empty);
+            let mut origin = POINT { x: 0, y: 0 };
+            let measured = unsafe {
+                GetWindowRect(hwnd, &mut window) != 0
+                    && GetClientRect(hwnd, &mut client) != 0
+                    && ClientToScreen(hwnd, &mut origin) != 0
+            };
+            measured.then_some(Self {
+                client: DeviceRect {
+                    x: origin.x,
+                    y: origin.y,
+                    width: client.right,
+                    height: client.bottom,
+                },
+                margins: Margins {
+                    left: origin.x - window.left,
+                    top: origin.y - window.top,
+                    right: window.right - (origin.x + client.right),
+                    bottom: window.bottom - (origin.y + client.bottom),
+                },
+            })
+        }
+
+        /// The move (and resize) that puts the client area on `target` with
+        /// the same frame around it; `None` when it is there already.
+        pub fn correction(&self, target: DeviceRect) -> Option<Correction> {
+            (self.client != target).then(|| Correction {
+                window: self.margins.expand(target),
+                resize: !self.client.same_size(target),
+            })
+        }
+    }
+
+    /// Where GPUI was asked to put a PopUp's client area on `display`, in
+    /// device pixels, or `None` when GPUI will not use these bounds.
+    ///
+    /// Mirrors gpui-pre-windows: the display's effective DPI
+    /// (`get_scale_factor_for_monitor`), and `check_given_bounds`, which
+    /// falls back to default bounds when the centre is on another monitor.
+    pub fn requested_client_rect(
+        label: &str,
+        bounds: Bounds<Pixels>,
+        display: DisplayId,
+    ) -> Option<DeviceRect> {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Graphics::Gdi::{
+            HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromPoint,
+        };
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+        use windows_sys::Win32::UI::WindowsAndMessaging::USER_DEFAULT_SCREEN_DPI;
+
+        // GPUI's Windows display ids are the HMONITOR values.
+        let monitor = u64::from(display) as usize as HMONITOR;
+        let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+        let status =
+            unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+        if status < 0 || dpi_x == 0 {
+            log::info!(
+                "popup {label}: no DPI for {display:?} (HRESULT {status:#x}); its placement is not checked"
+            );
+            return None;
+        }
+        let scale = dpi_x as f32 / USER_DEFAULT_SCREEN_DPI as f32;
+        let center = bounds.center();
+        let center = POINT {
+            x: (center.x.as_f32() * scale) as i32,
+            y: (center.y.as_f32() * scale) as i32,
+        };
+        if unsafe { MonitorFromPoint(center, MONITOR_DEFAULTTONULL) } != monitor {
+            log::info!(
+                "popup {label}: requested {bounds:?} is not centred on {display:?}, so GPUI uses its default bounds; its placement is not checked"
+            );
+            return None;
+        }
+        // GPUI's own conversion, as `WindowsWindow::new` places the window.
+        Some(bounds.to_device_pixels(scale).into())
+    }
+
+    /// Cloak or uncloak a window with DWM. A cloaked window is composed but
+    /// not shown, and is still visible to GPUI (`IsWindowVisible`), so it
+    /// keeps being painted and presenting frames. `false` when DWM refused.
+    pub fn set_cloak(hwnd: HWND, cloaked: bool) -> bool {
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+
+        let value = i32::from(cloaked);
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK as u32,
+                (&raw const value).cast(),
+                size_of_val(&value) as u32,
+            ) >= 0
+        }
+    }
+
+    /// Uncloak every window in `cloaked` other than `keep`: only the window an
+    /// open returned may stay cloaked until its first frame.
+    pub fn uncloak_strays(label: &str, cloaked: &[isize], keep: Option<isize>) {
+        for &stray in cloaked.iter().filter(|&&hwnd| Some(hwnd) != keep) {
+            let uncloaked = set_cloak(stray as HWND, false);
+            log::warn!(
+                "popup {label}: window {stray:#x} was cloaked but is not the one opened; uncloaked: {uncloaked}"
+            );
+        }
+    }
+
+    thread_local! {
+        /// The windows the creation hook cloaked during the current open.
+        /// Opens never nest: `open_popup` needs the `&mut App`, and no root
+        /// view opens a window while it is built.
+        static CLOAKED: Cell<Vec<isize>> = const { Cell::new(Vec::new()) };
+    }
+
+    /// While installed, cloaks every GPUI window this thread creates at its
+    /// `WM_CREATE`, which is before GPUI's `SetWindowPlacement` shows it. No
+    /// SnapIt code runs between `CreateWindowExW` and that show, so a
+    /// creation hook is the only deterministic place to cloak.
+    pub struct CloakNewWindows {
+        hook: windows_sys::Win32::UI::WindowsAndMessaging::HHOOK,
+    }
+
+    impl CloakNewWindows {
+        /// A `WH_CALLWNDPROCRET` hook on this thread only; `None` (and the
+        /// window is shown as GPUI shows it) when it cannot be installed.
+        pub fn install() -> Option<Self> {
+            use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowsHookExW, WH_CALLWNDPROCRET,
+            };
+
+            let stale = CLOAKED.try_with(Cell::take).ok()?;
+            debug_assert!(stale.is_empty(), "nested popup open: {stale:?}");
+            let hook = unsafe {
+                SetWindowsHookExW(
+                    WH_CALLWNDPROCRET,
+                    Some(cloak_on_create),
+                    std::ptr::null_mut(),
+                    GetCurrentThreadId(),
+                )
+            };
+            if hook.is_null() {
+                log::warn!(
+                    "popup: cloak hook not installed ({}); the window shows before it is in place",
+                    std::io::Error::last_os_error()
+                );
+                return None;
+            }
+            Some(Self { hook })
+        }
+
+        /// Remove the hook and return the windows it cloaked.
+        pub fn finish(mut self) -> Vec<isize> {
+            self.unhook();
+            CLOAKED.try_with(Cell::take).unwrap_or_default()
+        }
+
+        fn unhook(&mut self) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx;
+
+            if !self.hook.is_null() {
+                unsafe { UnhookWindowsHookEx(self.hook) };
+                self.hook = std::ptr::null_mut();
+            }
+        }
+    }
+
+    impl Drop for CloakNewWindows {
+        fn drop(&mut self) {
+            self.unhook();
+        }
+    }
+
+    /// The `WH_CALLWNDPROCRET` procedure: cloaks a GPUI window right after its
+    /// `WM_CREATE` was handled. It runs inside `CreateWindowExW`, so it never
+    /// panics and never borrows.
+    unsafe extern "system" fn cloak_on_create(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CWPRETSTRUCT, CallNextHookEx, HC_ACTION, WM_CREATE,
+        };
+
+        if code == HC_ACTION as i32 && lparam != 0 {
+            // SAFETY: for `HC_ACTION`, `lparam` points to the message that was
+            // just handled.
+            let message = unsafe { &*(lparam as *const CWPRETSTRUCT) };
+            if message.message == WM_CREATE
+                && message.lResult != -1
+                && is_gpui_window(message.hwnd)
+                && set_cloak(message.hwnd, true)
+            {
+                let hwnd = message.hwnd as isize;
+                let _ = CLOAKED.try_with(|cell| {
+                    let mut cloaked = cell.take();
+                    cloaked.push(hwnd);
+                    cell.set(cloaked);
+                });
+            }
+        }
+        unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+    }
+
+    /// Whether `hwnd` is a GPUI window (not an IME or OLE helper window).
+    fn is_gpui_window(hwnd: HWND) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+
+        let mut name = [0u16; 32];
+        let len = unsafe { GetClassNameW(hwnd, name.as_mut_ptr(), name.len() as i32) };
+        usize::try_from(len)
+            .ok()
+            .and_then(|len| name.get(..len))
+            .is_some_and(|name| name.iter().copied().eq(GPUI_WINDOW_CLASS.encode_utf16()))
+    }
+
+    /// After a PopUp opened: move its client area onto `target` from a task
+    /// (moving it inside an update would make GPUI skip its own move and
+    /// resize handling), then, if the creation hook cloaked it, uncloak it as
+    /// its [`super::PopupReveal`] says, or after `REVEAL_FALLBACK`.
+    pub fn settle_popup(
+        popup: super::Popup,
+        handle: AnyWindowHandle,
+        target: Option<DeviceRect>,
+        cloaked: Vec<isize>,
+        cx: &mut App,
+    ) {
+        let label = popup.label;
+        let own = handle
+            .update(cx, |_, window, _| hwnd(window))
+            .ok()
+            .flatten()
+            .map(|hwnd| hwnd as isize);
+        uncloak_strays(label, &cloaked, own);
+        let Some(own) = own else {
+            log::warn!("popup {label}: no native window handle; left where GPUI put it");
+            return;
+        };
+        let is_cloaked = cloaked.contains(&own);
+        log::debug!("popup {label}: opened, cloaked: {is_cloaked}");
+        // The size GPUI gave it, measured before any task runs: a resize the
+        // window itself asks for later is not undone.
+        let opened = Frame::measure(own as HWND).map(|frame| frame.client);
+        let revealed = Rc::new(Cell::new(!is_cloaked));
+        let opened_at = Instant::now();
+        {
+            let revealed = revealed.clone();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                // Gone already: nothing to place or reveal.
+                let Ok(Some(native)) = handle.update(cx, |_, window, _| hwnd(window)) else {
+                    return;
+                };
+                correct_client_rect(label, native, target, opened);
+                if !is_cloaked {
+                    return;
+                }
+                handle
+                    .update(cx, |_, window, cx| match popup.reveal {
+                        // Registered after the move, so the first frame shown
+                        // is drawn at the corrected place.
+                        super::PopupReveal::AfterFirstFrame => {
+                            super::after_presented_frame(window, cx, move |window, _| {
+                                reveal(window, label, &revealed, opened_at, false)
+                            })
+                        }
+                        // A frame GPUI presented before the move moved with
+                        // the window.
+                        super::PopupReveal::AfterCorrection => {
+                            reveal(window, label, &revealed, opened_at, false)
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        }
+        if is_cloaked {
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                cx.background_executor().timer(REVEAL_FALLBACK).await;
+                handle
+                    .update(cx, |_, window, _| {
+                        reveal(window, label, &revealed, opened_at, true)
+                    })
+                    .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Move the window until its client area is `target` (logged at info when
+    /// it was not). `opened` is the client area right after the open: when
+    /// the size has changed since, the window resized itself, and only the
+    /// origin is corrected. Call it outside any App borrow.
+    fn correct_client_rect(
+        label: &str,
+        hwnd: HWND,
+        target: Option<DeviceRect>,
+        opened: Option<DeviceRect>,
+    ) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+        };
+
+        let Some(mut target) = target else {
+            log::debug!("popup {label}: no requested rectangle; placement not checked");
+            return;
+        };
+        for attempt in 0..=CORRECTION_ATTEMPTS {
+            let Some(frame) = Frame::measure(hwnd) else {
+                log::warn!("popup {label}: window rectangle not measurable; placement not checked");
+                return;
+            };
+            if attempt == 0
+                && let Some(opened) = opened
+                && !opened.same_size(frame.client)
+            {
+                log::debug!(
+                    "popup {label}: resized to {}x{} after opening; only its origin is checked",
+                    frame.client.width,
+                    frame.client.height
+                );
+                target.width = frame.client.width;
+                target.height = frame.client.height;
+            }
+            let Some(correction) = frame.correction(target) else {
+                if attempt == 0 {
+                    log::debug!("popup {label}: client {} as requested", frame.client);
+                } else {
+                    log::debug!("popup {label}: client corrected to {target}");
+                }
+                return;
+            };
+            if attempt == CORRECTION_ATTEMPTS {
+                log::warn!(
+                    "popup {label}: client {} still differs from requested {target} after {CORRECTION_ATTEMPTS} moves",
+                    frame.client
+                );
+                return;
+            }
+            log::info!(
+                "popup {label}: client {} -> requested {target}, margins {}",
+                frame.client,
+                frame.margins
+            );
+            let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            if !correction.resize {
+                flags |= SWP_NOSIZE;
+            }
+            let rect = correction.window;
+            let moved = unsafe {
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    rect.x,
+                    rect.y,
+                    rect.width,
+                    rect.height,
+                    flags,
+                )
+            };
+            if moved == 0 {
+                log::warn!(
+                    "popup {label}: SetWindowPos failed: {}",
+                    std::io::Error::last_os_error()
+                );
+                return;
+            }
+        }
+    }
+
+    /// Uncloak a popup, once: when it is in place or on the fallback timer,
+    /// whichever comes first. Focus is left to GPUI's show: Windows activates
+    /// a cloaked window like a visible one, and activating it here could take
+    /// the focus from an app the user switched to in the meantime.
+    fn reveal(
+        window: &mut Window,
+        label: &str,
+        revealed: &Cell<bool>,
+        opened_at: Instant,
+        fallback: bool,
+    ) {
+        if revealed.replace(true) {
+            return;
+        }
+        let uncloaked = hwnd(window).is_some_and(|hwnd| set_cloak(hwnd, false));
+        let active = window.is_window_active();
+        let ms = opened_at.elapsed().as_secs_f64() * 1e3;
+        if fallback {
+            log::warn!(
+                "popup {label}: reveal fallback, still cloaked {ms:.0} ms after open (uncloaked: {uncloaked}, active: {active})"
+            );
+        } else {
+            log::debug!(
+                "popup {label}: revealed {ms:.0} ms after open (uncloaked: {uncloaked}, active: {active})"
+            );
         }
     }
 }
@@ -1177,5 +1800,85 @@ pub(crate) mod macos {
             );
             log::info!("constrain override installed on GPUIPanel");
         });
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use gpui_kit::{Bounds, point, px, size};
+
+    use super::win::{Correction, DeviceRect, Frame, Margins};
+
+    fn rect(x: i32, y: i32, width: i32, height: i32) -> DeviceRect {
+        DeviceRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    /// GPUI's invisible resize borders at 100 %, none above the client.
+    const POPUP_MARGINS: Margins = Margins {
+        left: 8,
+        top: 0,
+        right: 8,
+        bottom: 8,
+    };
+
+    #[test]
+    fn gpui_device_bounds_become_a_device_rect() {
+        let bounds = Bounds::new(point(px(1706.6667), px(0.)), size(px(1280.), px(720.)));
+        assert_eq!(
+            DeviceRect::from(bounds.to_device_pixels(1.5)),
+            rect(2560, 0, 1920, 1080)
+        );
+    }
+
+    #[test]
+    fn margins_expand_a_client_area_into_its_window_rectangle() {
+        assert_eq!(
+            POPUP_MARGINS.expand(rect(2326, 12, 320, 52)),
+            rect(2318, 12, 336, 60)
+        );
+    }
+
+    #[test]
+    fn a_client_4_px_too_high_moves_down_without_resizing() {
+        // The live toolbar as measured at 100 %: requested at (2326,12),
+        // shown at (2326,8).
+        let frame = Frame {
+            client: rect(2326, 8, 320, 52),
+            margins: POPUP_MARGINS,
+        };
+        let correction = frame
+            .correction(rect(2326, 12, 320, 52))
+            .expect("the client is off");
+        assert!(!correction.resize);
+        assert_eq!(correction.window, rect(2318, 12, 336, 60));
+    }
+
+    #[test]
+    fn a_client_of_the_wrong_size_is_resized_with_the_same_frame() {
+        let frame = Frame {
+            client: rect(0, -4, 5120, 1436),
+            margins: POPUP_MARGINS,
+        };
+        assert_eq!(
+            frame.correction(rect(0, 0, 5120, 1440)),
+            Some(Correction {
+                window: rect(-8, 0, 5136, 1448),
+                resize: true,
+            })
+        );
+    }
+
+    #[test]
+    fn a_client_on_the_requested_rectangle_stays() {
+        let frame = Frame {
+            client: rect(0, 0, 5120, 1440),
+            margins: POPUP_MARGINS,
+        };
+        assert_eq!(frame.correction(rect(0, 0, 5120, 1440)), None);
     }
 }

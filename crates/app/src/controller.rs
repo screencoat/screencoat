@@ -37,6 +37,7 @@ use crate::history_store::HistoryStore;
 use crate::history_view::HistoryView;
 use crate::hotkey::HotkeyAction;
 use crate::live_annotate::{LiveEvent, LiveSession};
+use crate::native_window::{Popup, open_popup};
 use crate::ocr_view::OcrView;
 use crate::overlay::{OverlayView, after_presented_frame};
 use crate::permission_view::PermissionView;
@@ -1639,9 +1640,17 @@ impl Controller {
                 ..Default::default()
             };
             let session = session.clone();
-            match gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| OverlayView::new(session, slot, window, cx))
-            }) {
+            let opened = open_popup(
+                Popup::layer("selection overlay"),
+                options,
+                cx,
+                |options, cx| {
+                    gpui_kit::open_window(options, cx, |window, cx| {
+                        cx.new(|cx| OverlayView::new(session, slot, window, cx))
+                    })
+                },
+            );
+            match opened {
                 Ok((window, view)) => {
                     #[cfg(target_os = "macos")]
                     if warmed {
@@ -2694,12 +2703,18 @@ impl Controller {
             let view_controller = controller.clone();
             // Plain window: `gpui_kit::open_window` would paint the theme
             // background behind the bar's rounded corners.
-            let opened = cx
-                .open_window(options, |window, cx| {
-                    cx.new(|cx| RecordingBar::new(view_controller, window, cx))
-                })
-                .map(AnyWindowHandle::from)
-                .inspect_err(|err| log::error!("failed to open recording bar: {err:#}"));
+            let opened = open_popup(
+                Popup::control("recording bar"),
+                options,
+                cx,
+                |options, cx| {
+                    cx.open_window(options, |window, cx| {
+                        cx.new(|cx| RecordingBar::new(view_controller, window, cx))
+                    })
+                },
+            )
+            .map(AnyWindowHandle::from)
+            .inspect_err(|err| log::error!("failed to open recording bar: {err:#}"));
             let Ok(handle) = opened else {
                 controller.update(cx, |this, cx| {
                     if this
@@ -3331,12 +3346,13 @@ impl Controller {
         let controller = cx.entity();
         cx.defer(move |cx| {
             let view_controller = controller.clone();
-            let opened = cx
-                .open_window(options, |window, cx| {
+            let opened = open_popup(Popup::control("scroll bar"), options, cx, |options, cx| {
+                cx.open_window(options, |window, cx| {
                     cx.new(|cx| ScrollBar::new(view_controller, window, cx))
                 })
-                .map(AnyWindowHandle::from)
-                .inspect_err(|err| log::error!("failed to open scroll bar: {err:#}"));
+            })
+            .map(AnyWindowHandle::from)
+            .inspect_err(|err| log::error!("failed to open scroll bar: {err:#}"));
             let Ok(handle) = opened else {
                 controller.update(cx, |this, cx| {
                     if this.scroll.as_ref().is_some_and(|a| a.id == scroll_id) {
@@ -3405,12 +3421,18 @@ impl Controller {
                 ..Default::default()
             };
             let view_controller = controller.clone();
-            let opened = cx
-                .open_window(options, |window, cx| {
-                    cx.new(|cx| ScrollPreview::new(view_controller, window, cx))
-                })
-                .map(AnyWindowHandle::from)
-                .inspect_err(|err| log::error!("failed to open scroll preview: {err:#}"));
+            let opened = open_popup(
+                Popup::control("scroll preview"),
+                options,
+                cx,
+                |options, cx| {
+                    cx.open_window(options, |window, cx| {
+                        cx.new(|cx| ScrollPreview::new(view_controller, window, cx))
+                    })
+                },
+            )
+            .map(AnyWindowHandle::from)
+            .inspect_err(|err| log::error!("failed to open scroll preview: {err:#}"));
             let Ok(handle) = opened else {
                 return;
             };

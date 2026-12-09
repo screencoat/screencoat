@@ -28,6 +28,7 @@ use snapit_capture::{DiskImage, ImageSource};
 
 use crate::controller::{Captured, Controller};
 use crate::export::ExportComposition;
+use crate::native_window::{Popup, open_popup};
 use crate::session;
 
 const CONTEXT: &str = "SnapItPin";
@@ -283,9 +284,12 @@ pub fn open(
         window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     };
-    if let Err(err) = gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| PinView::new(captured, image, natural, zoom, scrollable, window, cx))
-    }) {
+    let opened = open_popup(Popup::control("pin"), options, cx, |options, cx| {
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| PinView::new(captured, image, natural, zoom, scrollable, window, cx))
+        })
+    });
+    if let Err(err) = opened {
         log::error!("failed to open pin window: {err:#}");
     }
 }
