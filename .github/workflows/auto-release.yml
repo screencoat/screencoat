@@ -1,0 +1,188 @@
+name: Auto release
+
+# A merged pull request that changes the app is released on its own:
+# - the patch version goes up (label release:minor or release:major for
+#   more; label no-release skips the release);
+# - the bump is committed to main and tagged;
+# - the Release workflow is started for that tag.
+# A pull request that only changes docs, CI or repository files is not
+# released. "Run workflow" releases main as it is, with the chosen bump.
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Which part of the version to raise."
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  # The version commit on main and its tag.
+  contents: write
+  # Starts the Release workflow; looks up the tested markers.
+  actions: write
+  # The pull request's changed files.
+  pull-requests: read
+
+# One run at a time, never cancelled: each run raises the version the
+# previous one left on main.
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Raise the version and start the release
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          # Every tag, to tell whether this merge is already released.
+          fetch-depth: 0
+
+      - name: Release this pull request?
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          MANUAL_BUMP: ${{ inputs.bump }}
+        run: |
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            echo "bump=$MANUAL_BUMP" >> "$GITHUB_OUTPUT"
+            echo "Manual run: main is released with a $MANUAL_BUMP bump."
+            exit 0
+          fi
+          has_label() { jq -e --arg label "$1" 'index($label)' <<< "$LABELS" > /dev/null; }
+          if has_label no-release; then
+            echo "#$PR has the no-release label: no release."
+            exit 0
+          fi
+          # A run for a pull request merged just before may have released
+          # this one too.
+          released="$(git tag --list 'v*' --contains "$MERGE_SHA")"
+          if [[ -n "$released" ]]; then
+            echo "#$PR is already released in: $released"
+            exit 0
+          fi
+          files="$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename')"
+          app="$(grep -vE '\.md$|^assets/screenshots/|^\.github/|^\.agents/|^skills-lock\.json$|^LICENSE$|^\.gitignore$' <<< "$files" || true)"
+          if [[ -z "$app" ]]; then
+            echo "#$PR only changes docs, CI or repository files: no release."
+            exit 0
+          fi
+          bump=patch
+          if has_label release:minor; then bump=minor; fi
+          if has_label release:major; then bump=major; fi
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+          echo "#$PR changes the app, so it is released with a $bump bump. App files:"
+          echo "$app"
+
+      # The version commit only changes version numbers, so tests that
+      # already passed on main's code count for it too (recorded below).
+      - id: tested
+        if: steps.decide.outputs.bump
+        uses: ./.github/actions/tested-tree
+        with:
+          lookup: check macos windows
+
+      # Cargo updates the workspace crates' versions in Cargo.lock.
+      - uses: ./.github/actions/setup-rust
+        if: steps.decide.outputs.bump
+        with:
+          cache-key: auto-release
+          cache: false
+
+      - name: Raise the version
+        id: version
+        if: steps.decide.outputs.bump
+        env:
+          BUMP: ${{ steps.decide.outputs.bump }}
+        run: |
+          read_version() {
+            python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])'
+          }
+          old="$(read_version)"
+          IFS=. read -r major minor patch <<< "${old%%-*}"
+          case "$BUMP" in
+            major) new="$((major + 1)).0.0" ;;
+            minor) new="$major.$((minor + 1)).0" ;;
+            *) new="$major.$minor.$((patch + 1))" ;;
+          esac
+          if git rev-parse --quiet --verify "refs/tags/v$new" > /dev/null; then
+            echo "::error::Tag v$new already exists."
+            exit 1
+          fi
+          # Only the version line of [workspace.package].
+          sed -i "/^\[workspace\.package\]/,/^\[/ s/^version = \"$old\"$/version = \"$new\"/" Cargo.toml
+          if [[ "$(read_version)" != "$new" ]]; then
+            echo "::error::Could not set the version in Cargo.toml."
+            exit 1
+          fi
+          cargo update --workspace --quiet
+          changed="$(git diff --name-only | sort | tr '\n' ' ')"
+          if [[ "$changed" != "Cargo.lock Cargo.toml " ]]; then
+            echo "::error::Raising the version changed unexpected files: $changed"
+            exit 1
+          fi
+          git diff --stat
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "Version $old -> $new"
+
+      - name: Commit the version
+        if: steps.decide.outputs.bump
+        env:
+          VERSION: ${{ steps.version.outputs.new }}
+          PR: ${{ github.event.pull_request.number }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [[ -n "$PR" ]]; then
+            reason="Released automatically after #$PR: $TITLE"
+          else
+            reason="Released from a manual run of the Auto release workflow."
+          fi
+          git commit --quiet --all --message "chore: release v$VERSION" --message "$reason"
+          git log --oneline -1
+
+      - uses: ./.github/actions/tested-tree
+        if: steps.tested.outputs.check == 'true'
+        with:
+          record: check
+      - uses: ./.github/actions/tested-tree
+        if: steps.tested.outputs.macos == 'true'
+        with:
+          record: macos
+      - uses: ./.github/actions/tested-tree
+        if: steps.tested.outputs.windows == 'true'
+        with:
+          record: windows
+
+      # Pushes made with this workflow's token start no other workflow, so
+      # neither CI nor the Release workflow's tag trigger runs for them; the
+      # Release workflow is started explicitly, on main, for the tag.
+      - name: Push, tag and start the release
+        if: steps.decide.outputs.bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.new }}
+        run: |
+          if ! git push --quiet origin HEAD:main; then
+            echo "::error::main moved while releasing. Release it with \"Run workflow\" on Auto release."
+            exit 1
+          fi
+          git tag "v$VERSION"
+          git push --quiet origin "v$VERSION"
+          gh workflow run release.yml --repo "$REPO" --ref main -f tag="v$VERSION"
+          echo "Released v$VERSION: the Release workflow is building it." >> "$GITHUB_STEP_SUMMARY"
