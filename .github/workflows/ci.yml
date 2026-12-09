@@ -23,6 +23,11 @@ on:
       - "macos/**"
       - "scripts/**"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Run every job, even where this code already passed (e.g. to rebuild main's caches)."
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -47,6 +52,9 @@ jobs:
   # request whose merge was tested, a re-run, the same code on another
   # branch. Stage 1 looks the code up and starts stage 2 only for the OSes
   # it has not passed on yet, so a skipped OS does not even wait for a runner.
+  # Pull requests restore main's cargo caches, and only a run on main can
+  # refresh them: so on main, when the dependencies change, every job runs
+  # anyway. A manual run with "force" does the same.
   check:
     name: Check (clippy, macOS target)
     runs-on: ubuntu-latest
@@ -57,8 +65,25 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+          # The parent commit, to tell whether the dependencies changed.
+          fetch-depth: 2
+
+      - name: Refresh main's caches?
+        id: refresh
+        env:
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [[ "$FORCE" == "true" ]]; then
+            echo "run-all=true" >> "$GITHUB_OUTPUT"
+            echo "Manual run with force: every job runs."
+          elif [[ "$EVENT" == "push" ]] && ! git diff --quiet HEAD^1 HEAD -- Cargo.lock rust-toolchain.toml .github/actions/setup-rust; then
+            echo "run-all=true" >> "$GITHUB_OUTPUT"
+            echo "Dependencies changed on main: every job runs, to refresh main's caches."
+          fi
 
       - id: tested
+        if: steps.refresh.outputs.run-all != 'true'
         uses: ./.github/actions/tested-tree
         with:
           lookup: check macos windows

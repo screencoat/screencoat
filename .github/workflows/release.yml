@@ -14,6 +14,10 @@ name: Release
 # soon as its tests passed and its architectures are built, and latest.json
 # grows with them; an architecture that fails to build does not hold back
 # the others.
+# A tag push only starts the release again from main (workflow_dispatch with
+# the tag): caches saved by a run for a tag are visible to that tag alone,
+# while the release builds' caches saved on main are reused by every later
+# release.
 # macOS zip/DMG: ditto + hdiutil ULMO with an /Applications symlink. Windows:
 # NSIS all-users setup.exe (scripts/windows/snapit.nsi). Developer ID /
 # notarytool / stapler run when those secrets are set; otherwise ad-hoc, do not
@@ -45,11 +49,28 @@ env:
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
 
 jobs:
+  # A tag push only hands the tag to a release run on main; every other job
+  # runs in that one (they all need `check`, which is skipped here).
+  from-main:
+    name: Start the release from main
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Release run on main for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: gh workflow run release.yml --repo "$REPO" --ref main -f tag="$GITHUB_REF_NAME"
+
   # Linux, cheap and always available: a tag that does not match the version
   # or a broken release script fails here, before the macOS and Windows
   # runners start.
   check:
     name: Version, release scripts, macOS clippy
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -232,12 +253,13 @@ jobs:
           ref: ${{ inputs.tag }}
           submodules: recursive
 
-      # No cache: it holds test builds, and this is a release build.
+      # Its own cache per architecture (release builds), saved only by runs
+      # on main so that every later release can restore it.
       - uses: ./.github/actions/setup-rust
         with:
           targets: ${{ matrix.arch }}-apple-darwin
-          cache-key: release
-          cache: false
+          cache-key: release-${{ matrix.arch }}
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       # bundle-macos.sh builds the release binary for --target. Same secret
       # names as SwitchHostsLite. Empty on forks / unset repos → ad-hoc DMG:
@@ -319,12 +341,13 @@ jobs:
           ref: ${{ inputs.tag }}
           submodules: recursive
 
-      # No cache: it holds test builds, and this is a release build.
+      # Its own cache per architecture (release builds), saved only by runs
+      # on main so that every later release can restore it.
       - uses: ./.github/actions/setup-rust
         with:
           targets: ${{ matrix.arch }}-pc-windows-msvc
-          cache-key: release
-          cache: false
+          cache-key: release-${{ matrix.arch }}
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       # The windows-latest image no longer ships NSIS; Chocolatey's makensis is
       # installed before the bundler looks for it.
