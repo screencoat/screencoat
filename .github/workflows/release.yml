@@ -6,14 +6,14 @@ name: Release
 # and checked and the packages are kept as workflow artifacts, but no release
 # is published.
 #
-# Shape: a Linux check (version, release scripts, macOS clippy) → one job per
-# OS that tests, then builds and packages every target of that OS → one
-# publish job per OS. Tests (and clippy) that already passed on this exact
-# code, in CI or an earlier run, are not run again. The OSes are
-# independent: each one's packages are published as soon as they are ready,
-# and latest.json grows with them. One job per OS keeps the release to a
-# single macOS runner (they are often scarce), and the x86_64 macOS build
-# reuses the host build scripts and proc macros of the aarch64 one.
+# Shape: a Linux check (version, release scripts, macOS clippy) → per OS, one
+# test job and one build job per architecture, all in parallel → one publish
+# job per OS. Tests (and clippy) that already passed on this exact code, in
+# CI or an earlier run, are not run again, and their job does not even take
+# a runner. The OSes are independent: each one's packages are published as
+# soon as its tests passed and its architectures are built, and latest.json
+# grows with them; an architecture that fails to build does not hold back
+# the others.
 # macOS zip/DMG: ditto + hdiutil ULMO with an /Applications symlink. Windows:
 # NSIS all-users setup.exe (scripts/windows/snapit.nsi). Developer ID /
 # notarytool / stapler run when those secrets are set; otherwise ad-hoc, do not
@@ -176,19 +176,53 @@ jobs:
         with:
           record: check
 
-  # One macOS runner for everything macOS: tests, then aarch64, then x86_64
-  # (cross-compiled, as Intel runners are retired). macos-latest is the same
-  # label as SwitchHostsLite.
-  macos:
-    name: macOS (tests, aarch64 and x86_64 packages)
+  # Per OS: one test job for what both architectures share (skipped, without
+  # even taking a runner, when this code already passed), and one build job
+  # per architecture, all in parallel. Publishing waits for the OS's tests to
+  # pass and publishes every architecture that built.
+
+  # ---- macOS ---------------------------------------------------------------
+  # macos-latest is the same label as SwitchHostsLite.
+  test-macos:
+    name: macOS tests
     needs: check
+    if: needs.check.outputs.macos-tested != 'true'
     runs-on: macos-latest
-    timeout-minutes: 120
-    # Passed on, so publishing needs only this job: one lane per OS.
-    outputs:
-      version: ${{ needs.check.outputs.version }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          submodules: recursive
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: test
+          save-cache: false
+
+      - name: Tests
+        run: cargo test --locked --workspace
+
+      - name: Test xcap
+        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
+
+      - uses: ./.github/actions/tested-tree
+        with:
+          record: macos
+
+  # x86_64 is cross-compiled, as Intel runners are retired.
+  build-macos:
+    name: macOS ${{ matrix.arch }} package
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    runs-on: macos-latest
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      ARCH: ${{ matrix.arch }}
     defaults:
       run:
         shell: bash
@@ -198,26 +232,12 @@ jobs:
           ref: ${{ inputs.tag }}
           submodules: recursive
 
+      # No cache: it holds test builds, and this is a release build.
       - uses: ./.github/actions/setup-rust
         with:
-          targets: x86_64-apple-darwin
-          cache-key: test
-          save-cache: false
-          # The cache only holds test builds; the release build does not use it.
-          cache: ${{ needs.check.outputs.macos-tested != 'true' }}
-
-      - name: Tests
-        if: needs.check.outputs.macos-tested != 'true'
-        run: cargo test --locked --workspace
-
-      - name: Test xcap
-        if: needs.check.outputs.macos-tested != 'true'
-        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
-
-      - uses: ./.github/actions/tested-tree
-        if: needs.check.outputs.macos-tested != 'true'
-        with:
-          record: macos
+          targets: ${{ matrix.arch }}-apple-darwin
+          cache-key: release
+          cache: false
 
       # bundle-macos.sh builds the release binary for --target. Same secret
       # names as SwitchHostsLite. Empty on forks / unset repos → ad-hoc DMG:
@@ -234,34 +254,62 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          for arch in aarch64 x86_64; do
-            echo "::group::macos-$arch"
-            scripts/bundle-macos.sh --target "$arch-apple-darwin" --out dist
-            scripts/package-macos.sh --app dist/SnapIt.app --out out --name "SnapIt-$VERSION-macos-$arch"
-            echo "::endgroup::"
-          done
+          scripts/bundle-macos.sh --target "$ARCH-apple-darwin" --out dist
+          scripts/package-macos.sh --app dist/SnapIt.app --out out --name "SnapIt-$VERSION-macos-$ARCH"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           # Do not upload the unpacked SnapIt.app directory as a release asset.
           path: |
             out/*.zip
             out/*.dmg
           if-no-files-found: error
 
-  # One Windows runner: tests and clippy, then x86_64 and aarch64
-  # (cross-compiled on x64: gpui's shaders are compiled by the host's fxc).
-  windows:
-    name: Windows (tests, x86_64 and aarch64 setups)
+  # ---- Windows -------------------------------------------------------------
+  test-windows:
+    name: Windows tests
     needs: check
+    if: needs.check.outputs.windows-tested != 'true'
     runs-on: windows-latest
-    timeout-minutes: 120
-    # Passed on, so publishing needs only this job: one lane per OS.
-    outputs:
-      version: ${{ needs.check.outputs.version }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          submodules: recursive
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: test
+          save-cache: false
+
+      - name: Tests
+        run: cargo test --locked --workspace
+
+      - name: Test xcap
+        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - uses: ./.github/actions/tested-tree
+        with:
+          record: windows
+
+  # aarch64 is cross-compiled on x64: gpui's shaders are compiled by the
+  # host's fxc.
+  build-windows:
+    name: Windows ${{ matrix.arch }} setup
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    runs-on: windows-latest
+    timeout-minutes: 90
     env:
-      VERSION: ${{ needs.check.outputs.version }}
+      TARGET: ${{ matrix.arch }}-pc-windows-msvc
     defaults:
       run:
         shell: bash
@@ -271,30 +319,12 @@ jobs:
           ref: ${{ inputs.tag }}
           submodules: recursive
 
+      # No cache: it holds test builds, and this is a release build.
       - uses: ./.github/actions/setup-rust
         with:
-          targets: aarch64-pc-windows-msvc
-          cache-key: test
-          save-cache: false
-          # The cache only holds test builds; the release build does not use it.
-          cache: ${{ needs.check.outputs.windows-tested != 'true' }}
-
-      - name: Tests
-        if: needs.check.outputs.windows-tested != 'true'
-        run: cargo test --locked --workspace
-
-      - name: Test xcap
-        if: needs.check.outputs.windows-tested != 'true'
-        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
-
-      - name: Clippy
-        if: needs.check.outputs.windows-tested != 'true'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - uses: ./.github/actions/tested-tree
-        if: needs.check.outputs.windows-tested != 'true'
-        with:
-          record: windows
+          targets: ${{ matrix.arch }}-pc-windows-msvc
+          cache-key: release
+          cache: false
 
       # The windows-latest image no longer ships NSIS; Chocolatey's makensis is
       # installed before the bundler looks for it.
@@ -303,46 +333,48 @@ jobs:
 
       # Optional: Authenticode signing so SmartScreen warns less. Needs
       # WINDOWS_CERTIFICATE (base64 .pfx) and WINDOWS_CERTIFICATE_PASSWORD, and
-      # signtool run on each target/<target>/release/snapit.exe between the
-      # build and the bundle below:
+      # signtool run on target/<target>/release/snapit.exe between the build
+      # and the bundle below:
       #   $pfx = "$env:RUNNER_TEMP\cert.pfx"
       #   [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
       #   $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
       #   & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\<target>\release\snapit.exe"
 
       # Stages dist/windows/SnapIt/SnapIt.exe and writes
-      # out/SnapIt-<version>-windows-<arch>-setup.exe for each arch.
+      # out/SnapIt-<version>-windows-<arch>-setup.exe.
       - name: Build and package
         env:
           # The updater checks the releases of the repository it was built from.
           SNAPIT_UPDATE_REPO: ${{ github.repository }}
         run: |
-          for arch in x86_64 aarch64; do
-            target="$arch-pc-windows-msvc"
-            echo "::group::windows-$arch"
-            cargo build --release --locked --target "$target" -p snapit
-            scripts/bundle-windows.sh \
-              --bin "target/$target/release/snapit.exe" \
-              --target "$target" \
-              --out dist/windows --setup-out out
-            echo "::endgroup::"
-          done
+          cargo build --release --locked --target "$TARGET" -p snapit
+          scripts/bundle-windows.sh \
+            --bin "target/$TARGET/release/snapit.exe" \
+            --target "$TARGET" \
+            --out dist/windows --setup-out out
 
       - uses: actions/upload-artifact@v7
         with:
-          name: windows
+          name: windows-${{ matrix.arch }}
           path: out/*.exe
           if-no-files-found: error
 
-  # Each OS publishes as soon as its own packages are ready, whatever the
-  # other OS does: the first to finish creates the release, and each one
-  # rebuilds latest.json from every package published so far. The shared
-  # concurrency group keeps the two from rewriting latest.json at once.
-  # Re-running a failed OS later adds its packages to the same release.
-  # A dry run writes and checks the manifest for its OS and publishes nothing.
+  # ---- Publishing ----------------------------------------------------------
+  # Each OS publishes as soon as its tests passed (or were already passed on
+  # this code) and its architectures are built, whatever the other OS does.
+  # An architecture whose build failed is left out and the others are
+  # published; re-running its failed job later adds it to the same release.
+  # The first OS to publish creates the release, and each one rebuilds
+  # latest.json from every package published so far; the shared concurrency
+  # group keeps the two from rewriting latest.json at once. A dry run writes
+  # and checks the manifest for its packages and publishes nothing.
   publish-macos:
     name: Publish macOS packages
-    needs: macos
+    needs: [test-macos, build-macos]
+    if: >-
+      !cancelled()
+      && contains(fromJSON('["success", "skipped"]'), needs.test-macos.result)
+      && contains(fromJSON('["success", "failure"]'), needs.build-macos.result)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -355,13 +387,15 @@ jobs:
 
       - uses: ./.github/actions/publish-release
         with:
-          artifact: macos
-          keys: macos-aarch64 macos-aarch64-dmg macos-x86_64 macos-x86_64-dmg
-          version: ${{ needs.macos.outputs.version }}
+          artifacts: macos-*
 
   publish-windows:
     name: Publish Windows packages
-    needs: windows
+    needs: [test-windows, build-windows]
+    if: >-
+      !cancelled()
+      && contains(fromJSON('["success", "skipped"]'), needs.test-windows.result)
+      && contains(fromJSON('["success", "failure"]'), needs.build-windows.result)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -374,6 +408,4 @@ jobs:
 
       - uses: ./.github/actions/publish-release
         with:
-          artifact: windows
-          keys: windows-x86_64 windows-aarch64
-          version: ${{ needs.windows.outputs.version }}
+          artifacts: windows-*

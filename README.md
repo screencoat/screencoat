@@ -5,8 +5,10 @@
 <h1 align="center">SnapIt</h1>
 
 <p align="center">
-  <a href="https://github.com/screencoat/snapit/releases/latest"><img src="https://img.shields.io/github/v/release/screencoat/snapit?sort=semver" alt="Release"></a>
+  <a href="https://github.com/screencoat/screencoat/releases/latest"><img src="https://img.shields.io/github/v/release/screencoat/screencoat?sort=semver" alt="Release"></a>
 </p>
+
+<p align="center"><sub>A fork of <a href="https://github.com/jarven97/snapit">jarven97/snapit</a>, the original SnapIt.</sub></p>
 
 SnapIt is a native screenshot tool for macOS and Windows, written in Rust with [gpui-kit](https://github.com/longbridge/gpui-kit) (Zed's GPUI) — no Electron, no WebView. It lives in the tray with no main window or launcher: a global shortcut freezes every display, and the overlay lets you copy, save, pin, recognize text or record a GIF / APNG / MP4 from the selection.
 
@@ -44,7 +46,7 @@ SnapIt is a native screenshot tool for macOS and Windows, written in Rust with [
 
 ## Download and install
 
-Download the file for your platform from [GitHub Releases](https://github.com/screencoat/snapit/releases/latest) (`<version>` is the version number):
+Download the file for your platform from [GitHub Releases](https://github.com/screencoat/screencoat/releases/latest) (`<version>` is the version number):
 
 | Platform | File |
 | --- | --- |
@@ -449,10 +451,10 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) first checks the tag against the `Cargo.toml` version on Linux, then tests and builds four targets, with one job per OS. Tests that already passed on the same code in CI are not repeated:
+[`.github/workflows/release.yml`](.github/workflows/release.yml) first checks the tag against the `Cargo.toml` version on Linux, then tests each OS once and builds the four targets in parallel, one job per architecture. Tests that already passed on the same code in CI are not repeated:
 
-- macOS arm64 and macOS Intel (one `macos-latest` job; Intel is cross-compiled; deployment target 13.0)
-- Windows x64 and Windows ARM64 (one `windows-latest` job; ARM64 is cross-compiled)
+- macOS arm64 and macOS Intel (`macos-latest`; Intel is cross-compiled; deployment target 13.0)
+- Windows x64 and Windows ARM64 (`windows-latest`; ARM64 is cross-compiled)
 
 Uploaded files:
 
@@ -463,7 +465,7 @@ Uploaded files:
 | Windows x64 | `SnapIt-<version>-windows-x86_64-setup.exe` |
 | Windows ARM64 | `SnapIt-<version>-windows-aarch64-setup.exe` |
 
-macOS and Windows are independent: each one's packages are published as soon as they are built, without waiting for the other. The first to finish creates the GitHub Release with automatically generated notes. Each one then regenerates `SHA256SUMS.txt` and the `latest.json` update manifest from every package published so far (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers). If one OS fails, re-run its jobs and its packages join the same release. Until a platform's package is there, the app's automatic update check stays quiet on that platform. Tags containing `-` (for example `v0.2.0-beta.1`) become pre-releases, which the app can still find. You can also run `workflow_dispatch` for an **existing** tag from the Actions page; do not release from an untagged branch. Run it with the tag left empty for a dry run of the selected branch: it builds and checks everything and keeps the packages as workflow artifacts, but publishes nothing.
+macOS and Windows are independent: each one's packages are published as soon as its tests passed and its architectures are built, without waiting for the other; an architecture that fails to build does not hold back the others. The first to finish creates the GitHub Release with automatically generated notes. Each one then regenerates `SHA256SUMS.txt` and the `latest.json` update manifest from every package published so far (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers). If one OS fails, re-run its jobs and its packages join the same release. Until a platform's package is there, the app's automatic update check stays quiet on that platform. Tags containing `-` (for example `v0.2.0-beta.1`) become pre-releases, which the app can still find. You can also run `workflow_dispatch` for an **existing** tag from the Actions page; do not release from an untagged branch. Run it with the tag left empty for a dry run of the selected branch: it builds and checks everything and keeps the packages as workflow artifacts, but publishes nothing.
 
 `.github/workflows/ci.yml` runs on pull requests and on pushes to `main`, in two stages. First, clippy checks the macOS target on Linux. Then `cargo test --locked` runs on macOS and Windows, along with clippy on Windows. Code that already passed (the same files, for example a merge commit identical to the merge its pull request tested) is not tested again. CI uses the 1.99.1 pin from `rust-toolchain.toml`; **do not change it to `stable`**.
 
