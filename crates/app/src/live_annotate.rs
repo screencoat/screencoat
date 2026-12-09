@@ -43,7 +43,7 @@ use crate::annotation_style::{
     StyleControls, StyleEvent, persist_tool_defaults, wheel_changes_size,
 };
 use crate::capture_toolbar;
-use crate::native_window::{self, FocusTarget};
+use crate::native_window::{self, FocusTarget, Popup};
 use crate::settings::AppSettings;
 
 /// The toolbar card's size in logical px, a first guess: the toolbar measures
@@ -775,9 +775,16 @@ fn open_canvas(
         ..Default::default()
     };
     let weak = session.downgrade();
-    let opened = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| LiveCanvas::new(weak, display_id, layer, tool, defaults, window, cx))
-    });
+    let opened = native_window::open_popup(
+        Popup::layer("live canvas"),
+        options,
+        cx,
+        move |options, cx| {
+            cx.open_window(options, move |window, cx| {
+                cx.new(|cx| LiveCanvas::new(weak, display_id, layer, tool, defaults, window, cx))
+            })
+        },
+    );
     let window = match opened {
         Ok(window) => window,
         Err(err) => {
@@ -921,9 +928,16 @@ fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<ToolbarWi
         ..Default::default()
     };
     let session = session.clone();
-    let (window, view) = gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| LiveToolbar::new(session, window, cx))
-    })
+    let (window, view) = native_window::open_popup(
+        Popup::control("live toolbar"),
+        options,
+        cx,
+        move |options, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| LiveToolbar::new(session, window, cx))
+            })
+        },
+    )
     .inspect_err(|err| log::error!("live annotation: failed to open the toolbar: {err:#}"))
     .ok()?;
     window
