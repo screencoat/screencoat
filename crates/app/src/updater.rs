@@ -2365,7 +2365,7 @@ mod tests {
     #[test]
     fn local_builds_check_this_forks_releases() {
         if option_env!("SNAPIT_UPDATE_REPO").is_none_or(|s| s.trim().is_empty()) {
-            assert_eq!(repo().as_deref(), Some("screencoat/snapit"));
+            assert_eq!(repo().as_deref(), Some("screencoat/screencoat"));
         }
     }
 
