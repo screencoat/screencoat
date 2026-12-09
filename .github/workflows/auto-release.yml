@@ -45,6 +45,9 @@ jobs:
           ref: main
           # Every tag, to tell whether this merge is already released.
           fetch-depth: 0
+          # vendor/xcap is a path dependency: cargo needs it to update
+          # Cargo.lock.
+          submodules: recursive
 
       - name: Release this pull request?
         id: decide
