@@ -444,7 +444,15 @@ Signing / notarization / stapling use the same environment variables (and GitHub
 
 ## Releasing
 
-Bump `[workspace.package] version` in `Cargo.toml`, commit, then push a **`vX.Y.Z`** tag that matches it (for example `0.1.0` → `v0.1.0`):
+Merging a pull request into `main` releases it automatically ([`.github/workflows/auto-release.yml`](.github/workflows/auto-release.yml)), as long as it changes the app:
+
+- **No release:** a pull request that only changes docs (`*.md`), CI (`.github/`) or other repository files is not released.
+- **Version:** the patch version goes up, e.g. `0.0.6` → `0.0.7`. Label the pull request `release:minor` (→ `0.1.0`) or `release:major` (→ `1.0.0`) for a bigger step, or `no-release` to merge without releasing.
+- **What the workflow does:** it commits the new version to `main` (`chore: release vX.Y.Z`), tags it and starts the release workflow for that tag.
+- **Tests:** the version commit only changes version numbers, so tests that already passed on the merged code are not repeated.
+- **Releasing `main` by hand:** run **Auto release** from the Actions page and choose the bump.
+
+To release by hand instead, bump `[workspace.package] version` in `Cargo.toml`, commit, then push a **`vX.Y.Z`** tag that matches it (for example `0.1.0` → `v0.1.0`):
 
 ```bash
 git tag v0.1.0
