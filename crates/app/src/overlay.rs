@@ -185,6 +185,17 @@ struct SelectionWatermarkCache {
     result: std::result::Result<Option<Arc<RenderImage>>, String>,
 }
 
+/// Stores `next` as the cached watermark preview and returns the image it
+/// replaces. GPUI keeps a painted image in the window's sprite atlas until
+/// `drop_image`, so the caller frees the returned image.
+#[must_use]
+fn replace_watermark_preview(
+    slot: &RefCell<Option<SelectionWatermarkCache>>,
+    next: Option<SelectionWatermarkCache>,
+) -> Option<Arc<RenderImage>> {
+    slot.replace(next)?.result.ok().flatten()
+}
+
 #[derive(Clone, Copy)]
 struct ToolbarDrag {
     /// Pointer position minus the toolbar origin when the press began.
@@ -2029,19 +2040,28 @@ impl EntityInputHandler for OverlayView {
 }
 
 impl OverlayView {
+    /// Replaces the cached watermark preview and frees the image it showed.
+    fn set_watermark_preview(&self, next: Option<SelectionWatermarkCache>, window: &mut Window) {
+        if let Some(stale) = replace_watermark_preview(&self.watermark_preview, next) {
+            // Only this overlay's window paints the preview.
+            let _ = window.drop_image(stale);
+        }
+    }
+
     fn selection_watermark_preview(
         &self,
         multi: bool,
         composed: bool,
+        window: &mut Window,
         cx: &App,
     ) -> Option<Arc<RenderImage>> {
         let config = &AppSettings::get(cx).watermark;
         if !config.target_enabled(WatermarkTarget::Screenshot) || (multi && !composed) {
-            self.watermark_preview.borrow_mut().take();
+            self.set_watermark_preview(None, window);
             return None;
         }
         let Some(preset) = config.preset(WatermarkTarget::Screenshot) else {
-            self.watermark_preview.borrow_mut().take();
+            self.set_watermark_preview(None, window);
             return None;
         };
         let session = self.session.read(cx);
@@ -2072,11 +2092,13 @@ impl OverlayView {
         if let Err(error) = &result {
             log::warn!("selection watermark preview failed: {error}");
         }
-        self.watermark_preview
-            .replace(Some(SelectionWatermarkCache {
+        self.set_watermark_preview(
+            Some(SelectionWatermarkCache {
                 key: (key, preset),
                 result: result.clone(),
-            }));
+            }),
+            window,
+        );
         result.ok().flatten()
     }
 }
@@ -2435,7 +2457,7 @@ impl Render for OverlayView {
         let multi = session.multi_selection();
         let watermark_preview = committed_bounds.and_then(|_| {
             (intent == CaptureIntent::Choose)
-                .then(|| self.selection_watermark_preview(multi, composed, cx))
+                .then(|| self.selection_watermark_preview(multi, composed, window, cx))
                 .flatten()
         });
         // Crosshair only while a region can still be drawn. Once the region is
@@ -2871,11 +2893,13 @@ impl Render for OverlayView {
 #[cfg(test)]
 mod tests {
     use super::{
-        STYLE_ROW_GAP, STYLE_ROW_HEIGHT, STYLE_ROW_WIDTH, TOOLBAR_GAP, TOOLBAR_HEIGHT,
-        TOOLBAR_WIDTH, clamp_toolbar_origin_with_size, selection_outline_rects, shade_rects,
-        style_row_origin, style_row_size_from_measurement, toolbar_origin,
+        CropKey, RgbaImage, STYLE_ROW_GAP, STYLE_ROW_HEIGHT, STYLE_ROW_WIDTH,
+        SelectionWatermarkCache, TOOLBAR_GAP, TOOLBAR_HEIGHT, TOOLBAR_WIDTH, WatermarkPreset,
+        clamp_toolbar_origin_with_size, replace_watermark_preview, selection_outline_rects,
+        shade_rects, style_row_origin, style_row_size_from_measurement, toolbar_origin,
     };
     use gpui_kit::{Bounds, Pixels, point, px, size};
+    use std::cell::RefCell;
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -3076,5 +3100,33 @@ mod tests {
         );
         let clamped = clamp_toolbar_origin_with_size(point(px(-20.), px(-5.)), viewport, toolbar);
         assert_eq!(clamped, point(px(0.), px(0.)));
+    }
+
+    #[test]
+    fn replaced_or_cleared_watermark_previews_hand_back_their_image_for_the_atlas() {
+        let entry = |width, result| SelectionWatermarkCache {
+            key: (
+                CropKey::new(Some(0), bounds(0., 0., width, 10.)),
+                WatermarkPreset::default(),
+            ),
+            result,
+        };
+        let first = crate::session::render_image(&RgbaImage::new(1, 1));
+        let second = crate::session::render_image(&RgbaImage::new(1, 1));
+        let (first_id, second_id) = (first.id, second.id);
+        let slot = RefCell::new(None);
+
+        assert!(replace_watermark_preview(&slot, Some(entry(10., Ok(Some(first))))).is_none());
+        // Each resize step caches a preview for the new bounds.
+        let stale = replace_watermark_preview(&slot, Some(entry(11., Ok(Some(second)))));
+        assert_eq!(stale.map(|image| image.id), Some(first_id));
+        // A disabled watermark clears the cache.
+        let stale = replace_watermark_preview(&slot, None);
+        assert_eq!(stale.map(|image| image.id), Some(second_id));
+        assert!(slot.borrow().is_none());
+
+        let failed = Some(entry(12., Err("no font".to_string())));
+        assert!(replace_watermark_preview(&slot, failed).is_none());
+        assert!(replace_watermark_preview(&slot, None).is_none());
     }
 }

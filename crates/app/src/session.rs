@@ -747,7 +747,7 @@ pub struct CropKey {
 }
 
 impl CropKey {
-    fn new(frame_ix: Option<usize>, bounds: Bounds<Pixels>) -> Self {
+    pub(crate) fn new(frame_ix: Option<usize>, bounds: Bounds<Pixels>) -> Self {
         let quantise = |value: Pixels| (f64::from(value.as_f32()) * 1000.0).round() as i64;
         Self {
             frame_ix,
