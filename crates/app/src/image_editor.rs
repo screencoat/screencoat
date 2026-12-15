@@ -493,17 +493,14 @@ fn crop_and_shift_shapes(
             ImageSource::Disk(Arc::new(image.crop(left, top, right, bottom)?))
         }
     };
-    let cropped_hdr = if shapes.is_empty() {
-        hdr.and_then(|hdr| {
-            if full {
-                Some(hdr.clone())
-            } else {
-                hdr.crop(left, top, right - left, bottom - top)
-            }
-        })
-    } else {
-        None
-    };
+    // `ExportComposition` bakes the shifted shapes into the HDR crop.
+    let cropped_hdr = hdr.and_then(|hdr| {
+        if full {
+            Some(hdr.clone())
+        } else {
+            hdr.crop(left, top, right - left, bottom - top)
+        }
+    });
     let shifted = if shapes.is_empty() {
         None
     } else {
@@ -2583,7 +2580,7 @@ mod tests {
     }
 
     #[test]
-    fn a_crop_keeps_the_hdr_original_only_without_annotations() {
+    fn a_crop_keeps_the_hdr_original_with_and_without_annotations() {
         let img = snapit_capture::RgbaImage::from_pixel(24, 40, image::Rgba([10, 20, 30, 255]));
         let src = ImageSource::from(img);
         let hdr = snapit_capture::HdrImage::new(24, 40, vec![0; 24 * 40 * 6], 203.0);
@@ -2612,8 +2609,18 @@ mod tests {
             style: Style::default(),
         }];
         let with_shapes = crop_and_shift_shapes(&src, Some(&hdr), &annotated, 2.0, crop).unwrap();
-        assert!(with_shapes.hdr.is_none());
+        let annotated_hdr = with_shapes.hdr.as_ref().unwrap();
+        assert_eq!((annotated_hdr.width(), annotated_hdr.height()), (18, 30));
         assert!(with_shapes.shapes.is_some());
+        // The composition bakes the shifted annotations into the HDR crop.
+        let captured = Captured::from_parts(
+            with_shapes.image,
+            with_shapes.hdr,
+            2.0,
+            with_shapes.shapes,
+            WatermarkSpec::default(),
+        );
+        assert!(captured.composition.has_hdr_original());
     }
 
     #[test]
