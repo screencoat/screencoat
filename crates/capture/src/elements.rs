@@ -67,6 +67,95 @@ fn same(a: Region, b: Region) -> bool {
         && (a.height - b.height).abs() < 0.5
 }
 
+/// The MSAA hit-test chain, without COM, so that tests can run it on a fake
+/// tree on every platform.
+#[cfg(any(target_os = "windows", test))]
+mod msaa {
+    use super::{ElementHit, ElementRole, Region, keep, same};
+
+    /// `CHILDID_SELF`: the object itself, not one of its simple children.
+    pub const CHILDID_SELF: i32 = 0;
+
+    /// The result of `accHitTest` on an object.
+    pub enum Hit<A> {
+        /// A simple child of the object, or `CHILDID_SELF`.
+        Child(i32),
+        /// A child object (`VT_DISPATCH`), which can have children of its own.
+        Object(A),
+        /// The point is outside the object (`VT_EMPTY`).
+        Outside,
+    }
+
+    /// The `IAccessible` calls the chain uses.
+    pub trait Accessible: Sized {
+        fn hit_test(&self, x: i32, y: i32) -> Option<Hit<Self>>;
+        fn location(&self, child: i32) -> Option<Region>;
+        fn role(&self, child: i32) -> ElementRole;
+        fn parent(&self) -> Option<Self>;
+    }
+
+    /// The element under (`x`, `y`) in `root`, then its ancestors that
+    /// touch `window`.
+    pub fn chain<A: Accessible>(root: A, x: i32, y: i32, window: Region) -> Vec<ElementHit> {
+        let (object, child) = match root.hit_test(x, y) {
+            None => return Vec::new(),
+            // Outside the client area only the window and its parents apply.
+            Some(Hit::Outside) => (root.parent(), CHILDID_SELF),
+            Some(hit) => {
+                let (object, child) = deepest(root, hit, x, y);
+                (Some(object), child)
+            }
+        };
+        let mut elements = Vec::new();
+        if let Some(object) = &object
+            && child != CHILDID_SELF
+            && let Some(region) = object.location(child)
+            && keep(region, window)
+        {
+            elements.push(ElementHit {
+                region,
+                role: object.role(child),
+            });
+        }
+        // An object without a usable rectangle (a scrolled document taller
+        // than the window, the desktop) is skipped; its parents still count.
+        let mut current = object;
+        for _ in 0..64 {
+            let Some(accessible) = current else {
+                break;
+            };
+            if let Some(region) = accessible.location(CHILDID_SELF)
+                && keep(region, window)
+                && !elements.iter().any(|kept| same(kept.region, region))
+            {
+                elements.push(ElementHit {
+                    region,
+                    role: accessible.role(CHILDID_SELF),
+                });
+            }
+            current = accessible.parent();
+        }
+        elements
+    }
+
+    /// Follows `hit` through child objects to the deepest object under the
+    /// point, and returns it with the simple child there.
+    fn deepest<A: Accessible>(mut object: A, mut hit: Hit<A>, x: i32, y: i32) -> (A, i32) {
+        for _ in 0..64 {
+            match hit {
+                Hit::Child(id) => return (object, id),
+                Hit::Object(child) => object = child,
+                Hit::Outside => break,
+            }
+            match object.hit_test(x, y) {
+                Some(next) => hit = next,
+                None => break,
+            }
+        }
+        (object, CHILDID_SELF)
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::{ffi::c_void, ptr};
@@ -345,14 +434,15 @@ mod imp {
             Foundation::HWND,
             System::{
                 Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IDispatch},
-                Variant::{VARIANT, VT_I4, VariantClear},
+                Variant::{VARIANT, VT_DISPATCH, VT_I4, VariantClear},
             },
             UI::Accessibility::{AccessibleObjectFromWindow, IAccessible},
         },
         core::Interface,
     };
 
-    use super::{ElementHit, ElementRole, Region, WindowInfo, keep, same};
+    use super::msaa::{self, Accessible, CHILDID_SELF, Hit};
+    use super::{ElementHit, ElementRole, Region, WindowInfo};
 
     /// `OBJID_CLIENT`, the accessible object for a window's client area.
     const OBJID_CLIENT: u32 = 0xFFFF_FFFC;
@@ -369,18 +459,6 @@ mod imp {
         }
     }
 
-    fn element_role(accessible: &IAccessible, child: &VARIANT) -> ElementRole {
-        let Ok(value) = (unsafe { accessible.get_accRole(child) }) else {
-            return ElementRole::Unknown;
-        };
-        let value = OwnedVariant(value);
-        // Most providers return a `VT_I4` role id; string roles are ignored.
-        match i32::try_from(&value.0) {
-            Ok(id) => role_of(id),
-            Err(_) => ElementRole::Unknown,
-        }
-    }
-
     fn ensure_com() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| unsafe {
@@ -388,12 +466,12 @@ mod imp {
         });
     }
 
-    fn child_self() -> VARIANT {
+    fn child_variant(id: i32) -> VARIANT {
         let mut variant = VARIANT::default();
         unsafe {
             let inner = &mut *variant.Anonymous.Anonymous;
             inner.vt = VT_I4;
-            inner.Anonymous.lVal = 0;
+            inner.Anonymous.lVal = id;
         }
         variant
     }
@@ -409,20 +487,53 @@ mod imp {
         }
     }
 
-    fn location(accessible: &IAccessible, child: &VARIANT) -> Option<Region> {
-        let (mut x, mut y, mut width, mut height) = (0, 0, 0, 0);
-        unsafe {
-            accessible
-                .accLocation(&mut x, &mut y, &mut width, &mut height, child)
-                .ok()?;
+    impl Accessible for IAccessible {
+        fn hit_test(&self, x: i32, y: i32) -> Option<Hit<Self>> {
+            let hit = OwnedVariant(unsafe { self.accHitTest(x, y) }.ok()?);
+            let inner = unsafe { &hit.0.Anonymous.Anonymous };
+            Some(match inner.vt {
+                VT_I4 => Hit::Child(unsafe { inner.Anonymous.lVal }),
+                // A child object that is not an `IAccessible` cannot be
+                // inspected: the hit is this object.
+                VT_DISPATCH => unsafe { inner.Anonymous.pdispVal.as_ref() }
+                    .and_then(|object| object.cast().ok())
+                    .map_or(Hit::Child(CHILDID_SELF), Hit::Object),
+                _ => Hit::Outside,
+            })
         }
-        (width > 0 && height > 0)
-            .then(|| Region::new(x as f32, y as f32, width as f32, height as f32))
-    }
 
-    fn parent(accessible: &IAccessible) -> Option<IAccessible> {
-        let parent: IDispatch = unsafe { accessible.accParent().ok()? };
-        parent.cast().ok()
+        fn location(&self, child: i32) -> Option<Region> {
+            let (mut x, mut y, mut width, mut height) = (0, 0, 0, 0);
+            unsafe {
+                self.accLocation(
+                    &mut x,
+                    &mut y,
+                    &mut width,
+                    &mut height,
+                    &child_variant(child),
+                )
+                .ok()?;
+            }
+            (width > 0 && height > 0)
+                .then(|| Region::new(x as f32, y as f32, width as f32, height as f32))
+        }
+
+        fn role(&self, child: i32) -> ElementRole {
+            let Ok(value) = (unsafe { self.get_accRole(&child_variant(child)) }) else {
+                return ElementRole::Unknown;
+            };
+            let value = OwnedVariant(value);
+            // Most providers return a `VT_I4` role id; string roles are ignored.
+            match i32::try_from(&value.0) {
+                Ok(id) => role_of(id),
+                Err(_) => ElementRole::Unknown,
+            }
+        }
+
+        fn parent(&self) -> Option<Self> {
+            let parent: IDispatch = unsafe { self.accParent().ok()? };
+            parent.cast().ok()
+        }
     }
 
     pub fn at(window: WindowInfo, x: f32, y: f32) -> Vec<ElementHit> {
@@ -431,50 +542,16 @@ mod imp {
         }
         ensure_com();
         let hwnd = HWND(window.id as usize as *mut c_void);
-        unsafe {
-            let mut raw: *mut c_void = ptr::null_mut();
+        let mut raw: *mut c_void = ptr::null_mut();
+        let root = unsafe {
             if AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, &IAccessible::IID, &mut raw).is_err()
                 || raw.is_null()
             {
                 return Vec::new();
             }
-            let root: IAccessible = Interface::from_raw(raw);
-            let Ok(hit) = root.accHitTest(x.round() as i32, y.round() as i32) else {
-                return Vec::new();
-            };
-            let hit = OwnedVariant(hit);
-            let mut elements = Vec::new();
-            // The hit result may be a child id or an object; `accLocation`
-            // resolves either against `root`.
-            if let Some(region) = location(&root, &hit.0)
-                && keep(region, window.region)
-            {
-                elements.push(ElementHit {
-                    region,
-                    role: element_role(&root, &hit.0),
-                });
-            }
-            let mut current = parent(&root);
-            for _ in 0..64 {
-                let Some(accessible) = current else {
-                    break;
-                };
-                let Some(region) = location(&accessible, &child_self()) else {
-                    break;
-                };
-                if !keep(region, window.region) {
-                    break;
-                }
-                if !elements.iter().any(|kept| same(kept.region, region)) {
-                    elements.push(ElementHit {
-                        region,
-                        role: element_role(&accessible, &child_self()),
-                    });
-                }
-                current = parent(&accessible);
-            }
-            elements
-        }
+            IAccessible::from_raw(raw)
+        };
+        msaa::chain(root, x.round() as i32, y.round() as i32, window.region)
     }
 }
 
@@ -490,7 +567,162 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{Region, keep, same};
+    use super::msaa::{self, Accessible, CHILDID_SELF, Hit};
+    use super::{ElementHit, ElementRole, Region, keep, same};
+
+    /// One object of a fake MSAA tree: its rectangle, its parent, its child
+    /// objects (`VT_DISPATCH` hits) and its simple children (`VT_I4` hits).
+    struct FakeObject {
+        region: Region,
+        parent: Option<usize>,
+        objects: Vec<usize>,
+        simple: Vec<Region>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Fake<'a> {
+        tree: &'a [FakeObject],
+        index: usize,
+    }
+
+    fn contains(region: Region, x: i32, y: i32) -> bool {
+        (region.x..region.x + region.width).contains(&(x as f32))
+            && (region.y..region.y + region.height).contains(&(y as f32))
+    }
+
+    impl Accessible for Fake<'_> {
+        fn hit_test(&self, x: i32, y: i32) -> Option<Hit<Self>> {
+            let object = &self.tree[self.index];
+            if !contains(object.region, x, y) {
+                return Some(Hit::Outside);
+            }
+            if let Some(&index) = object
+                .objects
+                .iter()
+                .find(|&&index| contains(self.tree[index].region, x, y))
+            {
+                return Some(Hit::Object(Fake { index, ..*self }));
+            }
+            let id = object
+                .simple
+                .iter()
+                .position(|region| contains(*region, x, y))
+                .map_or(CHILDID_SELF, |position| position as i32 + 1);
+            Some(Hit::Child(id))
+        }
+
+        fn location(&self, child: i32) -> Option<Region> {
+            let object = &self.tree[self.index];
+            match child {
+                CHILDID_SELF => Some(object.region),
+                id => object.simple.get(id as usize - 1).copied(),
+            }
+        }
+
+        fn role(&self, child: i32) -> ElementRole {
+            match child {
+                CHILDID_SELF => ElementRole::Container,
+                _ => ElementRole::Control,
+            }
+        }
+
+        fn parent(&self) -> Option<Self> {
+            let index = self.tree[self.index].parent?;
+            Some(Fake { index, ..*self })
+        }
+    }
+
+    /// Desktop, window, client area (the root), a pane and a toolbar with
+    /// one button, like a Chromium window.
+    fn browser_tree() -> Vec<FakeObject> {
+        let object = |x, y, width, height, parent, objects| FakeObject {
+            region: Region::new(x, y, width, height),
+            parent,
+            objects,
+            simple: Vec::new(),
+        };
+        let mut tree = vec![
+            object(0.0, 0.0, 4000.0, 3000.0, None, vec![1]),
+            object(100.0, 100.0, 400.0, 300.0, Some(0), vec![2]),
+            object(100.0, 130.0, 400.0, 270.0, Some(1), vec![3]),
+            object(110.0, 140.0, 300.0, 200.0, Some(2), vec![4]),
+            object(120.0, 150.0, 200.0, 40.0, Some(3), vec![]),
+        ];
+        tree[4].simple.push(Region::new(130.0, 155.0, 40.0, 30.0));
+        tree
+    }
+
+    fn regions(hits: &[ElementHit]) -> Vec<Region> {
+        hits.iter().map(|hit| hit.region).collect()
+    }
+
+    #[test]
+    fn a_hit_on_a_child_object_yields_the_deepest_element_and_its_ancestors() {
+        let tree = browser_tree();
+        let root = Fake {
+            tree: &tree,
+            index: 2,
+        };
+
+        let hits = msaa::chain(root, 140, 160, tree[1].region);
+        assert_eq!(
+            regions(&hits),
+            [
+                Region::new(130.0, 155.0, 40.0, 30.0),
+                Region::new(120.0, 150.0, 200.0, 40.0),
+                Region::new(110.0, 140.0, 300.0, 200.0),
+                Region::new(100.0, 130.0, 400.0, 270.0),
+                Region::new(100.0, 100.0, 400.0, 300.0),
+            ]
+        );
+        assert_eq!(hits[0].role, ElementRole::Control);
+        assert_eq!(hits[1].role, ElementRole::Container);
+    }
+
+    #[test]
+    fn a_simple_child_of_the_client_area_is_followed_by_the_client_area_and_the_window() {
+        let mut tree = browser_tree();
+        tree[2].objects.clear();
+        tree[2].simple.push(Region::new(400.0, 300.0, 50.0, 20.0));
+        let root = Fake {
+            tree: &tree,
+            index: 2,
+        };
+        let window = tree[1].region;
+
+        assert_eq!(
+            regions(&msaa::chain(root, 410, 305, window)),
+            [
+                Region::new(400.0, 300.0, 50.0, 20.0),
+                Region::new(100.0, 130.0, 400.0, 270.0),
+                window,
+            ]
+        );
+        // Above the client area (the title bar) only the window is left.
+        assert_eq!(regions(&msaa::chain(root, 140, 110, window)), [window]);
+    }
+
+    #[test]
+    fn an_ancestor_without_a_usable_rectangle_is_skipped_and_its_parents_are_kept() {
+        let mut tree = browser_tree();
+        // The pane is a scrolled document much taller than the window.
+        tree[3].region = Region::new(110.0, -6000.0, 300.0, 8000.0);
+        let root = Fake {
+            tree: &tree,
+            index: 2,
+        };
+        let window = tree[1].region;
+
+        assert_eq!(
+            regions(&msaa::chain(root, 140, 160, window)),
+            [
+                Region::new(130.0, 155.0, 40.0, 30.0),
+                Region::new(120.0, 150.0, 200.0, 40.0),
+                Region::new(100.0, 130.0, 400.0, 270.0),
+                window,
+            ]
+        );
+    }
 
     #[test]
     fn keep_accepts_overlapping_and_rejects_empty_disjoint_or_oversized_rectangles() {
