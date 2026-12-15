@@ -1,33 +1,32 @@
 name: CI
 
-# Pull requests and main only: a push to a branch with an open pull request
-# used to start two identical runs (the push and the pull request).
+# Checks run on pull requests only: code that is merged into main passed
+# them, so nothing tests main again. main's ruleset requires the job "CI",
+# so a pull request merges only when its checks passed on the code that
+# main will get.
+# Pull requests restore main's cargo caches, and a cache that a pull
+# request saves is visible to that pull request only. A push to main that
+# changes the cache key (dependencies, toolchain, cache setup) builds the
+# code again without checks, and saves new caches on main.
 on:
+  # Every pull request, docs included: the "CI" check must report on each
+  # one, or the ruleset blocks it. The changes job skips what is not needed.
+  pull_request:
   push:
     branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "assets/screenshots/**"
-      - ".agents/**"
-      - "skills-lock.json"
-      - "LICENSE"
-      - "macos/**"
-      - "scripts/**"
-  pull_request:
-    paths-ignore:
-      - "**/*.md"
-      - "assets/screenshots/**"
-      - ".agents/**"
-      - "skills-lock.json"
-      - "LICENSE"
-      - "macos/**"
-      - "scripts/**"
+    # The files that rust-cache puts in the cache key, and the cache setup.
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "**/.cargo/config.toml"
+      - "rust-toolchain.toml"
+      - ".github/actions/setup-rust/**"
+      - ".github/workflows/ci.yml"
+  # GitHub removes a cache that no run restored for 7 days. Two runs a week
+  # keep main's caches in use, and save them again if GitHub removed them.
+  schedule:
+    - cron: "17 4 * * 1,4"
   workflow_dispatch:
-    inputs:
-      force:
-        description: "Run every job, even where this code already passed (e.g. to rebuild main's caches)."
-        type: boolean
-        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -35,8 +34,6 @@ concurrency:
 
 permissions:
   contents: read
-  # Looks up the markers of code that already passed (.github/actions/tested-tree).
-  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -45,95 +42,60 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
-  # Stage 1, on a Linux runner (cheap, always available): fail fast before
-  # the platform runners start. Clippy cross-checks the macOS code, so it is
-  # covered even while macOS runners are scarce.
-  # Code that already passed is not tested again: the merge commit of a pull
-  # request whose merge was tested, a re-run, the same code on another
-  # branch. Stage 1 looks the code up and starts stage 2 only for the OSes
-  # it has not passed on yet, so a skipped OS does not even wait for a runner.
-  # Pull requests restore main's cargo caches, and only a run on main can
-  # refresh them: so on main, when the dependencies change, every job runs
-  # anyway. A manual run with "force" does the same.
-  check:
-    name: Check (clippy, macOS target)
+  # Tells, from the files that the pull request changes, which checks it
+  # needs: a pull request that only changes docs needs none.
+  changes:
+    name: Changes
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     outputs:
-      test-matrix: ${{ steps.matrix.outputs.json }}
+      app: ${{ steps.diff.outputs.app }}
+      xcap: ${{ steps.diff.outputs.xcap }}
+      scripts: ${{ steps.diff.outputs.scripts }}
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: recursive
-          # The parent commit, to tell whether the dependencies changed.
+          # The checkout is a merge commit whose first parent is the base
+          # branch, so HEAD^1..HEAD is what the pull request changes.
           fetch-depth: 2
 
-      - name: Refresh main's caches?
-        id: refresh
-        env:
-          EVENT: ${{ github.event_name }}
-          FORCE: ${{ inputs.force }}
+      - name: Changed files
+        id: diff
         run: |
-          if [[ "$FORCE" == "true" ]]; then
-            echo "run-all=true" >> "$GITHUB_OUTPUT"
-            echo "Manual run with force: every job runs."
-          elif [[ "$EVENT" == "push" ]] && ! git diff --quiet HEAD^1 HEAD -- Cargo.lock rust-toolchain.toml .github/actions/setup-rust; then
-            echo "run-all=true" >> "$GITHUB_OUTPUT"
-            echo "Dependencies changed on main: every job runs, to refresh main's caches."
+          files="$(git diff --name-only HEAD^1 HEAD)"
+          echo "$files"
+          # Docs, screenshots and packaging files do not change what the
+          # tests build.
+          if grep -qvE '\.md$|^assets/screenshots/|^\.agents/|^skills-lock\.json$|^LICENSE$|^macos/|^scripts/' <<< "$files"; then
+            echo "app=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^vendor/xcap$|^\.gitmodules$' <<< "$files"; then
+            echo "xcap=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^scripts/|^\.github/workflows/ci\.yml$' <<< "$files"; then
+            echo "scripts=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - id: tested
-        if: steps.refresh.outputs.run-all != 'true'
-        uses: ./.github/actions/tested-tree
-        with:
-          lookup: check macos windows
-
-      - uses: ./.github/actions/setup-rust
-        if: steps.tested.outputs.check != 'true'
-        with:
-          targets: aarch64-apple-darwin
-          cache-key: check
-
-      - uses: ./.github/actions/clippy-macos
-        if: steps.tested.outputs.check != 'true'
-
-      - uses: ./.github/actions/tested-tree
-        if: steps.tested.outputs.check != 'true'
-        with:
-          record: check
-
-      - name: OSes left to test
-        id: matrix
-        env:
-          MACOS: ${{ steps.tested.outputs.macos }}
-          WINDOWS: ${{ steps.tested.outputs.windows }}
-        run: |
-          oses=()
-          [[ "$MACOS" == "true" ]] || oses+=('{"os":"macos-latest"}')
-          [[ "$WINDOWS" == "true" ]] || oses+=('{"os":"windows-latest"}')
-          json="[$(IFS=,; echo "${oses[*]}")]"
-          echo "json=$json" >> "$GITHUB_OUTPUT"
-          echo "Stage 2: $json"
-
-  # Stage 2: build and test on each platform still to test, once stage 1
-  # passed.
+  # One job per OS, in parallel. Clippy runs on each OS, because the code
+  # for each platform compiles only on that platform.
   test:
     name: Test (${{ matrix.os }})
-    needs: check
-    if: needs.check.outputs.test-matrix != '[]'
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.check.outputs.test-matrix) }}
+        os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-          # The parent commit, to tell whether vendor/xcap changed.
-          fetch-depth: 2
 
+      # The same cache key as the cache job below, so this job restores
+      # the cache that main saved.
       - uses: ./.github/actions/setup-rust
         with:
           cache-key: test
@@ -141,29 +103,150 @@ jobs:
       - name: Test
         run: cargo test --locked --workspace
 
-      # macOS has the same clippy in stage 1, so it runs here on Windows only.
-      # With a warm cache it re-checks just the workspace's own crates.
+      # With the cache, clippy checks only the workspace's own crates.
       - name: Clippy
-        if: runner.os == 'Windows'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      # A pull request's checkout is a merge commit whose first parent is the
-      # base branch, so this compares the submodule against the base.
-      - name: Did vendor/xcap change?
-        id: xcap
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" != "pull_request" ] \
-            || ! git diff --quiet HEAD^1 HEAD -- vendor/xcap .gitmodules; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # vendor/xcap is excluded from the root workspace and intentionally ignores
-      # its library Cargo.lock, so resolve it independently in this clean checkout.
+      # vendor/xcap is excluded from the root workspace and ignores its
+      # library Cargo.lock, so cargo resolves it on its own here.
       - name: Test xcap
-        if: steps.xcap.outputs.changed == 'true'
+        if: needs.changes.outputs.xcap == 'true'
         run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
 
-      - uses: ./.github/actions/tested-tree
+  # The release workflow runs these scripts, and runs no checks.
+  release-scripts:
+    name: Release scripts
+    needs: changes
+    if: needs.changes.outputs.scripts == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # The tests replace cargo with fakes, so no Rust toolchain is needed.
+      - name: Release script syntax and version failure tests
+        run: |
+          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh scripts/release-version.sh; do
+            bash -n "$script"
+          done
+          fake_dir="$(mktemp -d)"
+          trap 'rm -rf "$fake_dir"' EXIT
+          PYTHONPYCACHEPREFIX="$fake_dir/pycache" python3 -m py_compile scripts/release-manifest.py scripts/test-release-rollback.py
+          python3 scripts/test-release-rollback.py
+          cat > "$fake_dir/cargo" <<'EOF'
+          #!/usr/bin/env bash
+          printf '%s\n' '{"packages":[{"name":"snapit","version":"9.8.7-beta.1"}]}'
+          EOF
+          chmod +x "$fake_dir/cargo"
+          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
+            version="$(PATH="$fake_dir:$PATH" "$script" --version)"
+            [[ "$version" == "9.8.7-beta.1" ]] || { echo "bad version from $script: $version" >&2; exit 1; }
+          done
+          cat > "$fake_dir/cargo" <<'EOF'
+          #!/usr/bin/env bash
+          exit 42
+          EOF
+          chmod +x "$fake_dir/cargo"
+          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
+            if PATH="$fake_dir:$PATH" "$script" --version >/dev/null 2>&1; then
+              echo "$script silently accepted failed cargo metadata" >&2
+              exit 1
+            fi
+          done
+          cat > "$fake_dir/cargo" <<'EOF'
+          #!/usr/bin/env bash
+          printf '%s\n' '{"packages":[]}'
+          EOF
+          chmod +x "$fake_dir/cargo"
+          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
+            if PATH="$fake_dir:$PATH" "$script" --version >/dev/null 2>&1; then
+              echo "$script silently accepted a missing package version" >&2
+              exit 1
+            fi
+          done
+
+          mkdir "$fake_dir/assets"
+          for asset in \
+            SnapIt-9.8.7-beta.1-macos-aarch64.zip \
+            SnapIt-9.8.7-beta.1-macos-aarch64.dmg \
+            SnapIt-9.8.7-beta.1-macos-x86_64.zip \
+            SnapIt-9.8.7-beta.1-macos-x86_64.dmg \
+            SnapIt-9.8.7-beta.1-windows-x86_64-setup.exe \
+            SnapIt-9.8.7-beta.1-windows-aarch64-setup.exe; do
+            printf 'release asset\n' > "$fake_dir/assets/$asset"
+          done
+          python3 scripts/release-manifest.py --dir "$fake_dir/assets" \
+            --version 9.8.7-beta.1 --repo owner/repo >/dev/null
+          python3 - "$fake_dir/assets/latest.json" <<'PY'
+          import json, sys
+          expected = {
+              "macos-aarch64", "macos-aarch64-dmg",
+              "macos-x86_64", "macos-x86_64-dmg",
+              "windows-x86_64", "windows-aarch64",
+          }
+          assets = json.load(open(sys.argv[1], encoding="utf-8"))["assets"]
+          if set(assets) != expected:
+              raise SystemExit(f"bad release asset keys: {sorted(assets)}")
+          PY
+
+          # release-version.sh sets only [workspace.package] version.
+          mkdir -p "$fake_dir/version/scripts"
+          cp scripts/release-version.sh "$fake_dir/version/scripts/"
+          printf '%s\n' '[workspace.package]' 'version = "1.2.3"' '' '[workspace.dependencies]' 'foo = { version = "1.2.3" }' \
+            > "$fake_dir/version/Cargo.toml"
+          printf '%s\n' '#!/usr/bin/env bash' 'exit 0' > "$fake_dir/cargo"
+          version="$(PATH="$fake_dir:$PATH" "$fake_dir/version/scripts/release-version.sh" 42)"
+          [[ "$version" == "1.2.42" ]] || { echo "bad release version: $version" >&2; exit 1; }
+          grep -qx 'version = "1.2.42"' "$fake_dir/version/Cargo.toml"
+          grep -qx 'foo = { version = "1.2.3" }' "$fake_dir/version/Cargo.toml" \
+            || { echo "release-version.sh changed another version" >&2; exit 1; }
+
+  # The only check that main's ruleset requires: its name stays the same
+  # when the jobs above change. A job that the pull request does not need
+  # is skipped, and a skipped job counts as passed.
+  ci:
+    name: CI
+    needs: [changes, test, release-scripts]
+    if: github.event_name == 'pull_request' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every needed job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do
+            if [[ "$result" != "success" && "$result" != "skipped" ]]; then
+              exit 1
+            fi
+          done
+
+  # Builds what the test job builds, so that main's caches hold the
+  # dependencies of both commands. No test runs, and lints do not fail it.
+  # If main already has the cache of this key, the job only restores it.
+  cache:
+    name: Main's cache (${{ matrix.os }})
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
         with:
-          record: ${{ runner.os == 'macOS' && 'macos' || 'windows' }}
+          submodules: recursive
+
+      - uses: ./.github/actions/setup-rust
+        id: rust
+        with:
+          cache-key: test
+
+      - name: Build
+        if: steps.rust.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo test --locked --workspace --no-run
+          cargo clippy --locked --workspace --all-targets

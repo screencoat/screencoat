@@ -1718,9 +1718,7 @@ mod tests {
     fn hdr_blending_keeps_the_frame_in_linear_scrgb() {
         let mut raw = vec![0; 4 * 4 * 6];
         blend_hdr_pixel(4, &mut raw, 1, 1, [1.0, 0.5, 0.25], 1.0);
-        let image = HdrImage::new(4, 4, raw, 203.0).with_sdr_white(203.0);
-        assert_eq!(image.reference_white_nits(), 203.0);
-        assert_eq!(image.sdr_white_nits(), 203.0);
+        let image = HdrImage::new(4, 4, raw, 203.0);
         assert_eq!(image.pixel_f32(1, 1), [1.0, 0.5, 0.25]);
         assert_eq!(image.pixel_f32(0, 0), [0.0; 3]);
     }
@@ -1791,7 +1789,7 @@ mod tests {
     }
 
     #[test]
-    fn particle_and_glow_effects_emit_multiple_colors() {
+    fn multicolour_click_effects_emit_more_than_one_colour() {
         for effect in [
             ClickEffect::Sparkle,
             ClickEffect::Firework,
@@ -1838,7 +1836,7 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_visible_cursor_still_needs_compositing() {
+    fn pointer_redraw_is_needed_for_a_shown_cursor_a_cursor_change_or_a_click() {
         assert!(needs_pointer_redraw(0, 0, false, true));
         assert!(!needs_pointer_redraw(0, 0, false, false));
         assert!(needs_pointer_redraw(0, 1, false, false));

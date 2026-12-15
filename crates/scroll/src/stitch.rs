@@ -78,11 +78,10 @@ pub enum FeedOutcome {
     Failed(String),
 }
 
-/// One vertical slice of the downscaled live preview, with a stable id and
-/// monotonic revision so UI views only re-upload changed tiles.
+/// One vertical slice of the downscaled live preview, with a monotonic
+/// revision so UI views only re-upload changed tiles.
 #[derive(Clone, Debug)]
 pub struct PreviewTile {
-    pub id: u64,
     pub revision: u64,
     pub source_start: u32,
     pub source_rows: u32,
@@ -169,13 +168,6 @@ pub(crate) struct FrameProfile {
 }
 
 impl FrameProfile {
-    #[cfg(test)]
-    fn from_image(image: RgbaImage, scale: f32) -> Self {
-        let (w, h) = image.dimensions();
-        let grid = sample_grid(image.as_raw(), w as usize, h as usize);
-        Self::from_image_with_grid(&image, scale, grid)
-    }
-
     pub(crate) fn from_image_with_grid(image: &RgbaImage, scale: f32, grid: [u32; 64]) -> Self {
         let (width, height) = image.dimensions();
         let w = width as usize;
@@ -332,11 +324,6 @@ impl FrameProfile {
             .map(|(a, b)| u32::from(a.abs_diff(*b)))
             .sum();
         sum as f32 / span as f32
-    }
-
-    #[allow(dead_code)]
-    fn matches_grid(&self, other: &Self) -> bool {
-        self.grid == other.grid
     }
 
     fn has_broad_texture(&self, y: usize) -> bool {
@@ -820,7 +807,6 @@ impl Stitcher {
         )?);
         self.preview_revision = NEXT_PREVIEW_REVISION.fetch_add(1, Ordering::Relaxed);
         self.preview = Some(PreviewTile {
-            id: 0,
             revision: self.preview_revision,
             source_start: start,
             source_rows: rows,
@@ -2478,25 +2464,6 @@ impl Stitcher {
         Ok(())
     }
 
-    /// Read one full-canvas row (0..total_height) without assembling the full
-    /// output buffer.
-    #[cfg(test)]
-    fn canvas_row(&mut self, y: u32) -> Result<Vec<u8>> {
-        let mut dst = vec![0u8; self.width as usize * 4];
-        self.canvas_row_into(y, &mut dst)?;
-        Ok(dst)
-    }
-
-    #[cfg(test)]
-    fn render_preview_slice(
-        &mut self,
-        prev_w: u32,
-        source_y0: u32,
-        source_y1: u32,
-    ) -> Result<RgbaImage> {
-        self.render_preview_slice_with_reuse(prev_w, source_y0, source_y1, None, Some((0, u32::MAX)))
-    }
-
     fn render_preview_slice_with_reuse(
         &mut self,
         prev_w: u32,
@@ -3972,6 +3939,24 @@ fn score_fine_shift(
 mod tests {
     use super::*;
 
+    fn profile(image: RgbaImage, scale: f32) -> FrameProfile {
+        let (w, h) = image.dimensions();
+        let grid = sample_grid(image.as_raw(), w as usize, h as usize);
+        FrameProfile::from_image_with_grid(&image, scale, grid)
+    }
+
+    /// Read one full-canvas row (0..total_height) without assembling the full
+    /// output buffer.
+    fn canvas_row(stitcher: &mut Stitcher, y: u32) -> Result<Vec<u8>> {
+        let mut dst = vec![0u8; stitcher.width as usize * 4];
+        stitcher.canvas_row_into(y, &mut dst)?;
+        Ok(dst)
+    }
+
+    fn preview_slice(stitcher: &mut Stitcher, prev_w: u32, y0: u32, y1: u32) -> Result<RgbaImage> {
+        stitcher.render_preview_slice_with_reuse(prev_w, y0, y1, None, Some((0, u32::MAX)))
+    }
+
     /// Build a rich synthetic long document with horizontal bars, text-like
     /// vertical glyphs, optional sticky header/footer, and an optional moving
     /// scrollbar on the right edge.
@@ -4020,7 +4005,6 @@ mod tests {
     ) -> RgbaImage {
         let w = doc.width();
         let mut out = RgbaImage::new(w, view_h);
-        let active_h = view_h - sticky_top - sticky_bottom;
         for y in 0..view_h {
             for x in 0..w {
                 let mut px = if y < sticky_top {
@@ -4063,7 +4047,6 @@ mod tests {
                 out.put_pixel(x, y, px);
             }
         }
-        let _ = active_h;
         out
     }
 
@@ -4296,6 +4279,7 @@ mod tests {
             FeedOutcome::Initial
         ));
         assert_eq!(stitcher.total_height(), 30_001);
+        assert_eq!(stitcher.width(), 4);
     }
 
     #[test]
@@ -4303,14 +4287,14 @@ mod tests {
         let mut stitcher = Stitcher::new(StitchConfig::default());
         stitcher.width = 4;
         stitcher.frame_height = 100;
-        let initial = Arc::new(FrameProfile::from_image(RgbaImage::new(4, 100), 1.0));
+        let initial = Arc::new(profile(RgbaImage::new(4, 100), 1.0));
         stitcher.committed = Some(CommittedAnchor::new(initial, 0));
         stitcher.rows = PagedRows::new(4);
         stitcher.rows.append_down(0, &vec![0; 100 * 16]).unwrap();
         stitcher.below_rows = 100;
 
         let raw_img = RgbaImage::new(4, 100);
-        let frame = Arc::new(FrameProfile::from_image(raw_img.clone(), 1.0));
+        let frame = Arc::new(profile(raw_img.clone(), 1.0));
         assert!(stitcher.commit_frame(frame.clone(), &raw_img, 150).is_err());
         assert_eq!(stitcher.total_height(), 100);
         assert_eq!(stitcher.committed.as_ref().unwrap().y, 0);
@@ -4377,7 +4361,7 @@ mod tests {
                 frame.put_pixel(x, y, image::Rgba([value, x as u8, y as u8, 255]));
             }
         }
-        let profile = Arc::new(FrameProfile::from_image(frame.clone(), 1.0));
+        let profile = Arc::new(profile(frame.clone(), 1.0));
         let mut stitcher = Stitcher::new(StitchConfig::default());
         stitcher.width = 4;
         stitcher.frame_height = 300;
@@ -4444,8 +4428,8 @@ mod tests {
         let doc = make_document(400, 1200);
         let prev_img = viewport_frame(&doc, 0, 300, 48, 0, false, false);
         let curr_img = viewport_frame(&doc, 40, 300, 0, 0, false, false);
-        let prev = FrameProfile::from_image(prev_img.clone(), 1.0);
-        let curr = FrameProfile::from_image(curr_img.clone(), 1.0);
+        let prev = profile(prev_img.clone(), 1.0);
+        let curr = profile(curr_img.clone(), 1.0);
         let mut stitcher = Stitcher::new(StitchConfig::default());
         stitcher.width = 400;
         stitcher.frame_height = 300;
@@ -4521,22 +4505,11 @@ mod tests {
             let stride = assembled.width() as usize * 4;
             let offset = y as usize * stride;
             assert_eq!(
-                stitcher.canvas_row(y).unwrap(),
+                canvas_row(&mut stitcher, y).unwrap(),
                 assembled.as_raw()[offset..offset + stride],
                 "canvas row {y}"
             );
         }
-    }
-
-    #[test]
-    fn initial_frame_has_no_configured_height_limit() {
-        let mut stitcher = Stitcher::new(StitchConfig::default());
-        assert!(matches!(
-            stitcher.feed(RgbaImage::new(32, 301)),
-            FeedOutcome::Initial
-        ));
-        assert_eq!(stitcher.total_height(), 301);
-        assert_eq!(stitcher.width(), 32);
     }
 
     #[test]
@@ -5631,9 +5604,8 @@ mod tests {
         let w = 800;
         let view_h = 640;
         let doc = make_vertical_graph_doc(w, 1200, 90);
-        let prev = FrameProfile::from_image(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
-        let curr =
-            FrameProfile::from_image(viewport_frame(&doc, 224, view_h, 0, 0, false, false), 1.0);
+        let prev = profile(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
+        let curr = profile(viewport_frame(&doc, 224, view_h, 0, 0, false, false), 1.0);
         let fine_x = curr.fine_x_range(0, 0);
         let prev_weights = BandWeights::new(&prev, &fine_x);
 
@@ -5649,9 +5621,8 @@ mod tests {
         // Moderate unique payload inside band 7: wrong periodic shift fails narrow-window
         // band quality (> 6.5) and stays within `standard_ok()` (~12 MAD), while true shift is 0.0.
         let doc = make_vertical_graph_doc(w, 1200, 32);
-        let prev = FrameProfile::from_image(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
-        let curr =
-            FrameProfile::from_image(viewport_frame(&doc, 384, view_h, 0, 0, false, false), 1.0);
+        let prev = profile(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
+        let curr = profile(viewport_frame(&doc, 384, view_h, 0, 0, false, false), 1.0);
         let fine_x = curr.fine_x_range(0, 0);
         let prev_weights = BandWeights::new(&prev, &fine_x);
 
@@ -5665,9 +5636,8 @@ mod tests {
         let w = 640u32;
         let view_h = 480u32;
         let doc = make_document(w, 1200);
-        let prev = FrameProfile::from_image(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
-        let curr =
-            FrameProfile::from_image(viewport_frame(&doc, 160, view_h, 0, 0, false, false), 1.0);
+        let prev = profile(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
+        let curr = profile(viewport_frame(&doc, 160, view_h, 0, 0, false, false), 1.0);
 
         let left_margin = 96u32;
         let right_margin = 80u32;
@@ -5760,8 +5730,8 @@ mod tests {
                 curr_img.put_pixel(x, y, p);
             }
         }
-        let prev = FrameProfile::from_image(prev_img, 1.0);
-        let curr = FrameProfile::from_image(curr_img, 1.0);
+        let prev = profile(prev_img, 1.0);
+        let curr = profile(curr_img, 1.0);
         let fine_x = curr.fine_x_range(0, 0);
         let prev_weights = BandWeights::new(&prev, &fine_x);
 
@@ -5820,13 +5790,13 @@ mod tests {
         for scroll_y in (0..=2200).step_by(110) {
             let _ = stitcher.feed(build_frame(scroll_y as u32));
             let tile = stitcher.preview_tile().expect("preview tile present");
-            let full = stitcher
-                .render_preview_slice(
-                    tile.image.width(),
-                    tile.source_start,
-                    tile.source_start + tile.source_rows,
-                )
-                .expect("full preview render succeeds");
+            let full = preview_slice(
+                &mut stitcher,
+                tile.image.width(),
+                tile.source_start,
+                tile.source_start + tile.source_rows,
+            )
+            .expect("full preview render succeeds");
             assert_eq!(
                 tile.image.dimensions(),
                 full.dimensions(),
@@ -5893,16 +5863,19 @@ mod tests {
         // and both recycled buffers sit in `pool`.
         assert_eq!(weak1.strong_count(), 0);
         assert_eq!(weak2.strong_count(), 1);
-        let reused_a = pool.take(len0);
-        let reused_b = pool.take(len0);
-        assert_eq!(reused_a.as_ptr(), ptr1);
-        assert_eq!(reused_b.as_ptr(), ptr0);
+        let a = pool.take(len0);
+        let b = pool.take(len0);
+        let mut reused = [a.as_ptr(), b.as_ptr()];
+        let mut released = [ptr0, ptr1];
+        reused.sort();
+        released.sort();
+        assert_eq!(reused, released);
     }
 
     #[test]
     fn anchor_caches_and_invalidates_band_weights_by_fine_x() {
         let doc = make_document(640, 800);
-        let profile = Arc::new(FrameProfile::from_image(
+        let profile = Arc::new(profile(
             viewport_frame(&doc, 0, 480, 0, 0, false, false),
             1.0,
         ));

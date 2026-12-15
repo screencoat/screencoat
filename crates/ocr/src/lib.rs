@@ -92,14 +92,6 @@ const STRIP_HEIGHT: u32 = 3600;
 const STRIP_OVERLAP: u32 = 240;
 const STRIP_BYTES: usize = 64 * 1024 * 1024;
 
-/// Recognize text across an arbitrarily tall image by slicing into overlapping
-/// vertical strips above 4096 px and deduplicating lines across strip seams.
-pub fn recognize_tall(engine: &dyn OcrEngine, image: &RgbaImage) -> Result<Vec<TextBlock>> {
-    recognize_rows(engine, image.width(), image.height(), |start, rows| {
-        Ok(image::imageops::crop_imm(image, 0, start, image.width(), rows).to_image())
-    })
-}
-
 /// Recognize a tall image whose rows are supplied on demand in bounded strips.
 pub fn recognize_rows(
     engine: &dyn OcrEngine,
@@ -332,28 +324,68 @@ pub fn engine_with(options: &OcrOptions) -> Result<Box<dyn OcrEngine>> {
 mod tests {
     use super::*;
 
-    struct MockOcr {
-        calls: std::sync::Mutex<Vec<(u32, u32)>>,
-    }
+    struct FnOcr<F>(F);
 
-    impl OcrEngine for MockOcr {
+    impl<F> OcrEngine for FnOcr<F>
+    where
+        F: Fn(&RgbaImage) -> Result<Vec<TextBlock>> + Send + Sync,
+    {
         fn name(&self) -> &'static str {
-            "mock"
+            "scripted"
         }
 
         fn recognize(&self, image: &RgbaImage) -> Result<Vec<TextBlock>> {
-            let call_ix = {
-                let mut calls = self.calls.lock().unwrap();
-                calls.push(image.dimensions());
-                calls.len() - 1
-            };
-            if image.height() == 1200 {
-                return Ok(vec![TextBlock::new(
-                    "single",
-                    TextBounds::new(10.0, 20.0, 100.0, 24.0),
-                )]);
-            }
-            if call_ix == 0 {
+            self.0(image)
+        }
+    }
+
+    #[test]
+    fn recognize_rows_passes_short_images_through_directly() {
+        let calls = std::sync::Mutex::new(Vec::new());
+        let engine = FnOcr(|image: &RgbaImage| {
+            calls.lock().unwrap().push(image.dimensions());
+            Ok(vec![TextBlock::new(
+                "single",
+                TextBounds::new(10.0, 20.0, 100.0, 24.0),
+            )])
+        });
+        let blocks =
+            recognize_rows(&engine, 400, 1200, |_, rows| Ok(RgbaImage::new(400, rows))).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].text, "single");
+        assert_eq!(*calls.lock().unwrap(), vec![(400, 1200)]);
+    }
+
+    #[test]
+    fn recognize_rows_adapts_strip_height_to_the_byte_budget() {
+        let calls = std::sync::Mutex::new(Vec::new());
+        let engine = FnOcr(|image: &RgbaImage| {
+            calls.lock().unwrap().push(image.dimensions());
+            Ok(Vec::new())
+        });
+        let starts = std::sync::Mutex::new(Vec::new());
+        recognize_rows(&engine, 16_384, 5_000, |start, rows| {
+            starts.lock().unwrap().push(start);
+            assert!(rows as usize * 16_384 * 4 <= STRIP_BYTES);
+            Ok(RgbaImage::new(16_384, rows))
+        })
+        .unwrap();
+
+        let calls = calls.lock().unwrap();
+        assert!(calls.len() > 1);
+        assert_eq!(calls[0].1, 1_024);
+        let starts = starts.lock().unwrap();
+        assert!(
+            starts.windows(2).all(|pair| pair[1] > pair[0]),
+            "{starts:?}"
+        );
+    }
+
+    #[test]
+    fn recognize_rows_slices_deduplicates_and_restores_y() {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let engine = FnOcr(|_: &RgbaImage| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
                 Ok(vec![
                     TextBlock::new("top-line", TextBounds::new(10.0, 100.0, 100.0, 24.0)),
                     TextBlock::new(
@@ -372,77 +404,9 @@ mod tests {
                     TextBlock::new("bottom-line", TextBounds::new(10.0, 500.0, 100.0, 24.0)),
                 ])
             }
-        }
-    }
-
-    struct FnOcr<F>(F);
-
-    impl<F> OcrEngine for FnOcr<F>
-    where
-        F: Fn(&RgbaImage) -> Result<Vec<TextBlock>> + Send + Sync,
-    {
-        fn name(&self) -> &'static str {
-            "scripted"
-        }
-
-        fn recognize(&self, image: &RgbaImage) -> Result<Vec<TextBlock>> {
-            self.0(image)
-        }
-    }
-
-    #[test]
-    fn recognize_tall_passes_short_images_through_directly() {
-        let engine = MockOcr {
-            calls: std::sync::Mutex::new(Vec::new()),
-        };
-        let img = RgbaImage::new(400, 1200);
-        let blocks = recognize_tall(&engine, &img).unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].text, "single");
-        assert_eq!(*engine.calls.lock().unwrap(), vec![(400, 1200)]);
-    }
-
-    #[test]
-    fn recognize_rows_adapts_strip_height_to_the_byte_budget() {
-        struct RecordingOcr(std::sync::Mutex<Vec<(u32, u32)>>);
-
-        impl OcrEngine for RecordingOcr {
-            fn name(&self) -> &'static str {
-                "recording"
-            }
-
-            fn recognize(&self, image: &RgbaImage) -> Result<Vec<TextBlock>> {
-                self.0.lock().unwrap().push(image.dimensions());
-                Ok(Vec::new())
-            }
-        }
-
-        let engine = RecordingOcr(std::sync::Mutex::new(Vec::new()));
-        let starts = std::sync::Mutex::new(Vec::new());
-        recognize_rows(&engine, 16_384, 5_000, |start, rows| {
-            starts.lock().unwrap().push(start);
-            assert!(rows as usize * 16_384 * 4 <= STRIP_BYTES);
-            Ok(RgbaImage::new(16_384, rows))
-        })
-        .unwrap();
-
-        let calls = engine.0.lock().unwrap();
-        assert!(calls.len() > 1);
-        assert_eq!(calls[0].1, 1_024);
-        let starts = starts.lock().unwrap();
-        assert!(
-            starts.windows(2).all(|pair| pair[1] > pair[0]),
-            "{starts:?}"
-        );
-    }
-
-    #[test]
-    fn recognize_tall_slices_deduplicates_and_restores_y() {
-        let engine = MockOcr {
-            calls: std::sync::Mutex::new(Vec::new()),
-        };
-        let img = RgbaImage::new(400, 5000);
-        let blocks = recognize_tall(&engine, &img).unwrap();
+        });
+        let blocks =
+            recognize_rows(&engine, 400, 5000, |_, rows| Ok(RgbaImage::new(400, rows))).unwrap();
         let texts: Vec<_> = blocks.iter().map(|b| b.text.as_str()).collect();
         assert_eq!(texts, vec!["top-line", "seam-line", "bottom-line"]);
         assert_eq!(
@@ -586,7 +550,8 @@ mod tests {
         })
         .unwrap_err();
 
-        assert!(error.to_string().contains("rows unavailable at 3360"));
+        let expected = format!("rows unavailable at {}", STRIP_HEIGHT - STRIP_OVERLAP);
+        assert!(error.to_string().contains(&expected));
         assert_eq!(
             *starts.lock().unwrap(),
             vec![0, STRIP_HEIGHT - STRIP_OVERLAP]

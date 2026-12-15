@@ -1764,17 +1764,6 @@ impl<'a> MosaicSource<'a> {
         }
     }
 
-    #[cfg(test)]
-    pub fn source_at(image: &'a RgbaImage, stamp: u64, origin: [f32; 2]) -> Self {
-        Self {
-            image: MosaicImage::Memory(image),
-            stamp,
-            pixels_per_logical_unit: 1.0,
-            origin,
-            use_layout_scale: true,
-        }
-    }
-
     /// A source whose logical-to-pixel ratio differs from the paint layout
     /// scale. For a preview tile pass
     /// `tile.width * layout_scale / snapshot.width`; geometry stays logical.
@@ -3243,24 +3232,6 @@ mod tests {
     }
 
     #[test]
-    fn bake_rect_changes_pixels() {
-        let mut image = solid(32, 32, [10, 20, 30, 255]);
-        let before = image.clone();
-        bake(
-            &mut image,
-            &[Shape::Rect {
-                from: [4.0, 4.0],
-                to: [20.0, 16.0],
-                style: Style::default(),
-            }],
-            1.0,
-        );
-        assert_ne!(image.as_raw(), before.as_raw());
-        assert_eq!(image.get_pixel(0, 0), before.get_pixel(0, 0));
-        assert_eq!(image.get_pixel(4, 4).0[0], rgba(Style::default().color)[0]);
-    }
-
-    #[test]
     fn bake_uses_per_shape_style() {
         let bg = [10, 20, 30, 255];
         let blue = 0x3B82F6;
@@ -3659,7 +3630,7 @@ mod tests {
     }
 
     #[test]
-    fn undo_and_clear() {
+    fn undo_removes_the_last_shape_and_clear_drops_the_history() {
         let mut layer = Layer::default();
         layer.pointer_down(1.0, 1.0);
         layer.pointer_move(12.0, 10.0);
@@ -3706,11 +3677,19 @@ mod tests {
     }
 
     /// Every tool draws through the same `bake` match, and a silently skipped
-    /// arm is invisible until someone exports a screenshot. Draw one of each on
-    /// a noisy background and require the canvas to change.
+    /// arm is invisible until someone exports a screenshot. Draw one shape of
+    /// each toolbar tool on a noisy background, and require each shape to
+    /// change the canvas when it is baked alone. A new tool fails here until
+    /// the script draws it.
     #[test]
     fn every_tool_leaves_a_mark_in_the_export() {
-        let mut image = RgbaImage::from_fn(960, 640, |x, y| {
+        fn distinct(tools: impl Iterator<Item = Tool>) -> Vec<Tool> {
+            let mut tools: Vec<Tool> = tools.collect();
+            tools.sort_by_key(|tool| *tool as u8);
+            tools.dedup();
+            tools
+        }
+        let before = RgbaImage::from_fn(960, 640, |x, y| {
             let wave = ((x as f32 / 37.0).sin() * 26.0 + (y as f32 / 23.0).cos() * 18.0) as i32;
             let grain = ((x * 7 + y * 13) % 41) as i32 - 20;
             Rgba([
@@ -3720,7 +3699,6 @@ mod tests {
                 255,
             ])
         });
-        let before = image.clone();
         let mut layer = Layer::default();
 
         layer.set_tool(Tool::Rect);
@@ -3770,16 +3748,17 @@ mod tests {
         layer.insert_text("SnapIt note 1");
         layer.commit();
 
-        bake(&mut image, layer.committed(), 1.0);
         assert_eq!(layer.committed().len(), 9);
-        let changed = image
-            .pixels()
-            .zip(before.pixels())
-            .filter(|(after, was)| after != was)
-            .count();
-        assert!(
-            changed > 4000,
-            "each tool must paint something, got {changed}"
+        for shape in layer.committed() {
+            let mut image = before.clone();
+            bake(&mut image, std::slice::from_ref(shape), 1.0);
+            assert!(image != before, "{:?} left no mark", shape.tool());
+        }
+        let toolbar_tools = Tool::CAPTURE.into_iter().chain(Tool::LIVE);
+        assert_eq!(
+            distinct(layer.committed().iter().map(Shape::tool)),
+            distinct(toolbar_tools.filter(|tool| !tool.is_ephemeral())),
+            "the script must draw every tool of the toolbars"
         );
     }
 
@@ -4059,10 +4038,17 @@ mod tests {
         assert!(!layer.shows_pick());
         assert!(!layer.deselect());
 
+        // With another tool armed, a pick still shows its handles.
+        layer.set_tool(Tool::Pen);
+        assert!(layer.select_at(4.0, 20.0));
+        assert!(layer.shows_pick());
+        assert!(!layer.selected_handles().is_empty());
+        assert!(layer.deselect());
+
         // Empty canvas is reported without changing the pick.
         assert!(!layer.hits_at(300.0, 300.0));
         assert!(layer.hits_at(4.0, 20.0));
-        assert!(layer.shows_pick() == layer.selected().is_some());
+        assert_eq!(layer.selected(), None);
     }
 
     #[test]
@@ -4245,24 +4231,33 @@ mod tests {
 
     #[test]
     fn size_changes_text_and_step_in_the_baked_bitmap() {
-        fn painted_pixels(font_size: f32) -> usize {
+        fn painted_pixels(shape: impl Fn(Style) -> Shape, size: f32) -> usize {
             let mut image = solid(120, 40, [0, 0, 0, 255]);
             let style = Style {
                 color: 0xFFFFFF,
-                size: font_size,
+                size,
             };
-            bake(
-                &mut image,
-                &[Shape::Text {
-                    at: [2.0, 2.0],
-                    text: "8".into(),
-                    style,
-                }],
-                1.0,
-            );
+            bake(&mut image, &[shape(style)], 1.0);
             image.pixels().filter(|p| p.0 != [0, 0, 0, 255]).count()
         }
-        assert!(painted_pixels(32.0) > painted_pixels(12.0));
+        let text = |style| Shape::Text {
+            at: [2.0, 2.0],
+            text: "8".into(),
+            style,
+        };
+        let step = |style| Shape::Step {
+            at: [60.0, 20.0],
+            number: 8,
+            style,
+        };
+        assert!(
+            painted_pixels(text, 32.0) > painted_pixels(text, 12.0),
+            "a larger font paints more of the text"
+        );
+        assert!(
+            painted_pixels(step, 32.0) > painted_pixels(step, 12.0),
+            "a larger radius paints more of the step"
+        );
     }
 
     #[test]
@@ -4276,6 +4271,7 @@ mod tests {
             points: vec![[0.0, 0.0], [10.0, 10.0]],
             style,
         }));
+        assert!(outlined(highlight(&[[0.0, 0.0], [10.0, 10.0]], 4.0)));
         assert!(outlined(Shape::Text {
             at: [0.0, 0.0],
             text: "hi".into(),
@@ -4697,7 +4693,7 @@ mod tests {
             [0.0, 10.0],
             [4.0, 14.0],
             2.0,
-            MosaicSource::source_at(&source, 1, [0.0, 10.0]),
+            MosaicSource::source_at_with_ratio(&source, 1, [0.0, 10.0], 1.0),
             [0.0, 10.0, 4.0, 14.0],
         );
         assert_eq!(blocks.len(), 2);

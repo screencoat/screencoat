@@ -332,12 +332,6 @@ impl NewEntry {
     pub fn entry(&self) -> &HistoryEntry {
         &self.0
     }
-
-    #[cfg(test)]
-    fn with_created_at(mut self, created_at: DateTime<Utc>) -> Self {
-        self.0.created_at = created_at;
-        self
-    }
 }
 
 /// Atomically owned history paths. The thumbnail placeholder reserves the id as
@@ -604,10 +598,6 @@ impl History {
         self.entries.iter().find(|entry| entry.id == id)
     }
 
-    pub fn latest(&self, kind: EntryKind) -> Option<&HistoryEntry> {
-        self.entries().find(|entry| entry.kind == kind)
-    }
-
     pub fn file_path(&self, entry: &HistoryEntry) -> Result<PathBuf> {
         resolve_path(&self.dir, &entry.file)
     }
@@ -738,6 +728,11 @@ mod tests {
     use super::*;
     use chrono::TimeDelta;
 
+    fn created_at(mut entry: NewEntry, at: DateTime<Utc>) -> NewEntry {
+        entry.0.created_at = at;
+        entry
+    }
+
     fn image(width: u32, height: u32) -> RgbaImage {
         RgbaImage::from_fn(width, height, |x, y| {
             image::Rgba([(x * 7) as u8, (y * 13) as u8, ((x + y) * 3) as u8, 255])
@@ -746,9 +741,10 @@ mod tests {
 
     fn add(history: &mut History, minutes: i64, limits: Limits) -> (String, Vec<HistoryEntry>) {
         let created = Utc::now() + TimeDelta::minutes(minutes);
-        let entry = NewEntry::image(history.dir(), &image(64, 48), 2.0, None)
-            .unwrap()
-            .with_created_at(created);
+        let entry = created_at(
+            NewEntry::image(history.dir(), &image(64, 48), 2.0, None).unwrap(),
+            created,
+        );
         let id = entry.entry().id.clone();
         (id, history.insert(entry, limits).unwrap())
     }

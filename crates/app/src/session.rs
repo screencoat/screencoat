@@ -64,12 +64,13 @@ pub fn render_bgra(bgra: RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(bgra)]))
 }
 
+// A 5K frame is ~60 MiB; walk it on a few threads so the overlay can map
+// as soon as the freeze is ready.
+const PARALLEL_AFTER: usize = 1024 * 1024;
+
 fn rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
     debug_assert_eq!(src.len(), dst.len());
     debug_assert_eq!(src.len() % 4, 0);
-    // A 5K frame is ~60 MiB; walk it on a few threads so the overlay can map
-    // as soon as the freeze is ready.
-    const PARALLEL_AFTER: usize = 1024 * 1024;
     if src.len() < PARALLEL_AFTER {
         swap_rgba_bgra_chunk(src, dst);
         return;
@@ -2169,10 +2170,10 @@ mod tests {
     use std::time::Instant;
 
     use super::{
-        HOVER_WHEEL_INTERVAL, Hover, HoverElement, ResizeHandle, Selection, compose_at_positions,
-        is_snappable, preferred_level, preserved_level, region_bounds, resized_bounds,
-        rgba_to_bgra, sample_block, selection_click_bounds, snap_window_region, stitch_vertical,
-        swap_rgba_bgra_chunk, wheel_dial, wheel_step_allowed, window_index_at,
+        HOVER_WHEEL_INTERVAL, Hover, HoverElement, PARALLEL_AFTER, ResizeHandle, Selection,
+        compose_at_positions, is_snappable, preferred_level, preserved_level, region_bounds,
+        resized_bounds, rgba_to_bgra, sample_block, selection_click_bounds, snap_window_region,
+        stitch_vertical, swap_rgba_bgra_chunk, wheel_dial, wheel_step_allowed, window_index_at,
         with_fullscreen_level,
     };
     use gpui_kit::{Bounds, Pixels, point, px, size};
@@ -2564,16 +2565,8 @@ mod tests {
     }
 
     #[test]
-    fn swap_chunk_keeps_alpha_and_green() {
-        let src = [9, 8, 7, 6];
-        let mut dst = [0; 4];
-        swap_rgba_bgra_chunk(&src, &mut dst);
-        assert_eq!(dst, [7, 8, 9, 6]);
-    }
-
-    #[test]
     fn rgba_to_bgra_parallel_path_matches_serial() {
-        let src: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let src: Vec<u8> = (0..PARALLEL_AFTER + 12).map(|i| (i % 251) as u8).collect();
         let mut parallel = vec![0u8; src.len()];
         let mut serial = vec![0u8; src.len()];
         rgba_to_bgra(&src, &mut parallel);

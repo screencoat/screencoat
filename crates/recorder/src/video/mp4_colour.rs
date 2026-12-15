@@ -509,8 +509,6 @@ fn resolve(bytes: &[u8], at: usize, end: usize) -> Option<Found> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU32, Ordering};
-
     use super::*;
 
     /// A file laid out the way the muxer writes one, its sample entry holding
@@ -556,21 +554,11 @@ mod tests {
     }
 
     fn patch_file(before: Vec<u8>, colour: &Nclx) -> Vec<u8> {
-        // Tests run in parallel and share a process, so every call needs its
-        // own file or one test reads another's half-written bytes.
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "snapit-colr-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("case.mp4");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("case.mp4");
         std::fs::write(&path, &before).unwrap();
         insert(&path, colour).unwrap();
-        let after = std::fs::read(&path).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        after
+        std::fs::read(&path).unwrap()
     }
 
     /// Patch a synthetic file and read the result back.
@@ -659,20 +647,13 @@ mod tests {
 
     #[test]
     fn truncated_top_level_file_is_left_untouched() {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "snapit-colr-truncated-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("case.mp4");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("case.mp4");
         let mut file = sample_file(None);
         file.pop();
         std::fs::write(&path, &file).unwrap();
         assert!(insert(&path, &Nclx::HDR10).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), file);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -747,18 +728,19 @@ mod tests {
 
     #[test]
     fn a_second_pass_changes_nothing() {
-        let (before, once) = roundtrip(None, &Nclx::HDR10);
+        let (_, once) = roundtrip(None, &Nclx::HDR10);
         let at = position(&once, b"colr") - 4;
         let existing = once[at..at + 19].to_vec();
         let (twice_source, twice) = roundtrip(Some(existing), &Nclx::HDR10);
-        assert_eq!(twice_source.len(), twice.len());
+        assert_eq!(
+            twice, twice_source,
+            "a tagged file is byte-identical after a second pass"
+        );
         assert_eq!(
             nclx_in(&twice),
             Some((9, 16, 9, 0)),
             "the tagged file must stay tagged"
         );
-        assert_eq!(twice.len(), once.len(), "no second box was added");
-        assert!(!before.is_empty());
     }
 
     #[test]
@@ -834,9 +816,8 @@ mod tests {
         file.extend_from_slice(&before[moov..]);
         file.extend_from_slice(&before[mdat..moov]);
 
-        let dir = std::env::temp_dir().join(format!("snapit-colr-bad-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("case.mp4");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("case.mp4");
         std::fs::write(&path, &file).unwrap();
         let err = insert(&path, &Nclx::HDR10).unwrap_err();
         assert!(
@@ -844,6 +825,5 @@ mod tests {
             "unexpected error: {err:#}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), file, "left untouched");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -313,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_owner_clears_only_before_senders_can_enter() {
+    fn a_new_owner_discards_leftover_requests_and_keeps_later_ones() {
         let (dirs, root) = temp_dirs();
         fs::create_dir_all(request_path(&dirs)).unwrap();
         fs::write(request_path(&dirs).join("stale.request"), "capture").unwrap();

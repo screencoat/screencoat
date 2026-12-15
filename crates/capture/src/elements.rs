@@ -490,25 +490,20 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{Region, WindowInfo, keep, same};
+    use super::{Region, keep, same};
 
     #[test]
-    fn keeps_only_rectangles_inside_the_window() {
+    fn keep_accepts_overlapping_and_rejects_empty_disjoint_or_oversized_rectangles() {
         let window = Region::new(100.0, 100.0, 200.0, 200.0);
         assert!(keep(Region::new(120.0, 120.0, 40.0, 20.0), window));
+        assert!(keep(Region::new(50.0, 50.0, 100.0, 100.0), window));
         assert!(!keep(Region::new(0.0, 0.0, 10.0, 10.0), window));
         assert!(!keep(Region::new(100.0, 100.0, 2000.0, 2000.0), window));
         assert!(!keep(Region::new(0.0, 0.0, 0.0, 0.0), window));
     }
 
     #[test]
-    fn dedupes_near_identical_rectangles() {
-        let window = WindowInfo {
-            region: Region::new(0.0, 0.0, 100.0, 100.0),
-            id: 1,
-            pid: 2,
-        };
-        assert_eq!(window.region, Region::new(0.0, 0.0, 100.0, 100.0));
+    fn same_treats_sub_half_unit_differences_as_one_rectangle() {
         assert!(same(
             Region::new(1.0, 2.0, 3.0, 4.0),
             Region::new(1.2, 2.1, 3.2, 4.2),

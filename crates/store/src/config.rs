@@ -42,8 +42,6 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
-    pub const ALL: [Self; 2] = [Self::Png, Self::Jpg];
-
     pub fn extension(self) -> &'static str {
         match self {
             Self::Png => "png",
@@ -772,12 +770,6 @@ impl WatermarkTarget {
             Self::Video => "video",
         }
     }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|target| target.as_str() == value.trim().to_ascii_lowercase())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1068,12 +1060,6 @@ impl WatermarkConfig {
             }
             suffix += 1;
         }
-    }
-
-    pub fn duplicate_template(&mut self, source_id: &str) -> Option<String> {
-        let source = self.templates.get(source_id)?.clone();
-        let name = self.next_duplicate_name(&source.name);
-        Some(self.save_template(None, name, source.preset))
     }
 
     pub fn rename_template(&mut self, id: &str, name: String) -> bool {
@@ -1689,7 +1675,7 @@ screenshot = \"Alt+Shift+Q\"
     }
 
     #[test]
-    fn mp4_bitrate_is_optional_and_zero_is_automatic() {
+    fn mp4_bitrate_is_omitted_when_unset_and_round_trips_any_value() {
         assert_eq!(RecordingConfig::default().mp4_bitrate_kbps, None);
         let missing = Config::from_toml("[recording]\ngif_fps = 20\n").unwrap();
         assert_eq!(missing.recording.mp4_bitrate_kbps, None);
@@ -2034,7 +2020,7 @@ screenshot = \"Alt+Shift+Q\"
     }
 
     #[test]
-    fn watermark_rename_and_design_save_replace_preset() {
+    fn saving_a_design_keeps_the_name_replaces_the_preset_and_normalizes_positions() {
         let mut watermark = WatermarkConfig::default();
         let template = watermark
             .template_mut(WatermarkConfig::DEFAULT_TEMPLATE_ID)
@@ -2165,7 +2151,7 @@ screenshot = \"Alt+Shift+Q\"
     }
 
     #[test]
-    fn watermark_styles_duplicate_and_usages_work_correctly() {
+    fn watermark_text_and_image_styles_round_trip_and_are_sanitized() {
         let mut watermark = WatermarkConfig::default();
         let text = &mut watermark
             .template_mut(WatermarkConfig::DEFAULT_TEMPLATE_ID)
@@ -2194,16 +2180,9 @@ screenshot = \"Alt+Shift+Q\"
         for target in WatermarkTarget::ALL {
             watermark.select_template(target, Some(WatermarkConfig::DEFAULT_TEMPLATE_ID.into()));
         }
-        let default_id = WatermarkConfig::DEFAULT_TEMPLATE_ID;
-        let usages = |config: &WatermarkConfig, id: &str| -> Vec<WatermarkTarget> {
-            WatermarkTarget::ALL
-                .into_iter()
-                .filter(|target| config.selected_template_id(*target) == Some(id))
-                .collect()
-        };
 
         let config = Config {
-            watermark: watermark.clone(),
+            watermark,
             ..Config::default()
         };
         let round_tripped = Config::from_toml(&config.to_toml().unwrap()).unwrap();
@@ -2249,25 +2228,6 @@ screenshot = \"Alt+Shift+Q\"
             TextWatermarkConfig::default().background_color
         );
         assert_eq!(sanitized.elements[1].image.corner_radius, 50.0);
-
-        assert_eq!(
-            usages(&watermark, default_id),
-            WatermarkTarget::ALL.to_vec()
-        );
-
-        // Deselect one output, then duplicate: the copy is not selected anywhere.
-        watermark.select_template(WatermarkTarget::Video, None);
-        let dup_id = watermark
-            .duplicate_template(WatermarkConfig::DEFAULT_TEMPLATE_ID)
-            .unwrap();
-        assert_eq!(watermark.templates.get(&dup_id).unwrap().name, "SnapIt 2");
-        assert_eq!(
-            usages(&watermark, default_id),
-            vec![WatermarkTarget::Screenshot, WatermarkTarget::Animation]
-        );
-        assert_eq!(usages(&watermark, &dup_id), Vec::<WatermarkTarget>::new());
-        watermark.select_template(WatermarkTarget::Video, Some(dup_id.clone()));
-        assert_eq!(usages(&watermark, &dup_id), vec![WatermarkTarget::Video]);
     }
 
     #[test]

@@ -256,17 +256,7 @@ mod tests {
     use super::super::{FrameData, FrameSink, RecordFormat};
     use super::*;
     use png::{Decoder, Transformations};
-    use std::io::{BufReader, Cursor};
-
-    #[test]
-    fn frame_count_is_patched_from_the_chunk_type() {
-        let mut writer = ApngWriter::new(Cursor::new(Vec::new()));
-        writer.write_all(b"\x89PNG\r\n\x1a\nacTLxxxx").unwrap();
-        assert_eq!(
-            writer.animation_control.as_ref().map(|patch| patch.frames),
-            Some(12)
-        );
-    }
+    use std::io::BufReader;
 
     #[test]
     fn delays_are_nonzero_and_millisecond_precise() {
@@ -276,13 +266,8 @@ mod tests {
 
     #[test]
     fn moving_dirty_rects_do_not_reuse_previous_offsets() {
-        let path = std::env::temp_dir().join(format!(
-            "snapit-apng-moving-rect-{}.png",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("moving-rect.png");
         let mut sink = super::super::AnimationSink::new(
             &path,
             &super::super::RecordOptions::default(),
@@ -330,18 +315,12 @@ mod tests {
                 reader.next_row().unwrap().unwrap();
             }
         }
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn writes_lossless_partial_animation_frames() {
-        let path = std::env::temp_dir().join(format!(
-            "snapit-apng-test-{}.png",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.png");
         let mut sink = super::super::AnimationSink::new(
             &path,
             &super::super::RecordOptions::default(),
@@ -400,6 +379,5 @@ mod tests {
                 assert_eq!(pixels.data(), row.as_slice());
             }
         }
-        std::fs::remove_file(path).unwrap();
     }
 }

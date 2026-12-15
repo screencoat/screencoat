@@ -258,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn clips_and_relativizes() {
+    fn clip_to_monitor_drops_outside_windows_and_converts_to_monitor_coordinates() {
         let monitor = monitor(100, 50, 800, 600);
         let windows = [
             window(150.0, 100.0, 200.0, 150.0), // fully inside

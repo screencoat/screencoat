@@ -22,7 +22,7 @@ SnapIt is a native screenshot tool for macOS and Windows, written in Rust with [
 - **Multi-monitor region capture**: the whole desktop freezes and each display gets a fullscreen overlay. Drag a region, or hover a window / UI element and click to snap to it.
 - **Multiple regions and quick keys**: `F` selects the whole current display, `C` copies the color under the cursor (`#RRGGBB`). Hold `Shift` to collect: click or drag to add regions, click a selected region to remove it. Releasing `Shift` combines same-display regions into one selection that can be annotated; copy / save / pin use the combined image with each region at its original on-screen position and the rest transparent in PNG.
 - **Window and element snapping**: highlight the window under the cursor; with element snapping on, the smallest control is highlighted and the wheel moves up through its containers.
-- **Annotations & free crop**: rectangle, arrow, line, pen, highlighter, mosaic, text and numbered steps, with 6 colors and adjustable widths; `⌘Z` / `Ctrl+Z` to undo, plus one-click clear. Press `E` or click Crop in the overlay toolbar to open the crop & edit window for 2D free cropping, further annotation and zoom before Copy / Save / Pin / OCR (preserving HDR when unannotated).
+- **Annotations & free crop**: rectangle, arrow, line, pen, highlighter, mosaic, text and numbered steps, with a color picker (6 preset colors or any other color) and a size slider per tool; `⌘Z` / `Ctrl+Z` to undo, plus one-click clear. Press `E` or click Crop in the overlay toolbar to open the crop & edit window for 2D free cropping, further annotation and zoom before Copy / Save / Pin / OCR (preserving HDR when unannotated).
 - **Watermarks**: design multi-element stamps in a dedicated three-pane designer window combining multi-line text (with `{date}` / `{time}` / `{datetime}` / `{year}` variables, bold, drop shadow, outline stroke and pill background) and multiple PNG / JPEG images (with rounded corners). Drag, corner-resize, top-handle rotate (`Shift` snaps 15°), align with snap guides, undo/redo, drop files or paste clipboard images directly over a theme-following transparent checkerboard, or start from 5 built-in starters. Settings offers one watermark dropdown per output (Screenshots / Animations / Videos, including "Don't use"); the Manage button at the page header's right edge opens the designer, whose top template bar switches, creates, duplicates, renames and deletes templates. Watermarks are off by default (all outputs set to "Don't use"); OCR always recognizes the clean image without annotations or watermarks.
 - **Copy and save**: copy as PNG; save as PNG or JPEG (with adjustable JPG quality), or change the extension in the save dialog.
 - **HDR capture**: when the display is in HDR and the frame actually exceeds SDR white, Save, Copy and the history original keep the same 16-bit PNG tagged with cICP (BT.2020 / PQ). Annotations and watermarks on a single-region capture are composited in linear HDR and preserve HDR; selection previews, pins, OCR, GIF and history thumbnails use SDR. Cross-display multi-region stitching remains 8-bit, and JPEG does not carry HDR. With HDR recording enabled and supported, MP4 is encoded as HDR10 (HEVC Main 10, PQ / BT.2020), and watermarks never silently downgrade it; only an unavailable encoder falls back to SDR / H.264 with the watermark retained. macOS HDR stills need 15+ on Apple Silicon and use ScreenCaptureKit's native HDR screenshot API; HDR recording also needs 15+ on Apple Silicon. Windows needs an HDR-enabled display.
@@ -55,7 +55,7 @@ Download the file for your platform from [GitHub Releases](https://github.com/sc
 | Windows x64 | `SnapIt-<version>-windows-x86_64-setup.exe` |
 | Windows ARM64 | `SnapIt-<version>-windows-aarch64-setup.exe` |
 
-Each release also includes `SHA256SUMS.txt` with the checksums of all files and an update manifest, `latest.json`. SnapIt checks it after launch (pre-releases included), or on demand from the tray menu or Settings → General → Updates; a manual first install on macOS still needs the Gatekeeper step described below.
+Each release also includes `SHA256SUMS.txt` with the checksums of all files and an update manifest, `latest.json`. SnapIt checks it after launch (pre-releases included) and on demand from the tray menu or the app menu. Settings → General → Updates turns the check after launch off. A manual first install on macOS still needs the Gatekeeper step described below.
 
 ### macOS
 
@@ -82,7 +82,7 @@ Each release also includes `SHA256SUMS.txt` with the checksums of all files and 
 
 ### Tray and global shortcuts
 
-On launch SnapIt only shows a tray icon (the menu bar on macOS). The tray menu contains Screenshot, Scrolling Screenshot, Record Animation, Record Video, Recognize Text, Draw on Screen, Pin Last Capture, History, Settings, Check for Updates… and Quit SnapIt. The animation format is configured in Settings and defaults to GIF. Closing settings, history, OCR results, a pin or the overlay never quits the app. On macOS there is normally no Dock icon; it appears only while the settings, history, OCR panel or long-image editor is open.
+On launch SnapIt only shows a tray icon (the menu bar on macOS). The tray menu contains Screenshot, Scrolling Screenshot, Record Animation, Record Video, Recognize Text, Draw on Screen, Pin Last Capture, History, Settings, Check for Updates… and Quit SnapIt. The animation format is configured in Settings and defaults to GIF. Closing settings, history, OCR results, a pin or the overlay never quits the app. On macOS there is normally no Dock icon. It appears only while a panel (settings, history, OCR, permissions or update), a crop & edit window or the watermark designer is open.
 
 Default global shortcuts:
 
@@ -95,9 +95,9 @@ Default global shortcuts:
 | Record video | `⌥⇧V` (`Alt+Shift+V`) |
 | Draw on screen | `⌥⇧D` (`Alt+Shift+D`) |
 
-Rebind them in **Settings → Shortcuts** by clicking and pressing a new combination; `Esc` aborts the rebinding and `Backspace` / `⌫` clears (disables) a binding. Unsupported combinations, conflicts with another action and shortcuts the system refuses to register are reported. While recording or capturing a scrolling screenshot, any global shortcut except Draw on Screen finishes the current task (scrolling capture completes and copies), and pressing a different shortcut queues and runs its action once done. The Draw on Screen shortcut never stops anything: it only starts drawing or switches its mode.
+Rebind them in **Settings → Shortcuts** by clicking and pressing a new combination; `Esc` aborts the rebinding and `Backspace` / `⌫` clears (disables) a binding. Unsupported combinations, conflicts with another action and shortcuts the system refuses to register are reported. While recording or capturing a scrolling screenshot, any global shortcut except Draw on Screen finishes the current task (scrolling capture completes and copies). The shortcut's own action then runs once the task is done; during a scrolling capture, the scrolling screenshot shortcut only finishes it. The Draw on Screen shortcut never stops anything: it only starts drawing or switches its mode.
 
-Only one SnapIt process runs per data directory, so the tray icon and global hotkeys are never duplicated. A second launch without flags simply exits; `--capture` / `--settings` / `--history` / `--draw` are forwarded to the running instance through `snapit.request` in the data directory and executed there (within about 50 ms) instead of being silently dropped. The login item's `--background` launch has no request and does not open another window.
+Only one SnapIt process runs per data directory, so the tray icon and global hotkeys are never duplicated. A second launch without flags simply exits. A launch with `--capture` / `--settings` / `--history` / `--draw` forwards the request to the running instance through a file in `snapit.requests/` in the data directory. The running instance executes it within about 50 ms, so no request is silently dropped. The login item's `--background` launch has no request and does not open another window.
 
 ### Capturing
 
@@ -120,10 +120,10 @@ With no selection, hovering highlights the window under the cursor; with element
 ### Scrolling screenshot
 
 1. Press the scrolling screenshot shortcut (`⌥⇧S` / `Alt+Shift+S` by default), choose **Scrolling Screenshot** in the tray, or click the scroll capture button on the selection overlay toolbar (single-display, single-region selections only).
-2. The overlay immediately switches to a click-through live border while opening a compact floating control bar and a live long-image preview (togglable from the bar or in Settings). Scroll manually with the mouse wheel or trackpad in either direction, or click the control bar's Up / Down buttons to auto-scroll in that direction. While auto-scroll is active, click the other direction to switch; `Space` toggles the current direction. Sustained reverse manual scrolling takes over and stops auto-scroll, as does reaching the current boundary. There is no fixed pixel-height limit.
+2. The overlay immediately switches to a click-through live border while opening a compact floating control bar and a live long-image preview (the bar turns it on and off). Scroll manually with the mouse wheel or trackpad in either direction, or click the control bar's Up / Down buttons to auto-scroll in that direction. While auto-scroll is active, click the other direction to switch; `Space` toggles the current direction. Sustained reverse manual scrolling takes over and stops auto-scroll, as does reaching the current boundary. There is no fixed pixel-height limit.
 3. The stitcher ignores scrollbar margins, automatically keeps textured sticky headers and footers only once (never misclassifying blank whitespace), and cuts seams near the middle of overlap bands. If you scroll too fast or hit a blank low-texture stretch, the live outline switches to a warning color, prompts you to slow down and pauses stitching until you scroll back into overlap.
-4. Choose **Annotate in the scrolling region** to pause scrolling and draw directly in the real selection with rectangle, arrow, line, pen, highlighter, mosaic, text and numbered-step tools, including undo, deletion and style controls. **Done** restores the previous auto-scroll direction; a manually paused capture stays paused. Prepending content or resizing fixed bars keeps existing annotation anchors attached to their content. The live preview remains read-only. The control bar provides **Reset**, **auto-scroll direction**, **Live Preview**, and direct **Copy** (`Enter`), **Save** (`⌘S` / `Ctrl+S`), **Pin** and **OCR** actions. Press `E` for the **Long-Image Editor**; `Esc` or Cancel discards the capture.
-5. **Long-image editor**: lazily loads visible GPU tiles under a byte budget, with draggable top/bottom trim handles, all 8 annotation tools, wheel zoom plus `Fit width` / `100%`, and direct Copy / Save / Pin / OCR actions.
+4. Choose **Annotate in the scrolling region** to pause scrolling and draw directly in the real selection with rectangle, arrow, line, pen, highlighter, mosaic, text and numbered-step tools, including undo, deletion and style controls. **Done** restores the previous auto-scroll direction; a manually paused capture stays paused. Prepending content or resizing fixed bars keeps existing annotation anchors attached to their content. The live preview remains read-only. The control bar provides **Reset**, **auto-scroll direction**, **Live Preview**, and direct **Copy** (`Enter`), **Save** (`⌘S` / `Ctrl+S`), **Pin** and **OCR** actions. Press `E` (**Edit & trim**) to open the stitched image in the crop & edit window; `Esc` or Cancel discards the capture.
+5. **Crop & edit window**: it loads only the visible GPU tiles, within a byte budget. To crop freely in 2D, drag the edges or corners, or draw a new rectangle. All 8 annotation tools are available. To pan, use the pan tool, hold `Space` or drag with the middle button. To zoom, use `⌘` / `Ctrl` + wheel or a pinch; the zoom button fits the image to the view. Copy / Save / Pin / OCR work directly from the window.
 
 <p align="center">
   <img src="assets/screenshots/en/scrolling.png" width="820" alt="Live scrolling capture preview and control bar">
@@ -131,9 +131,9 @@ With no selection, hovering highlights the window under the cursor; with element
 <p align="center"><sub>Bidirectional stitching, a live long-image preview and a floating control bar</sub></p>
 
 <p align="center">
-  <img src="assets/screenshots/en/editor.png" width="820" alt="Long-image editor">
+  <img src="assets/screenshots/en/editor.png" width="820" alt="Crop & edit window">
 </p>
-<p align="center"><sub>Long-image editor: free 2D cropping, further annotation and zoom</sub></p>
+<p align="center"><sub>Crop & edit window: free 2D cropping, further annotation and zoom</sub></p>
 
 ### Annotations
 
@@ -141,20 +141,21 @@ Once a region is selected, annotation tools appear on the left of the toolbar:
 
 | Tool | Notes |
 | --- | --- |
-| Rectangle | Line width 2 / 4 / 8 px |
-| Arrow | Line width 2 / 4 / 8 px |
-| Pen | Freehand |
-| Highlighter | Wide translucent freehand stroke |
-| Mosaic | Real pixelation; no color |
-| Text | Click to place, then type; `Enter` confirms, `Esc` cancels |
-| Step | Places numbered circles 1, 2, 3… |
+| Rectangle | Line width 1–24 px |
+| Arrow | Line width 1–24 px |
+| Line | Straight line, width 1–24 px |
+| Pen | Freehand, width 1–24 px |
+| Highlighter | Wide translucent freehand stroke, 6–48 px |
+| Mosaic | Real pixelation, block size 4–48 px; no color |
+| Text | Click to place, then type; `Enter` confirms, `Esc` cancels; font size 10–72 px |
+| Step | Places numbered circles 1, 2, 3…; size 8–40 px |
 
 <p align="center">
   <img src="assets/screenshots/en/annotations.png" width="820" alt="Annotation tools and style">
 </p>
 <p align="center"><sub>Rectangle, arrow, pen, mosaic, text and step annotations, with color and line width</sub></p>
 
-Everything except mosaic takes a color; rectangle, arrow, pen and highlighter also take a line width. The annotation you just drew (or the one you click) stays selected: changing the color or size restyles it, and the next annotation of that tool uses the same style. The mouse wheel changes the size while you annotate (up is bigger); where the wheel scrolls (the image editor, scroll annotation), use `Alt` + wheel, which works in every annotation view, Draw on Screen included. Undo and clear buttons sit on the same toolbar, which can be dragged and stays where you drop it. Annotations live on the frozen screenshot: copy, save and pin bake them into the image, while OCR and recording use the unannotated selection. Watermarks sit above annotations, and Copy, Save, Pin and the history original share one frozen composed result.
+Every tool except mosaic takes a color. Every tool has a size: the line width, the font size, the step circle size or the mosaic block size. The annotation you just drew (or the one you click) stays selected: changing the color or size restyles it, and the next annotation of that tool uses the same style. The mouse wheel changes the size while you annotate (up is bigger); where the wheel scrolls (the crop & edit window, scroll annotation), use `Alt` + wheel, which works in every annotation view, Draw on Screen included. Undo and clear buttons sit on the same toolbar, which can be dragged and stays where you drop it. Annotations live on the frozen screenshot: copy, save and pin bake them into the image, while OCR and recording use the unannotated selection. Watermarks sit above annotations, and Copy, Save, Pin and the history original share one frozen composed result.
 
 ### Watermarks
 
@@ -237,14 +238,14 @@ Plugging in or removing a display, changing its resolution and waking from sleep
 </p>
 <p align="center"><sub>Recorded GIF (fictional demo content): changes inside the selection captured frame by frame</sub></p>
 
-The animation format is configured only in **Settings → Recording → Animation format** and defaults to GIF; shortcuts, the tray and the overlay share that choice. The same page holds GIF / APNG frame rate 1–30 fps (default 12), MP4 frame rate 1–30 fps (default 30), MP4 target bitrate in Kbps, 0–600 seconds (default 0, unlimited), cursor capture (on by default), click effects (on by default), click style (22 options in Basic, Motion, Particles and Glow groups, including multicolour fireworks, sparkles, comets and aurora effects) and HDR recording (on by default, MP4 only). Enter 0 for the MP4 target bitrate to use the automatic value; a positive integer overrides it. You can also set `animation_format`, `click_effect`, `mp4_bitrate_kbps`, `captures_cursor` and `click_effects` under `[recording]` in `config.toml`. The bitrate affects MP4 only, for both SDR / H.264 and HDR / HEVC. APNG shares GIF's frame rate but keeps lossless 8-bit RGBA pixels instead of a 256-colour palette; it loops forever and is copied as PNG image data. The two frame rates are separate because GIF / APNG are animation containers where a lower rate keeps files small, while MP4 goes through a video encoder that handles higher rates comfortably. Consecutive identical frames are dropped; click effects are drawn before that duplicate-frame detection, and timeout redraws keep them animating over a static screen. Output uses the display's physical pixels by default, matching screenshot resolution instead of automatically shrinking to logical size on Retina displays.
+The animation format is configured only in **Settings → Recording → Animation format** and defaults to GIF; shortcuts, the tray and the overlay share that choice. The same page holds GIF / APNG frame rate 1–30 fps (default 12), MP4 frame rate 1–30 fps (default 30), MP4 target bitrate in Kbps, maximum duration 0–600 seconds (default 0, unlimited), cursor capture (on by default), click effects (on by default), click style (22 options in Basic, Motion, Particles and Glow groups, including multicolour fireworks, sparkles, comets and aurora effects) and HDR recording (on by default, MP4 only). Enter 0 for the MP4 target bitrate to use the automatic value; a positive integer overrides it. You can also set `animation_format`, `click_effect`, `mp4_bitrate_kbps`, `captures_cursor` and `click_effects` under `[recording]` in `config.toml`. The bitrate affects MP4 only, for both SDR / H.264 and HDR / HEVC. APNG shares GIF's frame rate but keeps lossless 8-bit RGBA pixels instead of a 256-colour palette; it loops forever and is copied as PNG image data. The two frame rates are separate because GIF / APNG are animation containers where a lower rate keeps files small, while MP4 goes through a video encoder that handles higher rates comfortably. Consecutive identical frames are dropped; click effects are drawn before that duplicate-frame detection, and timeout redraws keep them animating over a static screen. Output uses the display's physical pixels by default, matching screenshot resolution instead of automatically shrinking to logical size on Retina displays.
 
 <p align="center">
   <img src="assets/screenshots/en/click-effects-settings.png" width="820" alt="Mouse click effect settings">
 </p>
 <p align="center"><sub>22 click effects grouped into Basic, Motion, Particles and Glow, with one-click previews</sub></p>
 
-Each recording writes exactly one file, and all three formats coexist in history with a first-frame PNG thumbnail. MP4 uses the system's hardware encoder (AVFoundation on macOS, Media Foundation on Windows): HDR sessions use HEVC Main10, and an unavailable encoder or a rejected first frame automatically reopens the file as SDR / H.264, so no codec has to be installed. SDR video is explicitly tagged BT.709 and, unless a manual bitrate is set, targets 0.1 bit/pixel/frame at the physical resolution to leave room for small text and fine edges. GIF is encoded in pure Rust and plays anywhere: it shares one 256-colour palette trained on a sparse sample (with a lazily built lookup table), encodes only the rectangle that changed and leaves static areas to the previous frame. A scene whose colours drift rebuilds the palette and writes one full frame. APNG stores lossless RGBA8 frames through the existing PNG encoder, reuses GIF's dirty rectangles with no disposal or blend operation, loops forever, and patches the final frame count and its CRC into `acTL` when recording finishes. GIF and APNG stream to disk through a bounded eight-frame queue, so long recordings do not require keeping every frame in memory. Physical pixels cost more CPU, memory and disk space, and GIF still has a 256-colour limit; callers that need smaller output can set `max_width` explicitly. GIF and APNG keep actual pixel dimensions, including odd sizes. H.264 and HEVC need even dimensions for 4:2:0 chroma, so an MP4 can be up to one pixel narrower or shorter than the selection.
+Each recording writes exactly one file, and all three formats coexist in history with a first-frame PNG thumbnail. MP4 uses the system's hardware encoder (AVFoundation on macOS, Media Foundation on Windows): HDR sessions use HEVC Main10, and an unavailable encoder or a rejected first frame automatically reopens the file as SDR / H.264, so no codec has to be installed. SDR video is explicitly tagged BT.709 and, unless a manual bitrate is set, targets 0.1 bit/pixel/frame at the physical resolution to leave room for small text and fine edges. GIF is encoded in pure Rust and plays anywhere: it shares one 256-colour palette trained on a sparse sample (with a lazily built lookup table), encodes only the rectangle that changed and leaves static areas to the previous frame. A scene whose colours drift rebuilds the palette and writes one full frame. APNG stores lossless RGBA8 frames through the existing PNG encoder, reuses GIF's dirty rectangles with no disposal or blend operation, loops forever, and patches the final frame count and its CRC into `acTL` when recording finishes. GIF and APNG stream to disk through a bounded queue of at most eight frames, so long recordings do not require keeping every frame in memory. Physical pixels cost more CPU, memory and disk space, and GIF still has a 256-colour limit; callers that need smaller output can set `max_width` explicitly. GIF and APNG keep actual pixel dimensions, including odd sizes. H.264 and HEVC need even dimensions for 4:2:0 chroma, so an MP4 can be up to one pixel narrower or shorter than the selection.
 
 ### Pins
 
@@ -269,20 +270,20 @@ Copying, saving, pinning, OCR and recording all store a copy in history (disable
 </p>
 <p align="center"><sub>History panel with filters, thumbnails and per-entry actions</sub></p>
 
-The history panel has **All / Screenshots / Recordings** filters at the top; the entry count and disk usage update with the selection. It can copy an image, pin it to the screen, reveal it in the file manager, delete an entry, or clear everything. **Click a row's thumbnail or text** to open the **original file** with the system's default app — an image viewer for PNG, a viewer for GIF, a player for MP4. There is no in-app preview. Videos have no Copy Image button but do have **Copy File**, which puts the video file itself on the clipboard, ready to paste into Finder or a chat window. GIF, APNG and MP4 entries use a first-frame PNG thumbnail in the list and when pinned.
+The history panel has **All / Screenshots / Recordings** filters at the top; the entry count and disk usage update with the selection. It can copy an image, pin it to the screen, reveal it in the file manager, delete an entry, or clear everything. **Crop** opens a screenshot in the crop & edit window. **Click a row's thumbnail or text** to open the **original file** with the system's default app — an image viewer for PNG, a viewer for GIF, a player for MP4. There is no in-app preview. Videos have no Copy Image button but do have **Copy File**, which puts the video file itself on the clipboard, ready to paste into Finder or a chat window. GIF, APNG and MP4 entries use a first-frame PNG thumbnail in the list and when pinned.
 
 ### Settings
 
 | Page | Options |
 | --- | --- |
 | General | Theme (follow system / light / dark), launch at login, automatic update checks |
-| Shortcuts | Global shortcuts for capture, scrolling screenshot, text recognition, GIF and video recording, and drawing on screen |
-| Capture | Default save directory, image format (PNG / JPEG), JPG quality, window snapping, element snapping, dim mask strength, selection drop shadow, and scrolling capture options (auto-scroll speed, live preview) |
+| Shortcuts | Global shortcuts for capture, scrolling screenshot, text recognition, animation and video recording, and drawing on screen |
+| Capture | Default save directory, image format (PNG / JPEG), JPG quality, window snapping, element snapping, dim mask strength, selection drop shadow |
 | Watermark | One watermark dropdown per output (including "Don't use"), Manage button and designer template bar (switch / new / duplicate / rename / delete), rotation / scale / opacity, placement / margins / tiling / spacing, image import, instant preview |
 | Recording | Animation format (GIF / APNG), GIF / APNG and MP4 frame rates, MP4 target bitrate, maximum duration, cursor, click effects and style, HDR recording |
 | Text Recognition | Recognition language |
 | History | Enable saving, maximum entries (0 = unlimited), and a button to open the history panel |
-| About | Config file path and Reveal in Folder |
+| About | Version, repository link, config file path and Show in Folder |
 
 <p align="center">
   <img src="assets/screenshots/en/settings.png" width="820" alt="Settings panel">
@@ -313,8 +314,8 @@ Global shortcuts are listed above and can be changed in settings. The following 
 | Toggle auto-scroll in the current direction | <kbd>Space</kbd> | <kbd>Space</kbd> |
 | Finish scrolling capture (copy / save / edit) | <kbd>Enter</kbd> / <kbd>⌘S</kbd> / <kbd>E</kbd> | <kbd>Enter</kbd> / <kbd>Ctrl+S</kbd> / <kbd>E</kbd> |
 | Cancel scrolling capture | <kbd>Esc</kbd> | <kbd>Esc</kbd> |
-| Long-image editor copy / save / undo | <kbd>⌘C</kbd> / <kbd>⌘S</kbd> / <kbd>⌘Z</kbd> | <kbd>Ctrl+C</kbd> / <kbd>Ctrl+S</kbd> / <kbd>Ctrl+Z</kbd> |
-| Long-image editor zoom in / out / 100% / close | <kbd>⌘=</kbd> / <kbd>⌘-</kbd> / <kbd>⌘0</kbd> / <kbd>Esc</kbd> | <kbd>Ctrl+=</kbd> / <kbd>Ctrl+-</kbd> / <kbd>Ctrl+0</kbd> / <kbd>Esc</kbd> |
+| Crop & edit window copy / save / undo | <kbd>⌘C</kbd> / <kbd>⌘S</kbd> / <kbd>⌘Z</kbd> | <kbd>Ctrl+C</kbd> / <kbd>Ctrl+S</kbd> / <kbd>Ctrl+Z</kbd> |
+| Crop & edit window zoom in / out / 100% / close | <kbd>⌘=</kbd> / <kbd>⌘-</kbd> / <kbd>⌘0</kbd> / <kbd>Esc</kbd> | <kbd>Ctrl+=</kbd> / <kbd>Ctrl+-</kbd> / <kbd>Ctrl+0</kbd> / <kbd>Esc</kbd> |
 | Close pin | <kbd>⌘W</kbd> | <kbd>Ctrl+W</kbd> |
 | Pin zoom in / out / reset | <kbd>⌘=</kbd> / <kbd>⌘-</kbd> / <kbd>⌘0</kbd> | <kbd>Ctrl+=</kbd> / <kbd>Ctrl+-</kbd> / <kbd>Ctrl+0</kbd> |
 | Open settings | <kbd>⌘,</kbd> | <kbd>Ctrl+,</kbd> |
@@ -354,7 +355,7 @@ Omit the key or set it to `0` to use the automatic bitrate.
 - Install [rustup](https://rustup.rs/). The toolchain is pinned in `rust-toolchain.toml` (currently 1.99.1) and is downloaded on the first build.
 - This repository pulls `vendor/xcap` in as a git submodule (it carries the recording needs: region crop, frame-rate cap, timestamps, cursor options and the `OutputSize` native/logical size hint). Clone with `git clone --recursive`; an existing clone needs `git submodule update --init`.
 - **macOS**: Xcode Command Line Tools (`xcode-select --install`).
-- **Windows**: install the “Desktop development with C++” workload in Visual Studio Build Tools, including MSVC and the Windows SDK (gpui compiles shaders with the SDK's `fxc`, and the packaging script uses the resource compiler to embed the icon). Building the installer also needs [NSIS](https://nsis.sourceforge.io/) (`makensis`).
+- **Windows**: install the “Desktop development with C++” workload in Visual Studio Build Tools, including MSVC and the Windows SDK (gpui compiles shaders with the SDK's `fxc`, and the build script `crates/app/build.rs` uses the resource compiler to embed the icon). Building the installer also needs [NSIS](https://nsis.sourceforge.io/) (`makensis`).
 
 ### Commands
 
@@ -384,15 +385,15 @@ cargo run -p snapit-recorder --example record_video -- /tmp/out.mp4 3 1280
 
 ```
 crates/
-├── capture   # snapit-capture: xcap multi-monitor capture, scale conversion, crop, encoding, windows/elements
+├── capture   # snapit-capture: xcap multi-monitor capture, scale conversion, crop, SDR/HDR encoding, windows/elements, watermark compositing, disk-backed images
 ├── recorder  # snapit-recorder: xcap capture + gif / APNG / system H.264 / HEVC Main10 encoding, duplicate-frame dedupe, duration cap
 ├── scroll    # snapit-scroll: bidirectional live stitcher, sticky-bar & scrollbar detection, auto-scroll injection, bounded visible preview
 ├── ocr       # snapit-ocr: OcrEngine trait + Vision / ocrs / Windows.Media.Ocr backends + segmented tall OCR
 ├── store     # snapit-store: TOML settings, history index and pruning, app directories
-└── app       # snapit: gpui-kit UI, tray, global shortcuts, selection overlays, annotations, long-image editor, pins, control bars
+└── app       # snapit: gpui-kit UI, tray, global shortcuts, selection overlays, annotations, crop & edit window, watermark designer, pins, control bars
 ```
 
-Main modules in `crates/app`: `controller.rs` (the global workflow), `session.rs` (frozen frames and selection), `overlay.rs` (selection UI and toolbar), `annotate.rs` (annotation model and baking), `scroll_bar.rs` (scrolling control bar and live preview), `image_editor.rs` (image crop and annotation editor), `live_annotate.rs` (drawing on screen), `native_window.rs` (platform window flags), `pin.rs`, `recording_bar.rs`, `tray.rs`, `settings*`, `history*`, `hotkey.rs`, `permissions*`, `appearance.rs` and `autostart.rs`.
+Main modules in `crates/app`: `controller.rs` (the global workflow), `session.rs` (frozen frames and selection), `overlay.rs` (selection UI and toolbar), `annotate.rs` (annotation model and baking), `export.rs` (the composed image that Copy, Save, Pin and history share), `scroll_bar.rs` (scrolling control bar and live preview), `image_editor.rs` (image crop and annotation editor), `watermark_editor.rs` (watermark designer), `live_annotate.rs` (drawing on screen), `native_window.rs` (platform window flags), `pin.rs`, `recording_bar.rs`, `tray.rs`, `settings*`, `history*`, `hotkey.rs`, `permissions*`, `appearance.rs` and `autostart.rs`.
 
 ## macOS app bundle
 
@@ -446,20 +447,13 @@ Signing / notarization / stapling use the same environment variables (and GitHub
 
 Merging a pull request into `main` releases it automatically ([`.github/workflows/auto-release.yml`](.github/workflows/auto-release.yml)), as long as it changes the app:
 
-- **No release:** a pull request that only changes docs (`*.md`), CI (`.github/`) or other repository files is not released.
-- **Version:** the patch version goes up, e.g. `0.0.6` → `0.0.7`. Label the pull request `release:minor` (→ `0.1.0`) or `release:major` (→ `1.0.0`) for a bigger step, or `no-release` to merge without releasing.
-- **What the workflow does:** it commits the new version to `main` (`chore: release vX.Y.Z`), tags it and starts the release workflow for that tag.
-- **Tests:** the version commit only changes version numbers, so tests that already passed on the merged code are not repeated.
-- **Releasing `main` by hand:** run **Auto release** from the Actions page and choose the bump.
+- **No release:** a pull request that only changes docs (`*.md`), CI (`.github/`) or other repository files is not released. Label a pull request `no-release` to merge it without releasing.
+- **Version:** `Cargo.toml` gives the first two parts, and the run number of the release workflow gives the third. For example, `0.3.0` in `Cargo.toml` and run 17 give `0.3.17`. To move to `0.4`, change the version in `Cargo.toml` in a pull request.
+- **What the workflows do:** auto-release starts the release workflow for the merge commit. The release workflow writes the version only in its own builds, and creates the tag `vX.Y.N` on that commit when it publishes. Nothing is committed to `main`.
+- **Tests:** no test runs after the merge, because CI tested the pull request.
+- **Releasing `main` by hand:** run **Auto release** from the Actions page.
 
-To release by hand instead, bump `[workspace.package] version` in `Cargo.toml`, commit, then push a **`vX.Y.Z`** tag that matches it (for example `0.1.0` → `v0.1.0`):
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-[`.github/workflows/release.yml`](.github/workflows/release.yml) first checks the tag against the `Cargo.toml` version on Linux, then tests each OS once and builds the four targets in parallel, one job per architecture. Tests that already passed on the same code in CI are not repeated:
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds the four targets in parallel, one job per architecture. It runs no tests, because CI tested the code on its pull request:
 
 - macOS arm64 and macOS Intel (`macos-latest`; Intel is cross-compiled; deployment target 13.0)
 - Windows x64 and Windows ARM64 (`windows-latest`; ARM64 is cross-compiled)
@@ -473,9 +467,9 @@ Uploaded files:
 | Windows x64 | `SnapIt-<version>-windows-x86_64-setup.exe` |
 | Windows ARM64 | `SnapIt-<version>-windows-aarch64-setup.exe` |
 
-macOS and Windows are independent: each one's packages are published as soon as its tests passed and its architectures are built, without waiting for the other; an architecture that fails to build does not hold back the others. The first to finish creates the GitHub Release with automatically generated notes. Each one then regenerates `SHA256SUMS.txt` and the `latest.json` update manifest from every package published so far (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers). If one OS fails, re-run its jobs and its packages join the same release. Until a platform's package is there, the app's automatic update check stays quiet on that platform. Tags containing `-` (for example `v0.2.0-beta.1`) become pre-releases, which the app can still find. The tag push itself only starts the release again as a run on `main`, so the release builds keep a cache from one release to the next. You can also run `workflow_dispatch` for an **existing** tag from the Actions page; do not release from an untagged branch. Run it with the tag left empty for a dry run of the selected branch: it builds and checks everything and keeps the packages as workflow artifacts, but publishes nothing.
+macOS and Windows are independent: each one's packages are published as soon as its architectures are built, without waiting for the other; an architecture that fails to build does not hold back the others. The first to finish creates the GitHub Release and its tag, with automatically generated notes. Each one then regenerates `SHA256SUMS.txt` and the `latest.json` update manifest from every package published so far (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers). If one OS fails, re-run its jobs and its packages join the same release. Until a platform's package is there, the app's automatic update check stays quiet on that platform. The release always runs on `main`, so the release builds keep a cache from one release to the next. Run **Release** from the Actions page with the commit left empty for a dry run of the selected branch: it builds everything and keeps the packages as workflow artifacts, but publishes nothing.
 
-`.github/workflows/ci.yml` runs on pull requests and on pushes to `main`, in two stages. First, clippy checks the macOS target on Linux. Then `cargo test --locked` runs on macOS and Windows, along with clippy on Windows. Code that already passed (the same files, for example a merge commit identical to the merge its pull request tested) is not tested again. CI uses the 1.99.1 pin from `rust-toolchain.toml`; **do not change it to `stable`**.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) checks pull requests only: code merged into `main` passed it. `main` accepts only a pull request whose check `CI` passed on a branch that is up to date with `main`. CI runs `cargo test --locked` and clippy on macOS and Windows in parallel, and tests the release scripts when they change; a pull request that changes only docs skips these jobs. A push to `main` that changes the dependencies only builds them again, so that pull requests restore up-to-date caches. CI uses the 1.99.1 pin from `rust-toolchain.toml`; **do not change it to `stable`**.
 
 ### Optional code signing
 
@@ -495,11 +489,11 @@ Model lookup order: the `SNAPIT_OCR_MODELS` environment variable → `models/` n
 
 ## Known limitations
 
-- **Element snapping** works only on macOS and Windows, and only with Accessibility permission; it also requires window snapping to be enabled.
+- **Element snapping** works only on macOS and Windows, and on macOS only with Accessibility permission; it also requires window snapping to be enabled.
 - **Recording** (GIF / APNG / MP4) covers the selection only and has no audio; the default limit is 0 (unlimited) and the maximum is 600 seconds. Recording entries in history use a first-frame PNG thumbnail and are pinned as that still image; videos open in the system player rather than inside the app. APNG support depends on the app receiving the PNG image data.
 - **Recording bar and cursor**: SnapIt's own windows (the selection outline and the bar) are always left out of the recording — through ScreenCaptureKit on macOS and display affinity on Windows — so the bar can sit anywhere. Only the Draw on Screen canvases are recorded. ScreenCaptureKit supplies the macOS cursor; because DXGI does not, Windows composites the current system cursor in SnapIt. Click detection polls the current mouse state and needs no global input hook or extra macOS permission.
 - **Drawing on screen**: OBS sees the strokes through Display Capture only. On macOS the toolbar is kept out of SnapIt's own captures, but other capture apps may still show it. Strokes are discarded when drawing stops.
-- **Copying a video file**: macOS writes a file reference (pasteable); Windows falls back to copying the path as text.
+- **Copying a video file**: SnapIt writes a file reference (pasteable in Finder, Explorer and chat apps). If the system refuses it, SnapIt copies the path as text and says so.
 - **OCR**: the ocrs backend is Latin-only; the language setting only affects Vision and Windows.Media.Ocr.
 - **Auto-updates**: macOS asks for a download folder, saves the DMG there and reveals it in Finder; installing it (drag into `/Applications`) is left to you, because an app cannot reliably replace itself while running. A development build run from `target/debug` cannot update itself. Windows updates run `setup.exe` elevated and restart afterwards.
 - **Watermarks and HDR boundaries**: image watermarks accept PNG / JPEG only and are always treated as sRGB sources composited into linear HDR; ordinary images are not promoted to true HDR assets. Single-region HDR captures support annotations and watermarks. Cross-display multi-region stitching and JPEG remain 8-bit. Watermark, annotation or HDR encoding failures are reported instead of silently omitting the watermark or dropping HDR.

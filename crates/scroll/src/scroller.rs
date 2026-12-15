@@ -17,98 +17,11 @@ pub enum ScrollSpeed {
 }
 
 impl ScrollSpeed {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Slow => "slow",
-            Self::Medium => "medium",
-            Self::Fast => "fast",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "slow" => Some(Self::Slow),
-            "medium" => Some(Self::Medium),
-            "fast" => Some(Self::Fast),
-            _ => None,
-        }
-    }
-
-    /// `(pulses_per_step, mac_pixels_per_pulse, win_notches_per_pulse, settle_duration)`.
-    #[allow(dead_code)]
-    pub(crate) fn profile(self) -> (u32, i32, i32, Duration) {
-        match self {
-            Self::Slow => (3, 45, 3, Duration::from_millis(260)),
-            Self::Medium => (3, 75, 5, Duration::from_millis(180)),
-            Self::Fast => (3, 110, 8, Duration::from_millis(120)),
-        }
-    }
-
     pub(crate) fn target_viewports_per_sec(self) -> f32 {
         match self {
             Self::Slow => 1.0,
             Self::Medium => 1.8,
             Self::Fast => 3.0,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn target_fraction(self) -> f32 {
-        match self {
-            Self::Slow => 0.25,
-            Self::Medium => 0.38,
-            Self::Fast => 0.52,
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn plan_step(
-        self,
-        active_h_px: u32,
-        scale: f32,
-        gain: f32,
-        rewind: bool,
-    ) -> StepPlan {
-        let scale = if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        };
-        let active_pt = (active_h_px as f32 / scale).max(64.0);
-        let gain = gain.clamp(0.10, 2.5);
-        let target_frac = if rewind { 0.32 } else { self.target_fraction() };
-        let settle = if rewind {
-            Duration::from_millis(180)
-        } else {
-            match self {
-                Self::Slow => Duration::from_millis(240),
-                Self::Medium => Duration::from_millis(170),
-                Self::Fast => Duration::from_millis(120),
-            }
-        };
-
-        let desired_pt = (active_pt * target_frac * gain).clamp(24.0, active_pt * 0.58);
-        let mac_pulses = if desired_pt >= 120.0 {
-            4
-        } else if desired_pt >= 60.0 {
-            3
-        } else {
-            2
-        };
-        let mac_px_per_pulse = (desired_pt / mac_pulses as f32).round().max(12.0) as i32;
-
-        let desired_notches = ((active_pt * target_frac / 48.0) * gain)
-            .round()
-            .clamp(1.0, 12.0) as u32;
-        let win_notches_per_pulse = (desired_notches / 4).max(1) as i32;
-        let win_pulses = (desired_notches / win_notches_per_pulse as u32).clamp(1, 4);
-
-        StepPlan {
-            mac_pulses,
-            mac_px_per_pulse,
-            win_pulses,
-            win_notches_per_pulse,
-            settle,
         }
     }
 
@@ -197,30 +110,6 @@ impl ScrollSpeed {
     }
 }
 
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StepPlan {
-    pub mac_pulses: u32,
-    pub mac_px_per_pulse: i32,
-    pub win_pulses: u32,
-    pub win_notches_per_pulse: i32,
-    pub settle: Duration,
-}
-
-impl StepPlan {
-    #[allow(dead_code)]
-    pub(crate) fn platform_pulses(self) -> u32 {
-        #[cfg(target_os = "windows")]
-        {
-            self.win_pulses
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            self.mac_pulses
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ContinuousStep {
     pub mac_px: i32,
@@ -277,14 +166,6 @@ pub fn cursor_position() -> Option<(f32, f32)> {
     imp::cursor_position()
 }
 
-pub fn move_cursor(x: f32, y: f32) {
-    imp::move_cursor(x, y);
-}
-
-pub fn post_scroll_down(pixels: i32, notches: i32) -> bool {
-    imp::cursor_position().is_some_and(|(x, y)| post_scroll_down_at(x, y, pixels, notches))
-}
-
 pub fn post_scroll_at(
     direction: ScrollDirection,
     x: f32,
@@ -293,57 +174,6 @@ pub fn post_scroll_at(
     notches: i32,
 ) -> bool {
     imp::post_scroll_at(direction, x, y, pixels, notches)
-}
-
-pub fn post_scroll_down_at(x: f32, y: f32, pixels: i32, notches: i32) -> bool {
-    post_scroll_at(ScrollDirection::Down, x, y, pixels, notches)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn scroll_delta_follows_native_wheel_sign() {
-        assert_eq!(scroll_delta(ScrollDirection::Up, 2), 240);
-        assert_eq!(scroll_delta(ScrollDirection::Down, 2), -240);
-        assert_eq!(scroll_delta(ScrollDirection::Up, 0), 0);
-        assert_eq!(scroll_delta(ScrollDirection::Up, i32::MIN), 32_760);
-        assert_eq!(scroll_delta(ScrollDirection::Down, i32::MIN), -32_760);
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    #[test]
-    fn pixel_scroll_uses_native_wheel_sign() {
-        assert_eq!(signed_scroll_pixels(ScrollDirection::Up, 24), 24);
-        assert_eq!(signed_scroll_pixels(ScrollDirection::Down, 24), -24);
-    }
-
-    #[test]
-    fn continuous_short_viewport_caps_mac_px_and_stretches_windows_interval() {
-        let step = ScrollSpeed::Fast.plan_continuous(200, 1.0, 1.0, false);
-        assert!(step.mac_px <= (200.0_f32 * 0.45).round() as i32);
-        assert_eq!(step.win_notches, 1);
-        assert!(step.win_interval > Duration::from_millis(16));
-    }
-
-    #[test]
-    fn continuous_tall_viewport_scales_with_speed_and_gain() {
-        let slow = ScrollSpeed::Slow.plan_continuous(1600, 2.0, 1.0, false);
-        let medium = ScrollSpeed::Medium.plan_continuous(1600, 2.0, 1.0, false);
-        let fast = ScrollSpeed::Fast.plan_continuous(1600, 2.0, 1.0, false);
-        let mac_rate = |s: ContinuousStep| s.mac_px as f32 / s.mac_interval.as_secs_f32();
-        let win_rate = |s: ContinuousStep| s.win_notches as f32 / s.win_interval.as_secs_f32();
-        assert!(mac_rate(slow) < mac_rate(medium));
-        assert!(mac_rate(medium) < mac_rate(fast));
-        assert!(win_rate(slow) < win_rate(medium));
-        assert!(win_rate(medium) < win_rate(fast));
-
-        let damped = ScrollSpeed::Medium.plan_continuous(1600, 2.0, 0.25, false);
-        assert!(mac_rate(damped) < mac_rate(medium));
-        assert!(win_rate(damped) < win_rate(medium));
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -378,41 +208,6 @@ fn wheel_lparam(x: f32, y: f32) -> LPARAM {
         value.round().clamp(i32::MIN as f32, i32::MAX as f32) as i32 as u16
     }
     LPARAM(((coordinate(y) as usize) << 16 | coordinate(x) as usize) as isize)
-}
-
-#[cfg(test)]
-#[cfg(target_os = "windows")]
-mod windows_tests {
-    use super::*;
-
-    #[test]
-    fn wheel_wparam_places_delta_in_the_high_word() {
-        let up = wheel_wparam(ScrollDirection::Up, 2) as u32;
-        let down = wheel_wparam(ScrollDirection::Down, 2) as u32;
-        assert_eq!(up, 240 << 16);
-        assert_eq!(down, ((-240_i32) as u16 as u32) << 16);
-        assert_eq!(up & 0xffff, 0);
-        assert_eq!(down & 0xffff, 0);
-    }
-
-    #[test]
-    fn wheel_coordinates_preserve_signed_virtual_desktop_positions() {
-        assert_eq!(
-            wheel_lparam(-10.0, 40_000.0).0 as u32,
-            (40_000 << 16) | 65_526
-        );
-        assert_eq!(
-            wheel_lparam(40_000.0, -10.0).0 as u32,
-            (65_526 << 16) | 40_000
-        );
-    }
-
-    #[test]
-    fn normal_zero_wheel_result_is_not_a_send_failure() {
-        assert!(wheel_result_succeeded(LRESULT(0), 0));
-        assert!(!wheel_result_succeeded(LRESULT(0), 5));
-        assert!(!wheel_result_succeeded(LRESULT(1), 0));
-    }
 }
 
 pub(crate) struct ScrollInputGuard {
@@ -710,5 +505,84 @@ mod imp {
     }
     pub fn any_button_down() -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn scroll_delta_follows_native_wheel_sign() {
+        assert_eq!(scroll_delta(ScrollDirection::Up, 2), 240);
+        assert_eq!(scroll_delta(ScrollDirection::Down, 2), -240);
+        assert_eq!(scroll_delta(ScrollDirection::Up, 0), 0);
+        assert_eq!(scroll_delta(ScrollDirection::Up, i32::MIN), 32_760);
+        assert_eq!(scroll_delta(ScrollDirection::Down, i32::MIN), -32_760);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn pixel_scroll_uses_native_wheel_sign() {
+        assert_eq!(signed_scroll_pixels(ScrollDirection::Up, 24), 24);
+        assert_eq!(signed_scroll_pixels(ScrollDirection::Down, 24), -24);
+    }
+
+    #[test]
+    fn continuous_short_viewport_caps_mac_px_and_stretches_windows_interval() {
+        let step = ScrollSpeed::Fast.plan_continuous(200, 1.0, 1.0, false);
+        assert!(step.mac_px <= (200.0_f32 * 0.45).round() as i32);
+        assert_eq!(step.win_notches, 1);
+        assert!(step.win_interval > Duration::from_millis(16));
+    }
+
+    #[test]
+    fn continuous_tall_viewport_scales_with_speed_and_gain() {
+        let slow = ScrollSpeed::Slow.plan_continuous(1600, 2.0, 1.0, false);
+        let medium = ScrollSpeed::Medium.plan_continuous(1600, 2.0, 1.0, false);
+        let fast = ScrollSpeed::Fast.plan_continuous(1600, 2.0, 1.0, false);
+        let mac_rate = |s: ContinuousStep| s.mac_px as f32 / s.mac_interval.as_secs_f32();
+        let win_rate = |s: ContinuousStep| s.win_notches as f32 / s.win_interval.as_secs_f32();
+        assert!(mac_rate(slow) < mac_rate(medium));
+        assert!(mac_rate(medium) < mac_rate(fast));
+        assert!(win_rate(slow) < win_rate(medium));
+        assert!(win_rate(medium) < win_rate(fast));
+
+        let damped = ScrollSpeed::Medium.plan_continuous(1600, 2.0, 0.25, false);
+        assert!(mac_rate(damped) < mac_rate(medium));
+        assert!(win_rate(damped) < win_rate(medium));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wheel_wparam_places_delta_in_the_high_word() {
+        let up = wheel_wparam(ScrollDirection::Up, 2) as u32;
+        let down = wheel_wparam(ScrollDirection::Down, 2) as u32;
+        assert_eq!(up, 240 << 16);
+        assert_eq!(down, ((-240_i32) as u16 as u32) << 16);
+        assert_eq!(up & 0xffff, 0);
+        assert_eq!(down & 0xffff, 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wheel_coordinates_preserve_signed_virtual_desktop_positions() {
+        assert_eq!(
+            wheel_lparam(-10.0, 40_000.0).0 as u32,
+            (40_000 << 16) | 65_526
+        );
+        assert_eq!(
+            wheel_lparam(40_000.0, -10.0).0 as u32,
+            (65_526 << 16) | 40_000
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn normal_zero_wheel_result_is_not_a_send_failure() {
+        assert!(wheel_result_succeeded(LRESULT(0), 0));
+        assert!(!wheel_result_succeeded(LRESULT(0), 5));
+        assert!(!wheel_result_succeeded(LRESULT(1), 0));
     }
 }

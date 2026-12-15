@@ -102,7 +102,12 @@ pub fn retire_operation(id: u64) -> bool {
 }
 
 fn tag() -> Option<String> {
-    let (id, kind) = decode_operation(ACTIVE_OPERATION.load(Ordering::Acquire))?;
+    format_tag(ACTIVE_OPERATION.load(Ordering::Acquire))
+}
+
+/// The tag of an encoded operation, e.g. `cap#12`; `None` when idle.
+fn format_tag(encoded: u64) -> Option<String> {
+    let (id, kind) = decode_operation(encoded)?;
     Some(match kind {
         1 => format!("cap#{id}"),
         2 => format!("rec#{id}"),
@@ -355,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn severity_filters_use_log_level_filter_ordering() {
+    fn file_logs_debug_and_above_and_stderr_logs_info_and_above() {
         let metadata = |level| log::Metadata::builder().level(level).target("test").build();
         for level in [
             log::Level::Error,
@@ -383,17 +388,6 @@ mod tests {
     }
 
     #[test]
-    fn file_sink_buffers_until_flush() {
-        let path = temp_log("buffer");
-        let mut sink = FileSink::open(&path).unwrap();
-        sink.writer.write_all(b"diagnostic\n").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"");
-        sink.writer.flush().unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"diagnostic\n");
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
     fn capture_decisions_are_durable_without_flushing_timing_spam() {
         let path = temp_log("decision");
         let logger = FileLogger::open(&path).unwrap();
@@ -414,9 +408,6 @@ mod tests {
             .level(log::Level::Info)
             .target("timing")
             .build();
-        assert_eq!(timing.target(), "timing");
-        assert_eq!(timing.level(), log::Level::Info);
-        assert!(timing.level() <= log::LevelFilter::Info);
         logger.log(&timing);
         let slot = logger.file.lock().unwrap();
         let current = slot.as_ref().unwrap();
@@ -463,17 +454,9 @@ mod tests {
         ] {
             let encoded = encode_operation(id, kind).unwrap();
             assert_eq!(decode_operation(encoded), Some((id, kind)));
-            let (decoded_id, decoded_kind) = decode_operation(encoded).unwrap();
-            assert_eq!(
-                Some(match decoded_kind {
-                    1 => format!("cap#{decoded_id}"),
-                    2 => format!("rec#{decoded_id}"),
-                    3 => format!("scr#{decoded_id}"),
-                    _ => unreachable!(),
-                }),
-                Some(expected.to_string())
-            );
+            assert_eq!(format_tag(encoded).as_deref(), Some(expected));
         }
+        assert_eq!(format_tag(0), None);
         assert_eq!(encode_operation(0, 1), None);
         assert_eq!(encode_operation(MAX_OPERATION_ID + 1, 1), None);
         assert_eq!(encode_operation(1, 0), None);

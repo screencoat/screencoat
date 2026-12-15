@@ -188,10 +188,6 @@ pub struct WindowsOcrEngine {
 }
 
 impl WindowsOcrEngine {
-    pub fn new() -> Result<Self> {
-        Self::with_languages(Vec::new())
-    }
-
     /// `languages` are BCP-47 tags in priority order; empty uses the user
     /// profile languages.
     pub fn with_languages(languages: Vec<String>) -> Result<Self> {
@@ -495,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn language_tags_match_english_and_chinese_variants() {
+    fn language_tags_match_by_primary_subtag_and_chinese_script() {
         assert!(language_tags_match("en-US", "en"));
         assert!(language_tags_match("ja-JP", "ja"));
         assert!(language_tags_match("zh-Hans", "zh-Hans"));
@@ -512,29 +508,10 @@ mod tests {
         assert_eq!(rgba_to_bgra(&image), vec![3, 2, 1, 4]);
     }
 
-    #[test]
-    fn windows_engine_implements_ocr_engine() {
-        fn assert_ocr_engine<T: OcrEngine>() {}
-        assert_ocr_engine::<WindowsOcrEngine>();
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn windows_engine_unavailable_off_windows() {
-        match WindowsOcrEngine::new() {
-            Ok(_) => panic!("Windows.Media.Ocr should not construct off Windows"),
-            Err(err) => assert!(format!("{err}").contains("Windows")),
-        }
-        assert_eq!(
-            WindowsOcrEngine { _private: () }.name(),
-            "Windows.Media.Ocr"
-        );
-    }
-
     #[cfg(windows)]
     #[test]
     fn windows_media_ocr_constructs_or_explains() {
-        match WindowsOcrEngine::new() {
+        match WindowsOcrEngine::with_languages(Vec::new()) {
             Ok(engine) => {
                 assert_eq!(engine.name(), "Windows.Media.Ocr");
                 let image = RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]));

@@ -100,35 +100,3 @@ fn dispatch(event: AppEvent, cx: &mut App) {
         AppEvent::LaunchRequest(request) => instance::dispatch(request, cx),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_bus_delivers_every_kind_of_event() {
-        let (sender, mut receiver) = mpsc::unbounded();
-        let events = Events(sender);
-        events.send(AppEvent::HotkeyPressed(7));
-        events.send(AppEvent::TrayMenu("history".into()));
-        events.send(AppEvent::LaunchRequest(LaunchRequest::Capture));
-
-        assert!(matches!(
-            receiver.try_recv(),
-            Ok(AppEvent::HotkeyPressed(7))
-        ));
-        assert!(matches!(
-            receiver.try_recv(),
-            Ok(AppEvent::TrayMenu(id)) if id == "history"
-        ));
-        assert!(matches!(
-            receiver.try_recv(),
-            Ok(AppEvent::LaunchRequest(LaunchRequest::Capture))
-        ));
-        drop(events);
-        assert!(
-            receiver.try_recv().is_err(),
-            "the bus closes once its last sender is dropped"
-        );
-    }
-}

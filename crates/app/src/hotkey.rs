@@ -451,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn keystrokes_round_trip() {
+    fn pressed_keys_become_config_bindings() {
         let stroke = |key: &str, modifiers: Modifiers| Keystroke {
             modifiers,
             key: key.into(),

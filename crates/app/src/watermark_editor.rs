@@ -4356,7 +4356,7 @@ mod tests {
     }
 
     #[test]
-    fn align_operations_arrange_elements_accurately() {
+    fn center_h_and_column_align_the_selected_elements() {
         let mut e1 = WatermarkElement::new_text("el-1", "A");
         e1.x = 20.0;
         e1.y = 50.0;
@@ -4438,7 +4438,7 @@ mod tests {
     }
 
     #[test]
-    fn successful_replacement_keeps_its_managed_image() {
+    fn cleanup_keeps_images_referenced_by_the_preset_undo_redo_and_slider_snapshots() {
         let directory = std::env::temp_dir().join(format!(
             "snapit-watermark-replaced-assets-{}-{}",
             std::process::id(),
@@ -4480,7 +4480,7 @@ mod tests {
     }
 
     #[test]
-    fn starters_and_preset_validation_are_valid() {
+    fn starter_presets_are_valid_and_blank_text_is_not() {
         for starter in WatermarkStarter::ALL {
             assert!(preset_is_valid(&starter.preset()));
         }

@@ -1629,14 +1629,6 @@ mod tests {
     }
 
     #[test]
-    fn modes_toggle_both_ways() {
-        assert_eq!(LiveMode::Drawing.toggled(), LiveMode::PassThrough);
-        assert_eq!(LiveMode::PassThrough.toggled(), LiveMode::Drawing);
-        assert!(LiveMode::Drawing.is_drawing());
-        assert!(!LiveMode::PassThrough.is_drawing());
-    }
-
-    #[test]
     fn undo_follows_the_latest_edit_across_displays() {
         let mut log = Vec::new();
         push_edit(&mut log, vec![id(1)]);

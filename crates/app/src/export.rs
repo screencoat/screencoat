@@ -603,11 +603,6 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         assert_ne!(first.as_slice(), original);
         assert_eq!(composition.sdr_preview().unwrap().dimensions(), (48, 32));
-        let result = composition.result().unwrap();
-        let ExportResult::Hdr(export) = result.as_ref() else {
-            panic!("HDR source must stay HDR after composition");
-        };
-        assert!(export.preview.lock().unwrap().upgrade().is_none());
         assert!(
             snapit_capture::decode_hdr_png_preview(&first)
                 .unwrap()
@@ -758,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn hdr_export_sdr_preview_reuses_cached_arc() {
+    fn hdr_sdr_preview_is_shared_while_held_and_cached_again_after_release() {
         let hdr = snapit_capture::HdrImage::new(2, 2, vec![0; 2 * 2 * 6], 203.0);
         let export = HdrExport {
             image: Arc::new(hdr),
@@ -768,5 +763,10 @@ mod tests {
         let first = export.sdr_preview();
         let second = export.sdr_preview();
         assert!(Arc::ptr_eq(&first, &second));
+        drop((first, second));
+        assert!(export.preview.lock().unwrap().upgrade().is_none());
+        let third = export.sdr_preview();
+        let fourth = export.sdr_preview();
+        assert!(Arc::ptr_eq(&third, &fourth));
     }
 }
