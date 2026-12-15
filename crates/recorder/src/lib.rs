@@ -994,9 +994,12 @@ impl FrameSink for AnimationSink {
             let duration = at.saturating_sub(started).max(Duration::from_millis(1));
             match sender.try_send(PendingFrame { image, duration }) {
                 Ok(()) => {}
-                Err(TrySendError::Full(pending)) => {
+                Err(TrySendError::Full(_)) => {
+                    // Drop the older frame: the capture loop compares later
+                    // frames with this one, and on a static screen no later
+                    // frame may come to show it.
                     self.dropped += 1;
-                    self.pending = Some(pending.image);
+                    self.pending = Some(frame);
                     self.pending_at = Some(started);
                     return Ok(false);
                 }
@@ -2620,8 +2623,10 @@ mod tests {
         assert_eq!(duration_to_ticks(Duration::from_secs(700)), u16::MAX);
     }
 
+    /// The frame dropped on a full queue is the older one, so the newest screen
+    /// state reaches the file even when no later frame follows it.
     #[test]
-    fn a_full_animation_queue_keeps_the_oldest_pending_duration() {
+    fn a_full_animation_queue_keeps_the_newest_frame_from_the_pending_start() {
         let (sender, receiver) = sync_channel(1);
         let mut sink = AnimationSink {
             format: RecordFormat::Apng,
@@ -2638,21 +2643,22 @@ mod tests {
 
         assert!(sink.push(FrameData::Sdr(first), Duration::ZERO).unwrap());
         assert!(
-            sink.push(FrameData::Sdr(second.clone()), Duration::from_millis(100))
+            sink.push(FrameData::Sdr(second), Duration::from_millis(100))
                 .unwrap()
         );
         assert!(
             !sink
-                .push(FrameData::Sdr(third), Duration::from_millis(200))
+                .push(FrameData::Sdr(third.clone()), Duration::from_millis(200))
                 .unwrap()
         );
         assert_eq!(sink.dropped, 1);
         assert_eq!(sink.pending_at, Some(Duration::from_millis(100)));
-        assert!(Arc::ptr_eq(sink.pending.as_ref().unwrap(), &second));
+        assert!(Arc::ptr_eq(sink.pending.as_ref().unwrap(), &third));
         let queued = receiver.try_recv().unwrap();
         assert_eq!(queued.duration, Duration::from_millis(100));
         let finish = thread::spawn(move || Box::new(sink).finish(Duration::from_millis(500)));
         let held = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(Arc::ptr_eq(&held.image, &third));
         assert_eq!(held.duration, Duration::from_millis(400));
         finish.join().unwrap().unwrap();
     }
