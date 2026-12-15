@@ -1,12 +1,13 @@
 name: Publish one OS's release packages
 description: >
-  Upload the packages of one OS's architectures that built to the tag's
-  GitHub Release, creating the release if this is the first OS to publish,
-  then rebuild latest.json and SHA256SUMS.txt from every package on the
-  release so far. In a dry run it only writes and checks the manifest for
-  these packages. Check out the repository first; run it in jobs that share
-  one concurrency group, so two OSes never rebuild latest.json at the same
-  time.
+  Upload the packages of one OS's architectures that built to the GitHub
+  Release vVERSION, creating the release and its tag on COMMIT if this is
+  the first OS to publish, then rebuild latest.json and SHA256SUMS.txt from
+  every package on the release so far. In a dry run it only writes and
+  checks the manifest for these packages. Needs VERSION, COMMIT and DRY_RUN
+  in the environment. Check out the repository first; run it in jobs that
+  share one concurrency group, so two OSes never rebuild latest.json at the
+  same time.
 
 inputs:
   artifacts:
@@ -38,23 +39,24 @@ runs:
           exit 1
         fi
         ls -l new
-        # The check job already matched the tag against this version.
-        VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+        if [[ -z "${VERSION:-}" ]]; then
+          echo "::error::No version: no build job reached its Version step."
+          exit 1
+        fi
         export VERSION
+        TAG="v$VERSION"
         if [[ "$DRY_RUN" == "true" ]]; then
-          echo "Dry run of $TAG: these packages only, nothing is published."
+          echo "Dry run of $VERSION: these packages only, nothing is published."
           dir=new
-          echo "Dry run of $TAG: no release notes." > notes.md
+          echo "Dry run of $VERSION: no release notes." > notes.md
         else
-          # The first OS to publish creates the release, with generated notes.
+          # The first OS to publish creates the release and its tag on the
+          # commit that the run built, with generated notes.
           if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
-            prerelease=()
-            # Marked so GitHub does not call it "latest"; the updater lists
-            # releases itself and includes pre-releases.
-            [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
-            gh release create "$TAG" --repo "$REPO" --verify-tag \
-              --title "SnapIt $VERSION" --notes-file notes.md "${prerelease[@]}"
+            gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" \
+              -f target_commitish="$COMMIT" --jq .body > notes.md
+            gh release create "$TAG" --repo "$REPO" --target "$COMMIT" \
+              --title "SnapIt $VERSION" --notes-file notes.md
           fi
           gh release upload "$TAG" new/* --repo "$REPO" --clobber
           # latest.json lists every package published so far, these and any
