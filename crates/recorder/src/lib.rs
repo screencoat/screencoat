@@ -88,6 +88,9 @@ const GIF_PARTIAL_MAX_PERCENT: u64 = 70;
 /// Queued animation frames share this budget. The writer still needs its own
 /// scratch buffers, and capture keeps the previous/current frames separately.
 const ANIMATION_QUEUE_BUDGET: usize = 128 * 1024 * 1024;
+/// Shortest GIF/APNG frame: two GIF ticks. Browsers show a delay of 10 ms or
+/// less for 100 ms, so a shorter frame gives its place to the next one.
+const MIN_ANIMATION_FRAME: Duration = Duration::from_millis(20);
 /// DXGI only reports desktop changes. A static desktop therefore gets one
 /// bounded grace period before a still seeds the encoder and the recording.
 #[cfg(target_os = "windows")]
@@ -992,6 +995,11 @@ impl FrameSink for AnimationSink {
         validate_animation_queue_frame(frame.as_raw().len(), self.queue_capacity)?;
         if let (Some(image), Some(started)) = (self.pending.take(), self.pending_at) {
             let duration = at.saturating_sub(started).max(Duration::from_millis(1));
+            if duration < MIN_ANIMATION_FRAME {
+                // The new frame takes the short frame's place and start time.
+                self.pending = Some(frame);
+                return Ok(false);
+            }
             match sender.try_send(PendingFrame { image, duration }) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) => {
@@ -1819,7 +1827,6 @@ fn capture_loop(
     // samples sharing a time, and a resume can land a millisecond before the
     // pause clock has accumulated the whole stretch.
     let mut last_at = Duration::ZERO;
-    let mut last_animation_at = Duration::ZERO;
     let animation_interval = Duration::from_secs_f64(1.0 / options.fps.max(1) as f64);
     let mut pushed = 0usize;
     let mut stage_stats = CaptureStageStats::default();
@@ -2038,14 +2045,15 @@ fn capture_loop(
                     .saturating_sub(paused.paused_duration());
                 pointer.sample(at);
                 let pointer_started = Instant::now();
+                // Live frames draw the pointer too, so a redraw waits one frame
+                // interval after the last frame of either kind.
                 if sink.is_some()
-                    && at.saturating_sub(last_animation_at) >= animation_interval
+                    && at.saturating_sub(last_at) >= animation_interval
                     && let Some(image) = pointer.apply_timeout(at)
                 {
                     let pointer_elapsed = pointer_started.elapsed();
                     let at = at.max(last_at + Duration::from_millis(1));
                     last_at = at;
-                    last_animation_at = at;
                     let sink_started = Instant::now();
                     push(
                         sink.as_mut().expect("sink was created on the first frame"),
@@ -2661,6 +2669,39 @@ mod tests {
         assert!(Arc::ptr_eq(&held.image, &third));
         assert_eq!(held.duration, Duration::from_millis(400));
         finish.join().unwrap().unwrap();
+    }
+
+    /// Browsers show a GIF or APNG delay of 10 ms or less for 100 ms, so a
+    /// frame that would last only a few milliseconds gives its place to the next.
+    #[test]
+    fn an_animation_frame_shorter_than_two_gif_ticks_is_replaced_by_the_next() {
+        let (sender, receiver) = sync_channel(4);
+        let mut sink = AnimationSink {
+            format: RecordFormat::Gif,
+            sender: Some(sender),
+            queue_capacity: 4,
+            writer: None,
+            pending: None,
+            pending_at: None,
+            dropped: 0,
+        };
+        let frames = [10, 20, 30, 40]
+            .map(|red| Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([red, 0, 0, 255]))));
+        for (frame, at) in frames.iter().zip([0, 100, 103, 200]) {
+            sink.push(FrameData::Sdr(frame.clone()), Duration::from_millis(at))
+                .unwrap();
+        }
+        Box::new(sink).finish(Duration::from_millis(300)).unwrap();
+
+        let written = receiver.iter().collect::<Vec<_>>();
+        let durations = written
+            .iter()
+            .map(|frame| frame.duration.as_millis())
+            .collect::<Vec<_>>();
+        assert_eq!(durations, [100, 100, 100]);
+        for (frame, expected) in written.iter().zip([&frames[0], &frames[2], &frames[3]]) {
+            assert!(Arc::ptr_eq(&frame.image, expected));
+        }
     }
 
     /// The sink must flush through its writer thread; hanging here is the same
