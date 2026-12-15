@@ -339,7 +339,7 @@ Paths come from `directories::ProjectDirs::from("dev", "SnapIt", "SnapIt")`. Set
 | History `history/index.json`, captures and recordings | `~/Library/Application Support/dev.SnapIt.SnapIt/history/` | `%APPDATA%\SnapIt\SnapIt\data\history\` |
 | Image watermarks | `~/Library/Application Support/dev.SnapIt.SnapIt/watermarks/` | `%APPDATA%\SnapIt\SnapIt\data\watermarks\` |
 
-The default TOML is written on first run. A corrupt config is moved to `config.toml.bak` and replaced with defaults. Settings are written back to `config.toml` as soon as they change. For example, to set the MP4 target bitrate to 12 Mbps:
+The default TOML is written on first run. A corrupt config is moved to `config.toml.bak` and replaced with defaults. Settings are written back to `config.toml` as soon as they change. If `config.toml` exists but cannot be read (for example, it is not UTF-8 text or another program locks it), SnapIt uses the defaults until it restarts and does not write the file. For example, to set the MP4 target bitrate to 12 Mbps:
 
 ```toml
 [recording]
