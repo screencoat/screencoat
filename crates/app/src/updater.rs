@@ -1602,6 +1602,30 @@ impl UpdateState {
                 .as_ref()
                 .is_some_and(|job| job.id == id && matches!(job.phase, Phase::Downloading))
     }
+
+    /// Stop a running download, or forget a finished or failed update. An
+    /// installing job stays. Only the job's scratch directory is deleted: a
+    /// macOS disk image stays in the folder the user chose.
+    fn dismiss_job(&mut self) {
+        if let Some(job) = self.job.as_ref()
+            && matches!(job.phase, Phase::Downloading)
+        {
+            // Kill curl first, then remove the job immediately so `busy()` is
+            // released even if a platform is slow to reap the child process.
+            job.cancel.cancel();
+        }
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| matches!(job.phase, Phase::Installing))
+        {
+            return;
+        }
+        // A Windows package lives inside `work`.
+        if let Some(work) = self.job.take().and_then(|job| job.work) {
+            let _ = fs::remove_dir_all(work);
+        }
+    }
 }
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
@@ -1731,32 +1755,9 @@ pub fn check(manual: bool, cx: &mut App) {
     .detach();
 }
 
-/// Stop a running download, or forget a finished/failed update and its package.
+/// Stop a running download, or forget a finished or failed update.
 pub fn dismiss_job(cx: &mut App) {
-    let state = cx.global_mut::<UpdateState>();
-    if let Some(job) = state.job.as_ref()
-        && matches!(job.phase, Phase::Downloading)
-    {
-        // Kill curl first, then remove the job immediately so `busy()` is
-        // released even if a platform is slow to reap the child process.
-        job.cancel.cancel();
-    }
-    if state
-        .job
-        .as_ref()
-        .is_some_and(|job| matches!(job.phase, Phase::Installing))
-    {
-        cx.refresh_windows();
-        return;
-    }
-    if let Some(job) = state.job.take() {
-        if let Some(archive) = job.archive {
-            let _ = fs::remove_file(archive);
-        }
-        if let Some(work) = job.work {
-            let _ = fs::remove_dir_all(work);
-        }
-    }
+    cx.global_mut::<UpdateState>().dismiss_job();
     cx.refresh_windows();
 }
 
@@ -2498,6 +2499,55 @@ mod tests {
         state.job = None;
         assert!(!state.busy());
         assert!(!state.can_publish_ready(1, &cancel));
+    }
+
+    fn ready_state(archive: PathBuf, work: Option<PathBuf>) -> UpdateState {
+        let mut job = test_job(1, http::CancelToken::default());
+        job.phase = Phase::Ready;
+        job.archive = Some(archive);
+        job.work = work;
+        UpdateState {
+            job: Some(job),
+            ..UpdateState::default()
+        }
+    }
+
+    fn dismiss_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "snapit-updater-dismiss-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn later_keeps_a_ready_disk_image_in_the_folder_the_user_chose() {
+        // macOS: the package is the published .dmg and the job has no scratch directory.
+        let folder = dismiss_test_dir("folder");
+        let package = folder.join("SnapIt-9.9.9-macos-aarch64.dmg");
+        fs::write(&package, b"dmg").unwrap();
+        let mut state = ready_state(package.clone(), None);
+        state.dismiss_job();
+        assert!(state.job.is_none());
+        assert!(package.exists(), "Later deleted the user's disk image");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn later_removes_the_scratch_directory_of_a_ready_install() {
+        // Windows: the package lives inside the job's scratch directory.
+        let work = dismiss_test_dir("work");
+        let package = work.join("SnapIt-9.9.9-windows-x86_64-setup.exe");
+        fs::write(&package, b"setup").unwrap();
+        let mut state = ready_state(package, Some(work.clone()));
+        state.dismiss_job();
+        assert!(state.job.is_none());
+        assert!(!work.exists());
     }
 
     #[test]
