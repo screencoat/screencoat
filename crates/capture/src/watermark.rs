@@ -82,8 +82,6 @@ pub struct ComposedStamp {
     pub image: RgbaImage,
     pub logical_origin_x: f32,
     pub logical_origin_y: f32,
-    pub logical_width: f32,
-    pub logical_height: f32,
     pub rendered_element_bounds: Vec<ElementBounds>,
 }
 
@@ -272,8 +270,6 @@ impl WatermarkSpec {
             image: final_image,
             logical_origin_x: origin_x / combined_scale,
             logical_origin_y: origin_y / combined_scale,
-            logical_width: (right - origin_x) / combined_scale,
-            logical_height: (bottom - origin_y) / combined_scale,
             rendered_element_bounds,
         })
     }

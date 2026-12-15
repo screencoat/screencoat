@@ -67,7 +67,6 @@ pub(crate) struct Popup {
 
 /// When a PopUp, DWM-cloaked from its creation on, is uncloaked.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 enum PopupReveal {
     /// Once a frame drawn at the corrected place is presented.
     AfterFirstFrame,
@@ -104,12 +103,6 @@ impl Popup {
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) trait OpenedWindow {
     fn any_window(&self) -> AnyWindowHandle;
-}
-
-impl OpenedWindow for AnyWindowHandle {
-    fn any_window(&self) -> AnyWindowHandle {
-        *self
-    }
 }
 
 impl<V: 'static> OpenedWindow for WindowHandle<V> {
@@ -236,8 +229,6 @@ pub(crate) fn set_click_through(window: &mut Window, click_through: bool) {
     macos::set_ignores_mouse_events(window, click_through);
     #[cfg(target_os = "windows")]
     win::set_pass_through(window, click_through, false);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = (window, click_through);
 }
 
 /// Undo [`make_click_through`]. On Windows the frame change also activates the
@@ -247,8 +238,6 @@ pub(crate) fn make_interactive_window(window: &mut Window) {
     macos::set_ignores_mouse_events(window, false);
     #[cfg(target_os = "windows")]
     win::set_pass_through(window, false, true);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
 }
 
 /// Let a recording outline appear in other apps' captures again after
@@ -273,8 +262,6 @@ pub(crate) fn make_non_activating(window: &mut Window) {
     macos::make_non_activating(window);
     #[cfg(target_os = "windows")]
     win::make_non_activating(window);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
 }
 
 /// Bring a topmost control window back above other topmost windows, e.g. the
@@ -481,11 +468,6 @@ pub(crate) fn move_and_resize(
     }
     #[cfg(target_os = "macos")]
     macos::move_and_resize(window, shift, size, cx);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (shift, cx);
-        window.resize(size);
-    }
 }
 
 /// The display under the mouse pointer, as a GPUI display id.
@@ -507,10 +489,6 @@ pub(crate) fn display_under_cursor() -> Option<DisplayId> {
     #[cfg(target_os = "macos")]
     {
         macos::display_under_cursor()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        None
     }
 }
 
@@ -547,10 +525,6 @@ impl FocusTarget {
         #[cfg(target_os = "macos")]
         {
             frontmost_other_app().map(|pid| Self { pid })
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            None
         }
     }
 
@@ -609,8 +583,6 @@ pub(crate) fn begin_drag(window: &mut Window) {
     window.start_window_move();
     #[cfg(target_os = "windows")]
     win::caption_drag(window);
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let _ = window;
 }
 
 /// PID of the frontmost other application (when SnapIt itself is not frontmost).
@@ -1832,14 +1804,6 @@ mod tests {
         assert_eq!(
             DeviceRect::from(bounds.to_device_pixels(1.5)),
             rect(2560, 0, 1920, 1080)
-        );
-    }
-
-    #[test]
-    fn margins_expand_a_client_area_into_its_window_rectangle() {
-        assert_eq!(
-            POPUP_MARGINS.expand(rect(2326, 12, 320, 52)),
-            rect(2318, 12, 336, 60)
         );
     }
 

@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@unittest.skipIf(os.name == "nt", "runs POSIX shell scripts and #!/bin/sh tool stubs")
 class ReleaseRollbackTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="snapit-release-test-")

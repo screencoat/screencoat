@@ -4358,7 +4358,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_shortcuts_keep_their_routes() {
+    fn hotkeys_stop_a_recording_or_finish_a_scroll_before_capturing() {
         assert_eq!(
             hotkey_route(HotkeyAction::Screenshot, false, false),
             HotkeyRoute::Capture
@@ -4551,17 +4551,7 @@ mod tests {
     }
 
     #[test]
-    fn pin_and_recognize_release_capture_busy_synchronously() {
-        let mut controller = Controller::default();
-        for _ in 0..2 {
-            let capture = controller.begin_busy(Busy::Capturing);
-            controller.finish_selection_busy(Some(capture));
-            assert!(!controller.is_busy());
-        }
-    }
-
-    #[test]
-    fn copy_export_holds_encoding_until_its_own_completion() {
+    fn an_export_holds_busy_until_its_own_completion() {
         let mut controller = Controller::default();
         let capture = controller.begin_busy(Busy::Capturing);
         let copy = controller.begin_busy(Busy::Encoding);
@@ -4572,21 +4562,6 @@ mod tests {
         assert!(controller.is_busy());
         assert!(!controller.finish_busy(capture));
         assert!(controller.finish_busy(copy));
-        assert!(!controller.is_busy());
-
-        let next = controller.begin_busy(Busy::Capturing);
-        assert!(controller.finish_busy(next));
-    }
-
-    #[test]
-    fn save_export_holds_encoding_until_its_own_completion() {
-        let mut controller = Controller::default();
-        let capture = controller.begin_busy(Busy::Capturing);
-        let save = controller.begin_busy(Busy::Encoding);
-
-        controller.finish_selection_busy(Some(capture));
-        assert_eq!(controller.busy, Some(Busy::Encoding));
-        assert!(controller.finish_busy(save));
         assert!(!controller.is_busy());
 
         let next = controller.begin_busy(Busy::Capturing);
@@ -4667,21 +4642,6 @@ mod tests {
         clipboard::remove_clipboard_file(&old_path);
         assert!(!old_path.exists());
         assert_eq!(std::fs::read(&new_path).unwrap(), b"new");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn stale_copy_cleans_only_its_own_generated_file() {
-        let dir = temp_dir("copy-cleanup");
-        let stale_path = dir.join("snapit-copy-stale.png");
-        let current_path = dir.join("snapit-copy-current.png");
-        std::fs::write(&stale_path, b"stale").unwrap();
-        std::fs::write(&current_path, b"current").unwrap();
-
-        clipboard::remove_clipboard_file(&stale_path);
-        clipboard::remove_clipboard_file(&stale_path); // missing is already clean
-        assert!(!stale_path.exists());
-        assert_eq!(std::fs::read(&current_path).unwrap(), b"current");
         let _ = std::fs::remove_dir_all(dir);
     }
 

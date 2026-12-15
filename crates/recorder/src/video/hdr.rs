@@ -450,27 +450,14 @@ mod tests {
     }
 
     #[test]
-    fn primaries_take_every_matrix_row() {
-        // Pure red spreads over all three BT.2020 rows, so an in-place matrix
-        // that feeds a partially converted channel into the next row lands on
-        // a different luma code than the independent reference below.
-        let p010 = convert(&solid(2, 2, [1.0, 0.0, 0.0], 203.0));
-        let luma = 0.2627 * reference_pq(0.627_404 * 203.0)
-            + 0.6780 * reference_pq(0.069_097 * 203.0)
-            + 0.0593 * reference_pq(0.016_391_6 * 203.0);
-        let want = (64.0 + 876.0 * luma).round() as u16;
-        for sample in p010.y.chunks(2) {
-            let got = code(sample);
-            assert!(got.abs_diff(want) <= 1, "{got} vs {want}");
-        }
-    }
-
-    #[test]
     fn matches_an_independent_bt2020_ncl_reference() {
         // f64 evaluations made outside this code: BT.2020 primaries at a
         // 203-nit SDR white through ST 2084, the non-constant-luminance luma
         // weights and chroma divisors (1.8814 / 1.4746), then 10-bit video
         // range. Red pins the Cr divisor — BT.709's 1.5748 lands six codes low.
+        // Pure red also spreads over all three BT.2020 rows, so an in-place
+        // matrix that feeds a partially converted channel into the next row
+        // lands on a different luma code.
         for (rgb, want) in [
             ([1.0, 0.0, 0.0], (392, 438, 608)),
             ([0.0, 1.0, 0.0], (529, 424, 474)),
@@ -510,7 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn chroma_is_the_mean_of_each_2x2_block() {
+    fn each_2x2_block_gets_its_own_cb_and_cr_without_a_swap() {
         // 4x2: columns 0-1 red, columns 2-3 blue. Red's Cb and Cr differ by
         // hundreds of codes, so this pins which of the two the matrix's red
         // row feeds into — a swap would sail through the neutral frames that

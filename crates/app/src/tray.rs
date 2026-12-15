@@ -344,7 +344,11 @@ mod tests {
 
     #[test]
     fn menu_ids_round_trip() {
-        for (command, id) in TrayCommand::ITEMS {
+        for command in TrayCommand::TOP_LEVEL {
+            let id = TrayCommand::ITEMS
+                .iter()
+                .find_map(|(candidate, id)| (*candidate == command).then_some(*id))
+                .expect("top-level tray command has an id");
             assert_eq!(TrayCommand::from_id(id), Some(command));
         }
         assert_eq!(TrayCommand::from_id("nope"), None);

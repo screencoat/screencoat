@@ -8,7 +8,7 @@
 use std::{
     path::Path,
     sync::{
-        Arc, OnceLock,
+        Arc,
         mpsc::{Receiver, RecvTimeoutError},
     },
     time::Duration,
@@ -135,19 +135,6 @@ impl Screenshot {
         self.bgra
             .take()
             .and_then(|image| Arc::try_unwrap(image).ok())
-    }
-
-    /// The same frame as half-float scRGB, when the display is in HDR mode and
-    /// the frame actually contains values above SDR white.
-    pub fn hdr(&self) -> Option<&HdrImage> {
-        self.hdr.as_deref()
-    }
-
-    pub fn into_image(self) -> RgbaImage {
-        match Arc::try_unwrap(self.image) {
-            Ok(image) => image,
-            Err(image) => (*image).clone(),
-        }
     }
 
     /// Physical pixels per monitor unit.
@@ -584,18 +571,6 @@ pub struct LiveRecorder {
 }
 
 impl LiveRecorder {
-    pub fn start(monitor_id: u32, region: Region, fps: u32) -> Result<Self> {
-        Self::start_with(
-            monitor_id,
-            region,
-            fps,
-            false,
-            OutputSize::Native,
-            DynamicRange::Sdr,
-            &[],
-        )
-    }
-
     /// `output_size` states the intent, not a pixel number: `Logical` asks for
     /// frames at the selection's monitor-unit size (macOS compositor scaling),
     /// `Native` for physical pixels. It is best-effort — DXGI ignores it and
@@ -813,52 +788,12 @@ const BT2020_FROM_SRGB: [[f32; 3]; 3] = [
 
 const PQ_STEPS: usize = 65536;
 
-/// One HDR PNG encoding shared by clipboard, save and history exports.
-pub struct HdrPngCache {
-    source: HdrImage,
-    encoded: OnceLock<std::result::Result<Arc<Vec<u8>>, String>>,
-}
-
-impl HdrPngCache {
-    pub fn new(source: &HdrImage) -> Self {
-        Self {
-            source: source.clone(),
-            encoded: OnceLock::new(),
-        }
-    }
-
-    pub fn get(&self) -> std::result::Result<Arc<Vec<u8>>, String> {
-        self.encoded
-            .get_or_init(|| {
-                encode_png_hdr(&self.source)
-                    .map(Arc::new)
-                    .map_err(|err| format!("{err:#}"))
-            })
-            .clone()
-    }
-}
-
 /// Encode an HDR frame as a 16-bit RGB PNG labelled with cICP.
 pub fn encode_png_hdr(hdr: &HdrImage) -> Result<Vec<u8>> {
     let data = pq_bt2020_samples(hdr);
     let mut bytes = Vec::new();
     write_hdr_png(&mut bytes, hdr, &data).context("failed to encode HDR PNG")?;
     Ok(bytes)
-}
-
-pub fn save_png_hdr(hdr: &HdrImage, path: &Path) -> Result<()> {
-    log::info!(
-        "encoding HDR PNG: {}x{} 16-bit RGB cICP={:?} -> {}",
-        hdr.width(),
-        hdr.height(),
-        HDR_CICP,
-        path.display()
-    );
-    let data = pq_bt2020_samples(hdr);
-    atomic_write(path, |writer| {
-        write_hdr_png(writer, hdr, &data).context("failed to encode HDR PNG")
-    })
-    .with_context(|| format!("failed to save {}", path.display()))
 }
 
 fn write_hdr_png<W: std::io::Write>(
@@ -971,19 +906,10 @@ mod tests {
         let mut raw = Vec::new();
         for [r, g, b] in linear {
             for value in [r, g, b] {
-                raw.extend_from_slice(&half_bits(*value).to_le_bytes());
+                raw.extend_from_slice(&f32_to_f16_bits(*value).to_le_bytes());
             }
         }
         HdrImage::new(linear.len() as u32, 1, raw, white_nits)
-    }
-
-    /// Minimal f32 -> f16 conversion for the handful of test values.
-    fn half_bits(value: f32) -> u16 {
-        let bits = value.to_bits();
-        let sign = ((bits >> 16) & 0x8000) as u16;
-        let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-        let mantissa = (bits >> 13) & 0x3ff;
-        sign | ((exponent as u16) << 10) | mantissa as u16
     }
 
     #[test]
@@ -1001,19 +927,7 @@ mod tests {
         save_jpeg(&image, &jpeg, 90).unwrap();
         assert_eq!(image::open(&jpeg).unwrap().dimensions(), (2, 2));
 
-        let hdr = hdr_pixels(&[[1.0, 1.0, 1.0]], 203.0);
-        let hdr_path = dir.path().join("capture-hdr.png");
-        std::fs::write(&hdr_path, b"old hdr").unwrap();
-        save_png_hdr(&hdr, &hdr_path).unwrap();
-        let reader = png::Decoder::new(std::io::BufReader::new(
-            std::fs::File::open(&hdr_path).unwrap(),
-        ))
-        .read_info()
-        .unwrap();
-        assert_eq!(reader.info().bit_depth, png::BitDepth::Sixteen);
-        assert_eq!(reader.info().color_type, png::ColorType::Rgb);
-
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
@@ -1047,14 +961,7 @@ mod tests {
     #[test]
     fn hdr_png_decodes_back_to_sdr_preview() {
         // 1.0 scRGB == 203 nits == SDR white -> 255; black -> 0.
-        // f16 bits: 0.0 = 0x0000, 1.0 = 0x3C00, 4.0 = 0x4400 (little-endian).
-        let mut raw = Vec::new();
-        for pixel in [[0u16; 3], [0x3C00; 3], [0x4400; 3]] {
-            for component in pixel {
-                raw.extend_from_slice(&component.to_le_bytes());
-            }
-        }
-        let hdr = HdrImage::new(3, 1, raw, 203.0);
+        let hdr = hdr_pixels(&[[0.0; 3], [1.0; 3], [4.0; 3]], 203.0);
         let encoded = encode_png_hdr(&hdr).unwrap();
         let preview = decode_hdr_png_preview(&encoded).unwrap().unwrap();
         assert_eq!(preview.dimensions(), (3, 1));
@@ -1081,15 +988,46 @@ mod tests {
     }
 
     #[test]
-    fn crop_hdr_clamps_to_the_frame() {
+    fn crop_hdr_converts_monitor_units_to_pixels_and_clamps_to_the_frame() {
+        // Pixel (x, y) holds y * 4 + x in every channel.
         let mut raw = Vec::new();
-        for value in 0..12u16 {
-            let bits = half_bits(value as f32);
-            raw.extend_from_slice(&bits.to_le_bytes());
+        for value in 0..16u8 {
+            let bits = f32_to_f16_bits(f32::from(value));
+            for _ in 0..3 {
+                raw.extend_from_slice(&bits.to_le_bytes());
+            }
         }
-        let hdr = HdrImage::new(2, 2, raw, 80.0);
-        let cropped = hdr.crop(1, 1, 5, 5).unwrap();
-        assert_eq!((cropped.width(), cropped.height()), (1, 1));
+        let hdr = Arc::new(HdrImage::new(4, 4, raw, 80.0));
+        let screenshot = Screenshot {
+            monitor: MonitorInfo {
+                id: 1,
+                name: String::new(),
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+                scale_factor: 2.0,
+                is_primary: true,
+            },
+            image: Arc::new(RgbaImage::new(4, 4)),
+            hdr: Some(hdr.clone()),
+            bgra: None,
+            windows: Vec::new(),
+        };
+
+        // Two pixels per monitor unit: the region starts at pixel (2, 2) and
+        // runs past the frame's right and bottom edges.
+        let region = Region::new(1.0, 1.0, 5.0, 5.0);
+        let cropped = screenshot.crop_hdr(region).unwrap();
+        assert_eq!((cropped.width(), cropped.height()), (2, 2));
+        assert_eq!(cropped.pixel_f32(0, 0), hdr.pixel_f32(2, 2));
+        assert_eq!(screenshot.crop(region).unwrap().dimensions(), (2, 2));
+        assert_eq!(screenshot.crop_dimensions(region), Some((2, 2)));
+        assert!(
+            screenshot
+                .crop_hdr(Region::new(2.0, 2.0, 1.0, 1.0))
+                .is_none()
+        );
     }
 
     #[test]

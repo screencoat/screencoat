@@ -180,10 +180,6 @@ impl DiskImage {
         (self.width, self.height)
     }
 
-    pub fn byte_len(&self) -> u64 {
-        self.width as u64 * self.height as u64 * 4
-    }
-
     pub fn read_rows(&self, start: u32, rows: u32) -> Result<RgbaImage> {
         ensure!(rows > 0, "disk image read is empty");
         ensure!(
@@ -291,59 +287,6 @@ impl DiskImage {
             source_y += rows;
         }
         Ok(cropped)
-    }
-
-    pub fn read_rows_scaled(&self, start: u32, rows: u32, target_width: u32) -> Result<RgbaImage> {
-        ensure!(rows > 0 && target_width > 0, "disk image scale is empty");
-        ensure!(
-            start
-                .checked_add(rows)
-                .is_some_and(|end| end <= self.height),
-            "disk image scale is out of bounds"
-        );
-        let target_height = ((rows as u64 * target_width as u64)
-            .div_ceil(self.width.max(1) as u64)
-            .clamp(1, u32::MAX as u64)) as u32;
-        let len = target_width
-            .checked_mul(target_height)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .context("scaled disk image is too large")? as usize;
-        ensure!(
-            len <= MAX_READ_BYTES,
-            "scaled disk image read exceeds the {:.0} MiB limit",
-            MAX_READ_BYTES as f64 / (1024.0 * 1024.0)
-        );
-        let mut output = vec![0u8; len];
-        let row_bytes = self.width as usize * 4;
-        let x_offsets: Vec<usize> = (0..target_width)
-            .map(|x| {
-                ((x as u64 * self.width as u64 / target_width as u64).min((self.width - 1) as u64))
-                    as usize
-                    * 4
-            })
-            .collect();
-        let mut cached_y = None;
-        let mut cached_row = vec![0u8; row_bytes];
-        let mut file = File::open(self.path.as_path())
-            .with_context(|| format!("failed to open {}", self.path.display()))?;
-        for dy in 0..target_height {
-            let source_y =
-                start + ((dy as u64 * rows as u64 / target_height as u64) as u32).min(rows - 1);
-            if cached_y != Some(source_y) {
-                file.seek(SeekFrom::Start(source_y as u64 * row_bytes as u64))
-                    .context("failed to seek disk image")?;
-                file.read_exact(&mut cached_row)
-                    .context("failed to read disk image")?;
-                cached_y = Some(source_y);
-            }
-            let dst_start = dy as usize * target_width as usize * 4;
-            for (x, &source_x) in x_offsets.iter().enumerate() {
-                let dst = dst_start + x * 4;
-                output[dst..dst + 4].copy_from_slice(&cached_row[source_x..source_x + 4]);
-            }
-        }
-        RgbaImage::from_raw(target_width, target_height, output)
-            .context("scaled disk image buffer size mismatch")
     }
 
     pub fn thumbnail(&self, max_width: u32, max_height: u32) -> Result<RgbaImage> {
@@ -551,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn disk_image_streams_png_without_full_image_bytes() {
+    fn disk_image_png_round_trips_and_replaces_an_existing_file() {
         let source = sample();
         let disk = DiskImage::from_image(&source).unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -603,9 +546,8 @@ mod tests {
     }
 
     #[test]
-    fn disk_image_scales_and_thumbnails_with_bounded_output() {
+    fn disk_image_thumbnail_fits_inside_its_bounds() {
         let disk = DiskImage::from_image(&sample()).unwrap();
-        assert_eq!(disk.read_rows_scaled(0, 6, 2).unwrap().dimensions(), (2, 3));
         let thumbnail = disk.thumbnail(2, 2).unwrap();
         assert_eq!(thumbnail.dimensions(), (1, 2));
         assert!(thumbnail.pixels().all(|pixel| pixel[3] > 0));

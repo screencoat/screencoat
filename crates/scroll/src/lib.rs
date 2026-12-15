@@ -21,7 +21,7 @@ pub mod paged_rows;
 pub mod scroller;
 pub mod stitch;
 
-pub use scroller::{AutoScrollError, ScrollSpeed, auto_scroll_available};
+pub use scroller::{AutoScrollError, ScrollSpeed};
 pub use stitch::{
     FeedOutcome, PreviewTile, ScrollDirection, ScrollWarning, StitchConfig, Stitcher,
 };
@@ -71,11 +71,6 @@ impl Default for ScrollOptions {
 }
 
 impl ScrollOptions {
-    pub fn with_auto_scroll_speed(mut self, speed: ScrollSpeed) -> Self {
-        self.auto_scroll_speed = speed;
-        self
-    }
-
     pub fn with_scale(mut self, scale: f32) -> Self {
         self.scale = if scale.is_finite() && scale > 0.0 {
             scale
@@ -248,10 +243,6 @@ impl ScrollSession {
 
     pub fn set_paused(&self, paused: bool) {
         let _ = self.cmd_tx.send(ScrollCommand::SetPaused(paused));
-    }
-
-    pub fn set_preview_range(&self, start: u32, rows: u32) {
-        self.set_preview_range_with_follow(start, rows, false);
     }
 
     pub fn set_preview_range_with_follow(&self, start: u32, rows: u32, follow: bool) {

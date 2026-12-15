@@ -641,9 +641,8 @@ fn closing_sample(at: Duration, end: Duration, frame_ticks: i64) -> Option<(Dura
 }
 
 #[cfg(test)]
-mod hdr_sink_tests {
+mod tests {
     use super::*;
-    use crate::{RecordFormat, video::hdr::synth_solid};
 
     #[test]
     fn closing_samples_end_at_the_requested_timestamp() {
@@ -668,6 +667,12 @@ mod hdr_sink_tests {
         );
         assert!(closing_sample(Duration::from_secs(1), Duration::from_secs(1), 666_667).is_none());
     }
+}
+
+#[cfg(test)]
+mod hdr_sink_tests {
+    use super::*;
+    use crate::{RecordFormat, video::hdr::synth_solid};
 
     /// Encode synthetic extended-range frames through the real sink writer and
     /// read the container back. The frames are built by hand, so this checks

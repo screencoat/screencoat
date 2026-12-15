@@ -267,20 +267,6 @@ fn clamp_toolbar_origin_with_size(
     )
 }
 
-/// Keep a dragged toolbar inside the overlay.
-#[cfg_attr(not(test), allow(dead_code))]
-fn clamp_toolbar_origin(
-    origin: Point<Pixels>,
-    viewport: Size<Pixels>,
-    toolbar_height: f32,
-) -> Point<Pixels> {
-    clamp_toolbar_origin_with_size(
-        origin,
-        viewport,
-        size(px(TOOLBAR_WIDTH), px(toolbar_height)),
-    )
-}
-
 impl OverlayView {
     pub fn new(
         session: Entity<CaptureSession>,
@@ -2886,7 +2872,7 @@ impl Render for OverlayView {
 mod tests {
     use super::{
         STYLE_ROW_GAP, STYLE_ROW_HEIGHT, STYLE_ROW_WIDTH, TOOLBAR_GAP, TOOLBAR_HEIGHT,
-        TOOLBAR_WIDTH, clamp_toolbar_origin, selection_outline_rects, shade_rects,
+        TOOLBAR_WIDTH, clamp_toolbar_origin_with_size, selection_outline_rects, shade_rects,
         style_row_origin, style_row_size_from_measurement, toolbar_origin,
     };
     use gpui_kit::{Bounds, Pixels, point, px, size};
@@ -3080,10 +3066,15 @@ mod tests {
     }
 
     #[test]
-    fn clamp_toolbar_origin_uses_only_the_primary_toolbar_height() {
+    fn a_dragged_toolbar_stays_inside_the_overlay() {
         let viewport = size(px(800.), px(600.));
-        let clamped = clamp_toolbar_origin(point(px(700.), px(590.)), viewport, TOOLBAR_HEIGHT);
-        assert_eq!(clamped.x, px(800. - TOOLBAR_WIDTH));
-        assert_eq!(clamped.y, px(600. - TOOLBAR_HEIGHT));
+        let toolbar = size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT));
+        let clamped = clamp_toolbar_origin_with_size(point(px(700.), px(590.)), viewport, toolbar);
+        assert_eq!(
+            clamped,
+            point(px(800. - TOOLBAR_WIDTH), px(600. - TOOLBAR_HEIGHT))
+        );
+        let clamped = clamp_toolbar_origin_with_size(point(px(-20.), px(-5.)), viewport, toolbar);
+        assert_eq!(clamped, point(px(0.), px(0.)));
     }
 }

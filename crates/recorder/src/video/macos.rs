@@ -846,7 +846,7 @@ fn any<T: Message>(object: &T) -> &AnyObject {
 }
 
 #[cfg(test)]
-mod presentation_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -933,12 +933,7 @@ mod hdr_sink_tests {
         })
     }
 
-    /// Encode synthetic extended-range frames through the real AVAssetWriter
-    /// pipeline and read the container back. The frames are built by hand, so
-    /// this checks the HEVC Main10 path on a machine whose display need not be
-    /// in HDR mode. Run it with
-    /// `cargo test -p snapit-recorder hdr_sink -- --ignored`, then play the
-    /// file it names.
+    /// Odd native sizes are cropped to even, and the file is tagged BT.709.
     #[test]
     #[ignore = "encodes with the system H.264 encoder and writes a file"]
     fn sdr_sink_keeps_native_dimensions_and_tags_bt709() {
@@ -989,6 +984,12 @@ mod hdr_sink_tests {
         );
     }
 
+    /// Encode synthetic extended-range frames through the real AVAssetWriter
+    /// pipeline and read the container back. The frames are built by hand, so
+    /// this checks the HEVC Main10 path on a machine whose display need not be
+    /// in HDR mode. Run it with
+    /// `cargo test -p snapit-recorder hdr_sink -- --ignored`, then play the
+    /// file it names.
     #[test]
     #[ignore = "encodes with the system HEVC encoder and writes a file"]
     fn main10_sink_writes_an_hdr10_container() {

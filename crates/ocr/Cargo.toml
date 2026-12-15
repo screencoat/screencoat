@@ -25,7 +25,6 @@ objc2-vision = { version = "0.3", default-features = false, features = ["std", "
 futures.workspace = true
 windows = { version = "0.62", features = [
     "Foundation",
-    "Foundation_Collections",
     "Globalization",
     "Graphics_Imaging",
     "Media_Ocr",

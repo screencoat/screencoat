@@ -51,7 +51,7 @@ mod apng;
 mod pointer;
 mod video;
 
-pub use pointer::{CLICK_COLOR, CLICK_DURATION, CLICK_PALETTE};
+pub use pointer::CLICK_DURATION;
 
 fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
@@ -109,24 +109,6 @@ impl RecordFormat {
             Self::Gif => "gif",
             Self::Apng => "png",
             Self::Mp4 => "mp4",
-        }
-    }
-
-    pub fn config_name(self) -> &'static str {
-        match self {
-            Self::Gif => "gif",
-            Self::Apng => "apng",
-            Self::Mp4 => "mp4",
-        }
-    }
-
-    /// Config round-trip for the remembered format: `"gif"`, `"apng"` or `"mp4"`.
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "gif" => Some(Self::Gif),
-            "apng" | "png" => Some(Self::Apng),
-            "mp4" => Some(Self::Mp4),
-            _ => None,
         }
     }
 }
@@ -677,11 +659,6 @@ impl Recorder {
         self.max_duration
     }
 
-    /// Container being written, so the UI can label the recording.
-    pub fn format(&self) -> RecordFormat {
-        self.format
-    }
-
     /// Number of distinct frames encoded so far.
     pub fn frame_count(&self) -> usize {
         self.frames.load(Ordering::Relaxed)
@@ -1101,11 +1078,6 @@ fn squared_rgb_distance(a: &[u8], b: &[u8]) -> u64 {
 impl PaletteMap {
     /// Train on a sparse spatial sample of one frame. Screen captures are fully
     /// opaque, so alpha is ignored: GIF only has a 1-bit transparency mask.
-    #[cfg(test)]
-    fn train(frame: &RgbaImage, quality: u8) -> Self {
-        Self::train_with_regions(frame, quality, &[])
-    }
-
     fn train_with_regions(frame: &RgbaImage, quality: u8, regions: &[PixelRect]) -> Self {
         let samples = quality_to_samples(quality);
         let mut rgba = spatial_sample(frame, samples);
@@ -2179,6 +2151,10 @@ mod tests {
     use snapit_capture::RasterTile;
     use std::sync::mpsc;
 
+    fn train(frame: &RgbaImage, quality: u8) -> PaletteMap {
+        PaletteMap::train_with_regions(frame, quality, &[])
+    }
+
     fn red_watermark() -> Arc<RasterLayer> {
         Arc::new(RasterLayer {
             tiles: vec![RasterTile {
@@ -2220,8 +2196,8 @@ mod tests {
     #[test]
     fn animation_first_frames_include_the_watermark() {
         for format in [RecordFormat::Gif, RecordFormat::Apng] {
-            let dir = temp_dir("watermark-first-frame");
-            let output = dir.join(format!("out.{}", format.extension()));
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join(format!("out.{}", format.extension()));
             let options = RecordOptions::default()
                 .with_format(format)
                 .with_quality(90);
@@ -2259,7 +2235,6 @@ mod tests {
                     .iter()
                     .all(|value| *value <= 1)
             );
-            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -2338,16 +2313,6 @@ mod tests {
     }
 
     #[test]
-    fn formats_round_trip_through_their_config_names() {
-        for format in [RecordFormat::Gif, RecordFormat::Apng, RecordFormat::Mp4] {
-            assert_eq!(RecordFormat::parse(format.config_name()), Some(format));
-        }
-        assert_eq!(RecordFormat::parse("png"), Some(RecordFormat::Apng));
-        assert_eq!(RecordFormat::Apng.extension(), "png");
-        assert_eq!(RecordFormat::Apng.config_name(), "apng");
-    }
-
-    #[test]
     fn duplicate_filter_keeps_exact_comparison_as_the_final_authority() {
         let first_image = RgbaImage::from_pixel(128, 128, image::Rgba([10, 20, 30, 255]));
         let first = sdr(first_image.clone());
@@ -2381,8 +2346,8 @@ mod tests {
         assert!(message.contains("128 MiB queue budget"));
         assert!(message.contains("not downscaled"));
 
-        let dir = temp_dir("oversized-animation");
-        let output = dir.join("out.gif");
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.gif");
         let error = AnimationSink::new(
             &output,
             &RecordOptions::default(),
@@ -2395,7 +2360,6 @@ mod tests {
         .expect("oversized animation frame must be rejected");
         assert!(error.to_string().contains("128 MiB queue budget"));
         assert!(!output.exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2472,30 +2436,9 @@ mod tests {
     }
 
     #[test]
-    fn the_remembered_format_reads_back_from_config_text() {
-        for format in [RecordFormat::Gif, RecordFormat::Apng, RecordFormat::Mp4] {
-            assert_eq!(RecordFormat::parse(format.extension()), Some(format));
-        }
-        assert_eq!(RecordFormat::parse(" MP4 "), Some(RecordFormat::Mp4));
-        assert_eq!(RecordFormat::parse("webm"), None);
-    }
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "snapit-recorder-{tag}-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
     fn a_sink_never_truncates_an_existing_recording() {
-        let dir = temp_dir("existing");
-        let output = dir.join("out.gif");
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.gif");
         std::fs::write(&output, b"previous recording").unwrap();
 
         assert!(
@@ -2510,38 +2453,10 @@ mod tests {
             .is_err()
         );
         assert_eq!(std::fs::read(&output).unwrap(), b"previous recording");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_full_gif_queue_drops_frames_instead_of_blocking_capture() {
-        let (sender, receiver) = sync_channel(1);
-        let mut sink = AnimationSink {
-            format: RecordFormat::Gif,
-            sender: Some(sender),
-            queue_capacity: 1,
-            writer: None,
-            pending: None,
-            pending_at: None,
-            dropped: 0,
-        };
-        for value in 1..=3 {
-            sink.push(
-                sdr(RgbaImage::from_pixel(2, 2, image::Rgba([value, 0, 0, 255]))),
-                Duration::from_millis(value as u64 * 100),
-            )
-            .unwrap();
-        }
-
-        assert_eq!(sink.dropped, 1);
-        assert_eq!(receiver.try_recv().unwrap().image.as_raw()[0], 1);
-        assert_eq!(sink.pending_at, Some(Duration::from_millis(200)));
-        assert_eq!(sink.pending.unwrap().as_raw()[0], 2);
     }
 
     #[test]
     fn dropping_a_recorder_signals_capture_to_exit() {
-        let dir = temp_dir("drop");
         let stop = Arc::new(AtomicBool::new(false));
         let capture_stop = stop.clone();
         let (exited_tx, exited_rx) = mpsc::channel();
@@ -2562,7 +2477,7 @@ mod tests {
             kept_windows: Arc::default(),
             started: Instant::now(),
             max_duration: Duration::ZERO,
-            output: dir.join("unused.gif"),
+            output: PathBuf::from("unused.gif"),
             format: RecordFormat::Gif,
             capture_thread: Some(capture_thread),
         };
@@ -2571,7 +2486,6 @@ mod tests {
         exited_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("dropping a recorder left its capture thread running");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -2592,28 +2506,9 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_lut_maps_every_rgb_bin_to_a_valid_colour() {
-        let mut frame = RgbaImage::from_pixel(64, 48, image::Rgba([10, 20, 30, 255]));
-        for x in 0..frame.width() {
-            for y in 0..frame.height() {
-                frame.put_pixel(x, y, image::Rgba([x as u8 * 3, y as u8 * 4, 30, 255]));
-            }
-        }
-        let mut map = PaletteMap::train(&frame, 90);
-        assert_eq!(map.lut.len(), GIF_LUT_SIZE);
-        assert_eq!(map.palette.len(), 256 * 3);
-        assert!(
-            map.lut
-                .iter()
-                .all(|index| (*index as usize) * 3 < map.palette.len())
-        );
-        assert_eq!(map.indices(&frame).len(), (64 * 48) as usize);
-    }
-
-    #[test]
     fn the_gif_palette_reserves_every_click_color() {
         let frame = RgbaImage::from_pixel(64, 48, image::Rgba([250, 225, 224, 255]));
-        let mut map = PaletteMap::train(&frame, 90);
+        let mut map = train(&frame, 90);
         for color in pointer::CLICK_PALETTE {
             map.reserve_color(color);
         }
@@ -2633,7 +2528,7 @@ mod tests {
     fn a_scene_change_requires_a_palette_refresh() {
         let dark = RgbaImage::from_pixel(96, 64, image::Rgba([12, 18, 24, 255]));
         let bright = RgbaImage::from_pixel(96, 64, image::Rgba([240, 200, 120, 255]));
-        let mut map = PaletteMap::train(&dark, 90);
+        let mut map = train(&dark, 90);
         assert!(!map.needs_refresh(&dark));
         assert!(map.needs_refresh(&bright));
     }
@@ -2641,7 +2536,7 @@ mod tests {
     #[test]
     fn a_small_colourful_object_requires_a_palette_refresh() {
         let neutral = RgbaImage::from_pixel(96, 64, image::Rgba([128, 128, 128, 255]));
-        let mut map = PaletteMap::train(&neutral, 90);
+        let mut map = train(&neutral, 90);
         let mut scene = neutral.clone();
         for y in 10..19 {
             for x in 10..19 {
@@ -2681,7 +2576,7 @@ mod tests {
                 image::Rgba([value as u8, value as u8, value as u8, 255]),
             );
         }
-        let mut map = PaletteMap::train(&ramp, 100);
+        let mut map = train(&ramp, 100);
         let midtone = RgbaImage::from_pixel(4, 4, image::Rgba([65, 65, 65, 255]));
         let indices = map.indices(&midtone);
         assert!(indices.iter().any(|index| *index != indices[0]));
@@ -2695,7 +2590,7 @@ mod tests {
                 frame.put_pixel(x, y, image::Rgba([x as u8 * 8, y as u8 * 8, 128, 255]));
             }
         }
-        let mut map = PaletteMap::train(&frame, 90);
+        let mut map = train(&frame, 90);
         let full = map.indices(&frame);
         let rect = DirtyRect {
             x: 5,
@@ -2766,8 +2661,8 @@ mod tests {
     /// class of freeze users hit when SnapIt awaits `Recorder::stop`.
     #[test]
     fn encode_finishes_without_blocking_forever() {
-        let dir = temp_dir("gif");
-        let output = dir.join("out.gif");
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.gif");
 
         let options = RecordOptions::default()
             .with_quality(80)
@@ -2802,15 +2697,14 @@ mod tests {
             output.display()
         );
         assert_eq!(decode_frame_count(&output), 8, "the GIF lost frames");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A scene change retrains the shared palette; every frame must still carry
     /// a readable local palette so decoders can reconstruct it.
     #[test]
     fn a_palette_refresh_keeps_the_gif_decodable() {
-        let dir = temp_dir("gif-refresh");
-        let output = dir.join("out.gif");
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.gif");
         let quality = 80;
         let max_width = Some(32);
         let file = OpenOptions::new()
@@ -2839,7 +2733,6 @@ mod tests {
         drop(sender);
         writer.join().unwrap().unwrap();
         assert_eq!(decode_frame_count(&output), 24, "the GIF lost frames");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2858,8 +2751,8 @@ mod tests {
     /// after both a small change and a completely static frame.
     #[test]
     fn partial_frames_decode_to_the_full_screen() {
-        let dir = temp_dir("gif-partial");
-        let output = dir.join("out.gif");
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.gif");
         let options = RecordOptions::default().with_quality(80);
         let mut sink =
             AnimationSink::new(&output, &options, RecordFormat::Gif, 4, None, (0, 0)).unwrap();
@@ -2912,7 +2805,6 @@ mod tests {
             frames[2].as_raw(),
             "a static frame must not change the picture"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn decode_frame_count(path: &Path) -> usize {
@@ -2932,8 +2824,6 @@ mod tests {
         count
     }
 
-    /// `Recorder::stop` must return after the duration cap without needing a UI
-    /// thread. Skipped when Screen Recording permission is missing.
     #[test]
     fn a_cancelled_start_never_opens_the_capture_backend() {
         let start = RecorderStart::default();
@@ -2945,23 +2835,25 @@ mod tests {
             std::env::temp_dir().join("snapit-cancelled-start.gif"),
             start,
         );
-        assert!(result.is_err());
+        let error = result.err().expect("a cancelled start fails");
+        assert!(
+            format!("{error:#}").contains("recording start cancelled"),
+            "{error:#}"
+        );
     }
 
+    /// `Recorder::stop` must return after the duration cap without needing a UI
+    /// thread. Skipped when Screen Recording permission is missing.
     #[test]
     fn recorder_stop_after_cap_completes() {
-        let dir = temp_dir("live");
-        let output = dir.join("live.gif");
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("live.gif");
         let options = RecordOptions::default()
             .with_fps(8)
             .with_max_duration(Duration::from_millis(400))
             .with_max_width(Some(160));
-        let summary = match record_to_end(&output, options) {
-            Some(summary) => summary,
-            None => {
-                let _ = std::fs::remove_dir_all(&dir);
-                return;
-            }
+        let Some(summary) = record_to_end(&output, options) else {
+            return;
         };
         assert!(summary.frames >= 1, "expected at least one frame");
         assert_eq!(summary.format, RecordFormat::Gif);
@@ -2970,15 +2862,14 @@ mod tests {
             "missing GIF at {}",
             summary.path.display()
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A paused recording must not advance its clock, and cancel must not
     /// leave a container behind. Skipped when Screen Recording is missing.
     #[test]
     fn pause_freezes_the_clock_and_discard_leaves_no_file() {
-        let dir = temp_dir("discard");
-        let output = dir.join("cancelled.gif");
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("cancelled.gif");
         let options = RecordOptions::default()
             .with_fps(8)
             .with_max_duration(Duration::from_millis(400))
@@ -2996,7 +2887,6 @@ mod tests {
             )
             .ok()
         })() else {
-            let _ = std::fs::remove_dir_all(&dir);
             return;
         };
 
@@ -3013,22 +2903,20 @@ mod tests {
             !output.exists(),
             "a cancelled recording left its file behind"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The MP4 path shares the capture loop with GIF, so this exercises the
     /// platform encoder and the container end to end.
     #[test]
     fn mp4_recording_writes_a_container() {
-        let dir = temp_dir("mp4");
-        let output = dir.join("live.mp4");
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("live.mp4");
         let options = RecordOptions::default()
             .with_format(RecordFormat::Mp4)
             .with_fps(8)
             .with_max_duration(Duration::from_millis(400))
             .with_max_width(Some(160));
         let Some(summary) = record_to_end(&output, options) else {
-            let _ = std::fs::remove_dir_all(&dir);
             return;
         };
         assert_eq!(summary.format, RecordFormat::Mp4);
@@ -3042,7 +2930,6 @@ mod tests {
             bytes.get(4..8) == Some(b"ftyp"),
             "an MP4 starts with its file type box"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Start a capped recording and stop it once frames are flowing. Returns

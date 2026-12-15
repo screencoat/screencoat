@@ -248,8 +248,9 @@ mod tests {
         assert!(config_after_failure(false, Some(true)));
         assert!(!config_after_failure(true, Some(false)));
         let err = anyhow!("query failed");
-        assert!(failure_detail(&err, None).contains("status unknown"));
-        assert!(failure_detail(&err, Some(true)).contains("enabled"));
+        assert!(failure_detail(&err, None).ends_with("registration status unknown"));
+        assert!(failure_detail(&err, Some(true)).ends_with("current registration: enabled"));
+        assert!(failure_detail(&err, Some(false)).ends_with("current registration: disabled"));
     }
 
     #[test]

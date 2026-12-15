@@ -196,7 +196,6 @@ overlay.undo: "Undo"
 
 live.tool.pointer: "Pointer (Esc)"
 live.stop: "Stop Drawing and Clear"
-live.open_failed: "Could not start drawing on screen"
 overlay.clear: "Clear Annotations"
 overlay.style: "Annotation Style"
 overlay.size_value: "%{value} px"

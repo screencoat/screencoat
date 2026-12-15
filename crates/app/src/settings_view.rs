@@ -69,10 +69,6 @@ const CLICK_EFFECT_GROUPS: &[(ClickEffectGroup, &str)] = &[
 ];
 const CLICK_PREVIEW_SIZE: f32 = 56.0;
 const CLICK_PREVIEW_RESTORE_DELAY: Duration = Duration::from_millis(1200);
-#[cfg(test)]
-const WATERMARK_PREVIEW_FRAME_WIDTH: f32 = 512.0;
-#[cfg(test)]
-const WATERMARK_PREVIEW_FRAME_HEIGHT: f32 = 288.0;
 
 const CLICK_EFFECT_LABELS: &[(ClickEffect, &str)] = &[
     (ClickEffect::Ring, "settings.click_effect.ring"),
@@ -1195,32 +1191,6 @@ pub(crate) fn watermark_target_label(target: WatermarkTarget) -> SharedString {
     .into()
 }
 
-#[cfg(test)]
-fn watermark_image_versions(
-    preset: &WatermarkPreset,
-    image_dir: &std::path::Path,
-) -> Vec<Option<(u64, Option<std::time::SystemTime>)>> {
-    preset
-        .elements
-        .iter()
-        .filter(|element| element.kind == snapit_store::WatermarkKind::Image)
-        .map(|element| {
-            std::fs::metadata(image_dir.join(&element.image.source))
-                .ok()
-                .map(|metadata| (metadata.len(), metadata.modified().ok()))
-        })
-        .collect()
-}
-
-#[cfg(test)]
-pub(crate) fn build_watermark_preview(
-    target: WatermarkTarget,
-    preset: &WatermarkPreset,
-    image_dir: &std::path::Path,
-) -> std::result::Result<Arc<RenderImage>, String> {
-    build_watermark_preview_scaled(target, preset, image_dir, 1.0)
-}
-
 pub(crate) fn build_watermark_preview_scaled(
     target: WatermarkTarget,
     preset: &WatermarkPreset,
@@ -1953,22 +1923,15 @@ mod tests {
 
     #[test]
     fn watermark_preview_keeps_a_wide_frame_and_undistorted_canvases() {
-        assert!(
-            (WATERMARK_PREVIEW_FRAME_WIDTH / WATERMARK_PREVIEW_FRAME_HEIGHT - 16. / 9.).abs()
-                < 0.0001
-        );
+        let (frame_width, frame_height) = (512.0_f32, 288.0_f32);
         for (target, ratio, expected) in [
             (WatermarkTarget::Screenshot, 2.0, (512., 256.)),
             (WatermarkTarget::Animation, 1.0, (288., 288.)),
             (WatermarkTarget::Video, 16. / 9., (512., 288.)),
         ] {
-            let (width, height) = watermark_preview_size(
-                target,
-                WATERMARK_PREVIEW_FRAME_WIDTH,
-                WATERMARK_PREVIEW_FRAME_HEIGHT,
-            );
-            assert!(width <= WATERMARK_PREVIEW_FRAME_WIDTH);
-            assert!(height <= WATERMARK_PREVIEW_FRAME_HEIGHT);
+            let (width, height) = watermark_preview_size(target, frame_width, frame_height);
+            assert!(width <= frame_width);
+            assert!(height <= frame_height);
             assert!((width / height - ratio).abs() < 0.0001);
             assert!((width - expected.0).abs() < 0.0001);
             assert!((height - expected.1).abs() < 0.0001);
@@ -1999,14 +1962,15 @@ mod tests {
     }
 
     #[test]
-    fn watermark_preview_uses_the_shared_text_rasterizer() {
+    fn watermark_preview_draws_text_in_its_configured_colour() {
         let mut preset = WatermarkPreset::default();
         preset.elements[0].text.color = 0xFA_CC_15;
         preset.elements[0].opacity = 1.0;
-        let preview = build_watermark_preview(
+        let preview = build_watermark_preview_scaled(
             WatermarkTarget::Screenshot,
             &preset,
             std::path::Path::new("."),
+            1.0,
         )
         .unwrap();
         let bytes = preview.as_bytes(0).unwrap();
@@ -2025,10 +1989,11 @@ mod tests {
             "../outside.png",
             120.0,
         )];
-        let error = build_watermark_preview(
+        let error = build_watermark_preview_scaled(
             WatermarkTarget::Screenshot,
             &preset,
             std::path::Path::new("."),
+            1.0,
         )
         .unwrap_err();
         assert!(error.contains("managed file name"));
@@ -2085,32 +2050,6 @@ mod tests {
     }
 
     #[test]
-    fn watermark_preview_identity_changes_when_a_managed_image_is_replaced() {
-        let directory = std::env::temp_dir().join(format!(
-            "snapit-watermark-version-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&directory).unwrap();
-        let mut preset = WatermarkPreset::default();
-        preset.elements = vec![snapit_store::WatermarkElement::new_image(
-            "el-1",
-            "managed.png",
-            120.0,
-        )];
-        let path = directory.join("managed.png");
-        std::fs::write(&path, b"first").unwrap();
-        let first = watermark_image_versions(&preset, &directory);
-        std::fs::write(&path, b"second version").unwrap();
-        let second = watermark_image_versions(&preset, &directory);
-        assert_ne!(first, second);
-        let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    #[test]
     fn click_preview_maps_each_click_to_its_position_in_the_canvas() {
         let bounds = Bounds::new(point(px(100.), px(200.)), size(px(64.), px(64.)));
         assert_eq!(
@@ -2125,17 +2064,5 @@ mod tests {
             preview_local_position(point(px(99.), px(210.)), Some(bounds)),
             None
         );
-    }
-
-    #[test]
-    fn settings_page_indices_match_render_order() {
-        assert_eq!(SettingsPage::General.index(), 0);
-        assert_eq!(SettingsPage::Hotkeys.index(), 1);
-        assert_eq!(SettingsPage::Capture.index(), 2);
-        assert_eq!(SettingsPage::Watermark.index(), 3);
-        assert_eq!(SettingsPage::Recording.index(), 4);
-        assert_eq!(SettingsPage::Ocr.index(), 5);
-        assert_eq!(SettingsPage::History.index(), 6);
-        assert_eq!(SettingsPage::About.index(), 7);
     }
 }

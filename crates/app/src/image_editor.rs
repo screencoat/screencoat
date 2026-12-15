@@ -2533,7 +2533,7 @@ mod tests {
     }
 
     #[test]
-    fn cropping_trim_shifts_annotations_in_two_dimensions() {
+    fn a_crop_shifts_annotations_by_its_origin_in_logical_units() {
         let image = ImageSource::from(snapit_capture::RgbaImage::new(400, 1000));
         let shapes = vec![Shape::Rect {
             from: [40.0, 120.0],
@@ -2550,13 +2550,11 @@ mod tests {
         assert_eq!(content.image.dimensions(), (300, 700));
         assert!(content.hdr.is_none());
         let shifted = content.shapes.unwrap();
-        match &shifted[0] {
-            Shape::Rect { from, to, .. } => {
-                assert_eq!(*from, [25.0, 70.0]);
-                assert_eq!(*to, [75.0, 150.0]);
-            }
-            _ => panic!("expected Rect"),
-        }
+        let Shape::Rect { from, to, .. } = &shifted[0] else {
+            panic!("expected Rect");
+        };
+        assert_eq!(*from, [25.0, 70.0]);
+        assert_eq!(*to, [75.0, 150.0]);
     }
 
     #[test]
@@ -2585,7 +2583,7 @@ mod tests {
     }
 
     #[test]
-    fn crop_and_shift_preserves_full_uncropped_image_and_unannotated_hdr() {
+    fn a_crop_keeps_the_hdr_original_only_without_annotations() {
         let img = snapit_capture::RgbaImage::from_pixel(24, 40, image::Rgba([10, 20, 30, 255]));
         let src = ImageSource::from(img);
         let hdr = snapit_capture::HdrImage::new(24, 40, vec![0; 24 * 40 * 6], 203.0);

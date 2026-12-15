@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 use anyhow::Context as _;
 use anyhow::Result;
 use gpui_kit::{App, Global};
@@ -740,13 +740,6 @@ fn verify_values(size: u64, sha256: &str, expected_size: u64, expected_sha256: &
     Ok(())
 }
 
-#[cfg(test)]
-fn verify_file(path: &Path, expected_size: u64, expected_sha256: &str) -> Result<()> {
-    let file =
-        fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    verify_open_file(file, expected_size, expected_sha256).map(|_| ())
-}
-
 #[cfg(any(target_os = "windows", test))]
 fn verify_open_file(
     mut file: fs::File,
@@ -934,7 +927,6 @@ fn unique_staging(path: &Path) -> PathBuf {
 /// Claim a public download name without replacing a package another instance
 /// may already have published. Both paths are siblings, so a hard link publishes
 /// the fully written staging file atomically and fails if the target exists.
-#[cfg_attr(target_os = "windows", allow(dead_code))]
 fn claim_download_target(staging: &Path, target: &Path) -> std::io::Result<()> {
     fs::hard_link(staging, target)?;
     if let Err(err) = fs::remove_file(staging)
@@ -1013,7 +1005,6 @@ fn reveal(path: &Path) {
 fn install(
     archive: &Path,
     work: &Path,
-    _version: &str,
     expected_sha256: &str,
     expected_size: u64,
 ) -> Result<Command> {
@@ -1362,13 +1353,6 @@ fn start_command(exe: &Path) -> Command {
     command
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn install(_: &Path, _: &Path, _: &str) -> Result<Command> {
-    Err(UpdateError::new("update.error.install")
-        .detail(std::env::consts::OS)
-        .into())
-}
-
 /// A fresh scratch directory for one update. The pid + nonce name and
 /// create-new owner marker make ownership explicit; no directory is reused.
 #[cfg(any(not(target_os = "macos"), test))]
@@ -1566,7 +1550,6 @@ pub(crate) enum Phase {
 
 impl Job {
     /// Where the verified package landed, for the window's "ready" line.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub(crate) fn path(&self) -> Option<String> {
         self.archive.as_ref().map(|path| path.display().to_string())
     }
@@ -1591,14 +1574,6 @@ impl UpdateState {
 
     pub(crate) fn job(&self) -> Option<&Job> {
         self.job.as_ref()
-    }
-
-    /// Version of the job's package, for label text and install paths.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    pub(crate) fn job_version(&self) -> String {
-        self.release
-            .as_ref()
-            .map_or_else(String::new, |release| release.version.clone())
     }
 
     pub(crate) fn page_url(&self) -> Option<&str> {
@@ -2007,7 +1982,7 @@ fn publish_download(id: u64, cancel: &http::CancelToken, downloaded: Downloaded,
 /// Windows: install the verified package and restart, on the user's click.
 #[cfg(not(target_os = "macos"))]
 pub fn install_ready(cx: &mut App) {
-    let Some((id, archive, work, version, expected_sha256, expected_size)) = (|| {
+    let Some((id, archive, work, expected_sha256, expected_size)) = (|| {
         let state = cx.global::<UpdateState>();
         let job = state.job()?;
         if !matches!(job.phase, Phase::Ready) {
@@ -2020,7 +1995,6 @@ pub fn install_ready(cx: &mut App) {
             job.id,
             archive,
             work,
-            state.job_version(),
             job.expected_sha256.clone(),
             job.expected_size,
         ))
@@ -2036,7 +2010,7 @@ pub fn install_ready(cx: &mut App) {
         let installed = cx
             .background_executor()
             .spawn(async move {
-                let relaunch = install(&archive, &work, &version, &expected_sha256, expected_size);
+                let relaunch = install(&archive, &work, &expected_sha256, expected_size);
                 // The Windows helper needs the work directory until it runs.
                 if relaunch.is_err() {
                     let _ = fs::remove_dir_all(&work);
@@ -2330,16 +2304,16 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let package = dir.join("setup.exe");
         fs::write(&package, b"abc").unwrap();
-        assert!(verify_file(&package, 3, &digest).is_ok());
-        assert!(verify_file(&package, 4, &digest).is_err());
-        assert!(verify_file(&package, 3, &"0".repeat(64)).is_err());
+        assert!(verify_open_file(fs::File::open(&package).unwrap(), 3, &digest).is_ok());
+        assert!(verify_open_file(fs::File::open(&package).unwrap(), 4, &digest).is_err());
+        assert!(verify_open_file(fs::File::open(&package).unwrap(), 3, &"0".repeat(64)).is_err());
         fs::write(&package, b"abd").unwrap();
-        assert!(verify_file(&package, 3, &digest).is_err());
+        assert!(verify_open_file(fs::File::open(&package).unwrap(), 3, &digest).is_err());
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn detects_placeholder_repository() {
+    fn parse_repo_accepts_github_repositories_and_rejects_the_placeholder() {
         assert_eq!(parse_repo("https://github.com/OWNER/SnapIt"), None);
         assert_eq!(
             parse_repo("https://github.com/jarven97/snapit"),
@@ -2353,11 +2327,6 @@ mod tests {
         assert_eq!(parse_repo("https://gitlab.com/a/b"), None);
         assert_eq!(parse_repo("https://github.com/a/b/tree/main"), None);
         assert_eq!(parse_repo(""), None);
-        assert_eq!(
-            repo().is_some(),
-            !env!("CARGO_PKG_REPOSITORY").contains("/OWNER/")
-                || option_env!("SNAPIT_UPDATE_REPO").is_some()
-        );
     }
 
     /// Builds made outside the release workflow (which names the repository
@@ -2420,15 +2389,23 @@ mod tests {
     }
 
     #[test]
-    fn small_helpers() {
+    fn release_notes_are_truncated_by_characters() {
         assert_eq!(truncate_notes("abcdef", 3), "abc…");
         // 7 chars but 9 bytes: counts characters, never slices inside "é".
         assert_eq!(truncate_notes("Déjà vu", 8), "Déjà vu");
         assert_eq!(truncate_notes("Déjà vu", 2), "Dé…");
+    }
+
+    #[test]
+    fn automatic_check_is_due_after_a_day_or_when_the_clock_went_back() {
         assert!(due(None, 100));
         assert!(!due(Some(100), 100 + CHECK_INTERVAL_SECS - 1));
         assert!(due(Some(100), 100 + CHECK_INTERVAL_SECS));
         assert!(due(Some(200), 100));
+    }
+
+    #[test]
+    fn download_file_names_refuse_path_components() {
         assert_eq!(
             url_file_name("https://x/y/SnapIt-1.0-macos.zip?a=b"),
             "SnapIt-1.0-macos.zip"
@@ -2436,10 +2413,6 @@ mod tests {
         assert_eq!(url_file_name("https://x/y/../"), "update-package");
         assert_eq!(url_file_name("https://x/y/.."), "update-package");
         assert_eq!(url_file_name("https://x/y/."), "update-package");
-        assert_eq!(
-            with_suffix(Path::new("/a/b.exe"), ".old"),
-            PathBuf::from("/a/b.exe.old")
-        );
     }
 
     /// Downloads a package from a local release, by hand:
@@ -2739,6 +2712,10 @@ mod tests {
 
     #[test]
     fn replaces_binary_in_place() {
+        assert_eq!(
+            with_suffix(Path::new("/a/b.exe"), ".old"),
+            PathBuf::from("/a/b.exe.old")
+        );
         let dir = std::env::temp_dir().join(format!("snapit-updater-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

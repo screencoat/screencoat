@@ -60,17 +60,6 @@ impl ImageSource {
         }
     }
 
-    pub fn thumbnail(&self, max_width: u32, max_height: u32) -> Result<RgbaImage> {
-        match self {
-            Self::Memory(image) => Ok(image::imageops::thumbnail(
-                image.as_ref(),
-                max_width.max(1),
-                max_height.max(1),
-            )),
-            Self::Disk(image) => image.thumbnail(max_width, max_height),
-        }
-    }
-
     pub fn encode_png(&self, path: &Path) -> Result<()> {
         match self {
             Self::Memory(image) => crate::save_png(image, path),
