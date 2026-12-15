@@ -445,7 +445,7 @@ mod imp {
 
     /// True if mouse hit-testing passes through `hwnd`: the window is
     /// DWM-cloaked, or it is layered and transparent.
-    unsafe fn skipped_by_hit_test(hwnd: HWND) -> bool {
+    fn skipped_by_hit_test(hwnd: HWND) -> bool {
         let pass_through = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0;
         let mut cloaked = 0u32;
         unsafe {
