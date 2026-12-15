@@ -1,248 +1,62 @@
 name: Release
 
-# Push a tag matching [workspace.package] version, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
-# workflow_dispatch with a tag rebuilds and publishes that existing tag. Without
-# a tag it is a dry run of the branch it was started on: everything is built
-# and checked and the packages are kept as workflow artifacts, but no release
-# is published.
+# Auto release (auto-release.yml) starts this workflow on main, with the
+# merge commit to release. "Run workflow" with a commit releases it; without
+# a commit it is a dry run of the selected branch: everything is built and
+# the packages are kept as workflow artifacts, but no release is published.
 #
-# Shape: a Linux check (version, release scripts, macOS clippy) → per OS, one
-# test job and one build job per architecture, all in parallel → one publish
-# job per OS. Tests (and clippy) that already passed on this exact code, in
-# CI or an earlier run, are not run again, and their job does not even take
-# a runner. The OSes are independent: each one's packages are published as
-# soon as its tests passed and its architectures are built, and latest.json
-# grows with them; an architecture that fails to build does not hold back
-# the others.
-# A tag push only starts the release again from main (workflow_dispatch with
-# the tag): caches saved by a run for a tag are visible to that tag alone,
-# while the release builds' caches saved on main are reused by every later
-# release.
+# The version is X.Y from Cargo.toml and this run's number as the patch
+# (scripts/release-version.sh): 0.3.0 and run 17 give v0.3.17. Each build
+# job writes it in its own checkout; nothing is committed. A re-run keeps
+# the run number, so it builds the same version.
+#
+# Shape: one build job per OS and architecture, all four in parallel from the
+# start → one publish job per OS. Nothing is tested here: the code passed CI
+# on its pull request. The OSes are independent: each one's packages are
+# published as soon as its architectures are built, and latest.json grows
+# with them; an architecture that fails to build does not hold back the
+# others. The first OS to publish creates the release and its tag.
+# The run is on main even though it builds another commit: caches saved by
+# a run on main are reused by every later release.
 # macOS zip/DMG: ditto + hdiutil ULMO with an /Applications symlink. Windows:
 # NSIS all-users setup.exe (scripts/windows/snapit.nsi). Developer ID /
 # notarytool / stapler run when those secrets are set; otherwise ad-hoc, do not
 # fail. Do not float the rust-toolchain.toml pin (1.99.1).
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Existing tag to build and publish, e.g. v0.1.0. Leave empty for a dry run of the selected branch: it builds everything and publishes nothing."
+      commit:
+        description: "Commit to release (full SHA). Leave empty for a dry run of the selected branch: it builds everything and publishes nothing."
         required: false
         default: ""
 
 permissions:
   contents: write
-  # Looks up the markers of code that already passed (.github/actions/tested-tree).
-  actions: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.commit || github.ref_name }}
   cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
-  # As in CI, so the tests restore main's CI caches.
-  CARGO_PROFILE_DEV_DEBUG: 0
-  TAG: ${{ inputs.tag || github.ref_name }}
-  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
+  COMMIT: ${{ inputs.commit }}
+  DRY_RUN: ${{ inputs.commit == '' }}
 
 jobs:
-  # A tag push only hands the tag to a release run on main; every other job
-  # runs in that one (they all need `check`, which is skipped here).
-  from-main:
-    name: Start the release from main
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Release run on main for this tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: gh workflow run release.yml --repo "$REPO" --ref main -f tag="$GITHUB_REF_NAME"
-
-  # Linux, cheap and always available: a tag that does not match the version
-  # or a broken release script fails here, before the macOS and Windows
-  # runners start.
-  check:
-    name: Version, release scripts, macOS clippy
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      macos-tested: ${{ steps.tested.outputs.macos }}
-      windows-tested: ${{ steps.tested.outputs.windows }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # Empty for a tag push or a dry run: the ref that started the run.
-          ref: ${{ inputs.tag }}
-          submodules: recursive
-
-      # Tests (and clippy) that already passed on this exact code, in CI or
-      # an earlier run of this workflow, are not run again. A tag on a commit
-      # CI tested on main, or the merge commit of a pull request whose merge
-      # CI tested, skips them.
-      - id: tested
-        uses: ./.github/actions/tested-tree
-        with:
-          lookup: check macos windows
-
-      # The toolchain is needed for the version; the cache only for clippy.
-      - uses: ./.github/actions/setup-rust
-        with:
-          targets: aarch64-apple-darwin
-          cache-key: check
-          save-cache: false
-          cache: ${{ steps.tested.outputs.check != 'true' }}
-
-      - name: Tag matches Cargo.toml
-        id: version
-        run: |
-          version="$(cargo metadata --format-version 1 --no-deps | python3 -c '
-          import json, sys
-          metadata = json.load(sys.stdin)
-          packages = [p for p in metadata["packages"] if p["name"] == "snapit"]
-          if len(packages) != 1:
-              raise SystemExit("cargo metadata did not return exactly one snapit package")
-          print(packages[0]["version"])
-          ')"
-          if [[ -z "$version" ]]; then
-            echo "::error::Could not read the snapit version from Cargo.toml"
-            exit 1
-          fi
-          if [[ "$DRY_RUN" == "true" ]]; then
-            echo "Dry run of $TAG: version $version, the tag check is skipped"
-          elif [[ "$TAG" != "v$version" ]]; then
-            echo "::error::Tag $TAG does not match the Cargo.toml version $version (expected v$version)"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Release script syntax and version failure tests
-        run: |
-          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
-            bash -n "$script"
-          done
-          fake_dir="$(mktemp -d)"
-          trap 'rm -rf "$fake_dir"' EXIT
-          PYTHONPYCACHEPREFIX="$fake_dir/pycache" python3 -m py_compile scripts/release-manifest.py scripts/test-release-rollback.py
-          python3 scripts/test-release-rollback.py
-          cat > "$fake_dir/cargo" <<'EOF'
-          #!/usr/bin/env bash
-          printf '%s\n' '{"packages":[{"name":"snapit","version":"9.8.7-beta.1"}]}'
-          EOF
-          chmod +x "$fake_dir/cargo"
-          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
-            version="$(PATH="$fake_dir:$PATH" "$script" --version)"
-            [[ "$version" == "9.8.7-beta.1" ]] || { echo "bad version from $script: $version" >&2; exit 1; }
-          done
-          cat > "$fake_dir/cargo" <<'EOF'
-          #!/usr/bin/env bash
-          exit 42
-          EOF
-          chmod +x "$fake_dir/cargo"
-          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
-            if PATH="$fake_dir:$PATH" "$script" --version >/dev/null 2>&1; then
-              echo "$script silently accepted failed cargo metadata" >&2
-              exit 1
-            fi
-          done
-          cat > "$fake_dir/cargo" <<'EOF'
-          #!/usr/bin/env bash
-          printf '%s\n' '{"packages":[]}'
-          EOF
-          chmod +x "$fake_dir/cargo"
-          for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
-            if PATH="$fake_dir:$PATH" "$script" --version >/dev/null 2>&1; then
-              echo "$script silently accepted a missing package version" >&2
-              exit 1
-            fi
-          done
-
-          mkdir "$fake_dir/assets"
-          for asset in \
-            SnapIt-9.8.7-beta.1-macos-aarch64.zip \
-            SnapIt-9.8.7-beta.1-macos-aarch64.dmg \
-            SnapIt-9.8.7-beta.1-macos-x86_64.zip \
-            SnapIt-9.8.7-beta.1-macos-x86_64.dmg \
-            SnapIt-9.8.7-beta.1-windows-x86_64-setup.exe \
-            SnapIt-9.8.7-beta.1-windows-aarch64-setup.exe; do
-            printf 'release asset\n' > "$fake_dir/assets/$asset"
-          done
-          python3 scripts/release-manifest.py --dir "$fake_dir/assets" \
-            --version 9.8.7-beta.1 --repo owner/repo >/dev/null
-          python3 - "$fake_dir/assets/latest.json" <<'PY'
-          import json, sys
-          expected = {
-              "macos-aarch64", "macos-aarch64-dmg",
-              "macos-x86_64", "macos-x86_64-dmg",
-              "windows-x86_64", "windows-aarch64",
-          }
-          assets = json.load(open(sys.argv[1], encoding="utf-8"))["assets"]
-          if set(assets) != expected:
-              raise SystemExit(f"bad release asset keys: {sorted(assets)}")
-          PY
-
-      - uses: ./.github/actions/clippy-macos
-        if: steps.tested.outputs.check != 'true'
-
-      - uses: ./.github/actions/tested-tree
-        if: steps.tested.outputs.check != 'true'
-        with:
-          record: check
-
-  # Per OS: one test job for what both architectures share (skipped, without
-  # even taking a runner, when this code already passed), and one build job
-  # per architecture, all in parallel. Publishing waits for the OS's tests to
-  # pass and publishes every architecture that built.
-
   # ---- macOS ---------------------------------------------------------------
   # macos-latest is the same label as SwitchHostsLite.
-  test-macos:
-    name: macOS tests
-    needs: check
-    if: needs.check.outputs.macos-tested != 'true'
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-          submodules: recursive
-
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: test
-          save-cache: false
-
-      - name: Tests
-        run: cargo test --locked --workspace
-
-      - name: Test xcap
-        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
-
-      - uses: ./.github/actions/tested-tree
-        with:
-          record: macos
-
   # x86_64 is cross-compiled, as Intel runners are retired.
   build-macos:
     name: macOS ${{ matrix.arch }} package
-    needs: check
     strategy:
       fail-fast: false
       matrix:
         arch: [aarch64, x86_64]
     runs-on: macos-latest
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
-      VERSION: ${{ needs.check.outputs.version }}
       ARCH: ${{ matrix.arch }}
     defaults:
       run:
@@ -250,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.commit }}
           submodules: recursive
 
       # Its own cache per architecture (release builds), saved only by runs
@@ -260,6 +74,15 @@ jobs:
           targets: ${{ matrix.arch }}-apple-darwin
           cache-key: release-${{ matrix.arch }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      # X.Y from Cargo.toml and this run's number, written in this checkout.
+      - name: Version
+        id: version
+        run: |
+          version="$(scripts/release-version.sh "$GITHUB_RUN_NUMBER")"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version"
 
       # bundle-macos.sh builds the release binary for --target. Same secret
       # names as SwitchHostsLite. Empty on forks / unset repos → ad-hoc DMG:
@@ -289,47 +112,18 @@ jobs:
           if-no-files-found: error
 
   # ---- Windows -------------------------------------------------------------
-  test-windows:
-    name: Windows tests
-    needs: check
-    if: needs.check.outputs.windows-tested != 'true'
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag }}
-          submodules: recursive
-
-      - uses: ./.github/actions/setup-rust
-        with:
-          cache-key: test
-          save-cache: false
-
-      - name: Tests
-        run: cargo test --locked --workspace
-
-      - name: Test xcap
-        run: cargo test --manifest-path vendor/xcap/Cargo.toml --lib
-
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - uses: ./.github/actions/tested-tree
-        with:
-          record: windows
-
   # aarch64 is cross-compiled on x64: gpui's shaders are compiled by the
   # host's fxc.
   build-windows:
     name: Windows ${{ matrix.arch }} setup
-    needs: check
     strategy:
       fail-fast: false
       matrix:
         arch: [x86_64, aarch64]
     runs-on: windows-latest
     timeout-minutes: 90
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
       TARGET: ${{ matrix.arch }}-pc-windows-msvc
     defaults:
@@ -338,7 +132,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.commit }}
           submodules: recursive
 
       # Its own cache per architecture (release builds), saved only by runs
@@ -348,6 +142,15 @@ jobs:
           targets: ${{ matrix.arch }}-pc-windows-msvc
           cache-key: release-${{ matrix.arch }}
           save-cache: ${{ github.ref == 'refs/heads/main' }}
+
+      # X.Y from Cargo.toml and this run's number, written in this checkout.
+      - name: Version
+        id: version
+        run: |
+          version="$(scripts/release-version.sh "$GITHUB_RUN_NUMBER")"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version"
 
       # The windows-latest image no longer ships NSIS; Chocolatey's makensis is
       # installed before the bundler looks for it.
@@ -383,8 +186,8 @@ jobs:
           if-no-files-found: error
 
   # ---- Publishing ----------------------------------------------------------
-  # Each OS publishes as soon as its tests passed (or were already passed on
-  # this code) and its architectures are built, whatever the other OS does.
+  # Each OS publishes as soon as its architectures are built, whatever the
+  # other OS does.
   # An architecture whose build failed is left out and the others are
   # published; re-running its failed job later adds it to the same release.
   # The first OS to publish creates the release, and each one rebuilds
@@ -393,20 +196,21 @@ jobs:
   # and checks the manifest for its packages and publishes nothing.
   publish-macos:
     name: Publish macOS packages
-    needs: [test-macos, build-macos]
+    needs: build-macos
     if: >-
       !cancelled()
-      && contains(fromJSON('["success", "skipped"]'), needs.test-macos.result)
       && contains(fromJSON('["success", "failure"]'), needs.build-macos.result)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.build-macos.outputs.version }}
     concurrency:
-      group: release-publish-${{ inputs.tag || github.ref_name }}
+      group: release-publish-${{ github.run_id }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.commit }}
 
       - uses: ./.github/actions/publish-release
         with:
@@ -414,20 +218,21 @@ jobs:
 
   publish-windows:
     name: Publish Windows packages
-    needs: [test-windows, build-windows]
+    needs: build-windows
     if: >-
       !cancelled()
-      && contains(fromJSON('["success", "skipped"]'), needs.test-windows.result)
       && contains(fromJSON('["success", "failure"]'), needs.build-windows.result)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.build-windows.outputs.version }}
     concurrency:
-      group: release-publish-${{ inputs.tag || github.ref_name }}
+      group: release-publish-${{ github.run_id }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.commit }}
 
       - uses: ./.github/actions/publish-release
         with:
