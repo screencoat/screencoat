@@ -150,6 +150,9 @@ struct ActiveRecording {
     part: PathBuf,
     /// The live drawing canvases the recorder keeps (macOS window numbers).
     kept_windows: Vec<u32>,
+    /// Stopped, and the encoder is flushing the file. `busy` cannot show this
+    /// phase: a Copy or Save from a pin or the editor sets it too.
+    encoding: bool,
 }
 
 struct ScrollAnnotationMode {
@@ -468,6 +471,14 @@ impl Controller {
     /// no longer release the new workflow.
     fn handoff_busy(&mut self) {
         self.busy_owner = None;
+    }
+
+    /// Clear the busy phase that a recording set directly. A Copy or Save that
+    /// started meanwhile owns `busy` and releases it on its own completion.
+    fn release_recording_busy(&mut self) {
+        if self.busy_owner.is_none() {
+            self.busy = None;
+        }
     }
 
     fn retire_log_operation(&mut self) {
@@ -1054,7 +1065,9 @@ impl Controller {
 
     /// True while an encoder is flushing after stop / duration cap.
     pub fn is_encoding_recording(&self) -> bool {
-        matches!(self.busy, Some(Busy::Encoding))
+        self.recording
+            .as_ref()
+            .is_some_and(|active| active.encoding)
     }
 
     /// True while a recording session owns the control bar. The bar uses this
@@ -2511,6 +2524,7 @@ impl Controller {
             dest,
             part: output.clone(),
             kept_windows,
+            encoding: false,
         });
         self.open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
@@ -2787,7 +2801,7 @@ impl Controller {
         };
         // The encoder already owns the file and is about to publish it; there
         // is nothing left to cancel at that point.
-        if matches!(self.busy, Some(Busy::Encoding)) {
+        if active.encoding {
             return;
         }
         if let Some(start) = active.start.take() {
@@ -2805,7 +2819,7 @@ impl Controller {
                 log::warn!("failed to start the discard thread: {err:#}");
             }
         }
-        self.busy = None;
+        self.release_recording_busy();
         self.finish_recording_ui(cx);
         log::info!("recording discarded");
         self.resume_queued_capture(cx);
@@ -2830,7 +2844,7 @@ impl Controller {
             return;
         };
         if active.recorder.is_none() {
-            if matches!(self.busy, Some(Busy::Encoding)) {
+            if active.encoding {
                 return;
             }
             // Still waiting for the platform recorder: cancel the start. The
@@ -2838,12 +2852,13 @@ impl Controller {
             if let Some(start) = active.start.take() {
                 start.cancel();
             }
-            self.busy = None;
+            self.release_recording_busy();
             self.finish_recording_ui(cx);
             self.resume_queued_capture(cx);
             return;
         }
         let recorder = active.recorder.take().expect("checked above");
+        active.encoding = true;
         let dest = active.dest.clone();
         let part = active.part.clone();
         let clicked = Instant::now();
@@ -3066,7 +3081,7 @@ impl Controller {
             });
         }
         if matches!(self.busy, Some(Busy::Encoding)) {
-            self.busy = None;
+            self.release_recording_busy();
         }
         self.retire_log_operation_after_update(cx);
         cx.notify();
@@ -4605,6 +4620,64 @@ mod tests {
 
         assert!(!controller.finish_busy(capture));
         assert_eq!(controller.busy, Some(Busy::Capturing));
+    }
+
+    fn test_recording(encoding: bool) -> ActiveRecording {
+        ActiveRecording {
+            id: 1,
+            recorder: None,
+            start: None,
+            bar: None,
+            frame: None,
+            started: true,
+            format: RecordFormat::Mp4,
+            dest: PathBuf::from("SnapIt.mp4"),
+            part: PathBuf::from("SnapIt.mp4.part"),
+            kept_windows: Vec::new(),
+            encoding,
+        }
+    }
+
+    #[test]
+    fn a_save_from_a_pin_during_a_recording_keeps_stop_and_cancel_available() {
+        let mut controller = Controller {
+            recording: Some(test_recording(false)),
+            ..Controller::default()
+        };
+        // The pin's save panel stays open while the recording runs.
+        let save = controller.begin_busy(Busy::Encoding);
+        assert!(!controller.is_encoding_recording());
+        assert!(controller.finish_busy(save));
+    }
+
+    #[test]
+    fn a_copy_that_ends_while_a_recording_encodes_keeps_the_recording_encoding() {
+        let mut controller = Controller {
+            recording: Some(test_recording(true)),
+            busy: Some(Busy::Encoding), // set by stop_recording, no owner
+            ..Controller::default()
+        };
+        let copy = controller.begin_busy(Busy::Encoding);
+        assert!(controller.finish_busy(copy));
+        assert!(controller.is_encoding_recording());
+    }
+
+    #[test]
+    fn a_recording_releases_only_its_own_busy_phase() {
+        let mut controller = Controller {
+            recording: Some(test_recording(true)),
+            busy: Some(Busy::Encoding), // set by stop_recording, no owner
+            ..Controller::default()
+        };
+        controller.release_recording_busy();
+        assert_eq!(controller.busy, None);
+
+        // A Save from a pin is still open when the recording finishes.
+        let save = controller.begin_busy(Busy::Encoding);
+        controller.release_recording_busy();
+        assert_eq!(controller.busy, Some(Busy::Encoding));
+        assert!(controller.finish_busy(save));
+        assert_eq!(controller.busy, None);
     }
 
     #[test]
