@@ -18,7 +18,10 @@ pub struct HistoryStore {
     dir: PathBuf,
     history: Option<History>,
     error: Option<String>,
+    /// Changes with every change of the index; the history window reloads on it.
     generation: u64,
+    /// Changes only when pending inserts become stale: clear, history disabled.
+    insert_epoch: u64,
     history_enabled: bool,
 }
 
@@ -28,22 +31,9 @@ impl Global for GlobalHistory {}
 
 impl HistoryStore {
     pub fn init(dir: PathBuf, cx: &mut App) -> Entity<Self> {
-        let (history, error) = match History::open(&dir) {
-            Ok(history) => (Some(history), None),
-            Err(err) => {
-                log::error!("history unavailable: {err:#}");
-                (None, Some(format!("{err:#}")))
-            }
-        };
         let history_enabled = AppSettings::get(cx).history.enabled;
         let store = cx.new(|cx| {
-            let mut store = Self {
-                dir,
-                history,
-                error,
-                generation: 0,
-                history_enabled,
-            };
+            let mut store = Self::open(dir, history_enabled);
             store.enforce_limits(cx);
             store
         });
@@ -57,6 +47,24 @@ impl HistoryStore {
         })
         .detach();
         store
+    }
+
+    fn open(dir: PathBuf, history_enabled: bool) -> Self {
+        let (history, error) = match History::open(&dir) {
+            Ok(history) => (Some(history), None),
+            Err(err) => {
+                log::error!("history unavailable: {err:#}");
+                (None, Some(format!("{err:#}")))
+            }
+        };
+        Self {
+            dir,
+            history,
+            error,
+            generation: 0,
+            insert_epoch: 0,
+            history_enabled,
+        }
     }
 
     pub fn global(cx: &App) -> Entity<Self> {
@@ -148,6 +156,7 @@ impl HistoryStore {
     }
 
     fn invalidate_pending(&mut self) {
+        self.insert_epoch = self.insert_epoch.wrapping_add(1);
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -184,7 +193,7 @@ impl HistoryStore {
         if !self.can_record(cx) {
             return Task::ready(Ok(None));
         }
-        let generation = self.generation;
+        let epoch = self.pending_insert();
         let dir = self.dir.clone();
         let task = cx.background_spawn(async move {
             let image = composition.sdr_preview().map_err(anyhow::Error::msg)?;
@@ -206,7 +215,7 @@ impl HistoryStore {
                 )
             }
         });
-        self.insert_returning_path(task, generation, cx)
+        self.insert_returning_path(task, epoch, cx)
     }
 
     /// The returned task finishes once `path` has been copied, so the caller
@@ -222,21 +231,21 @@ impl HistoryStore {
         if self.current_limits(cx).is_none() || self.history.is_none() {
             return Task::ready(());
         }
-        let generation = self.generation;
+        let epoch = self.pending_insert();
         let dir = self.dir.clone();
         let task = cx.background_spawn(async move {
             NewEntry::file(&dir, &path, kind, &preview, scale_factor)
         });
-        self.insert_when_ready(task, generation, cx)
+        self.insert_when_ready(task, epoch, cx)
     }
 
     fn insert_when_ready(
         &mut self,
         task: Task<Result<NewEntry>>,
-        generation: u64,
+        epoch: u64,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let task = self.insert_returning_path(task, generation, cx);
+        let task = self.insert_returning_path(task, epoch, cx);
         cx.spawn(async move |_, _| {
             let _ = task.await;
         })
@@ -245,60 +254,74 @@ impl HistoryStore {
     fn insert_returning_path(
         &mut self,
         task: Task<Result<NewEntry>>,
-        generation: u64,
+        epoch: u64,
         cx: &mut Context<Self>,
     ) -> Task<Result<Option<PathBuf>>> {
         cx.spawn(async move |this, cx| {
             let entry = task.await;
             this.update(cx, |this, cx| {
                 this.sync_history_enabled(cx);
-                let limits = Self::limits(cx);
-                let out = match entry {
-                    Ok(entry)
-                        if insertion_is_current(
-                            generation,
-                            this.generation,
-                            this.history.is_some(),
-                            limits,
-                        ) =>
-                    {
-                        let limits = limits.expect("limits checked above");
-                        let file_path = this.safe_entry_path(entry.entry(), false);
-                        let inserted = if let Some(history) = this.history.as_mut() {
-                            history.insert(entry, limits).map(|_| ())
-                        } else {
-                            Ok(())
-                        };
-                        this.generation = this.generation.wrapping_add(1);
-                        match inserted {
-                            Ok(()) => Ok(Some(file_path)),
-                            Err(err) => {
-                                log::error!("failed to add history entry: {err:#}");
-                                Ok(None)
-                            }
-                        }
-                    }
-                    Ok(entry) => {
-                        log::info!(
-                            "discarding stale history entry {} (task generation {generation}, current {})",
-                            entry.entry().id,
-                            this.generation
-                        );
-                        if let Some(history) = this.history.as_ref() {
-                            history.delete_files(entry.entry());
-                        }
-                        Ok(None)
-                    }
-                    Err(err) => {
-                        log::error!("failed to prepare history entry: {err:#}");
-                        Err(err)
-                    }
-                };
+                let out = this.commit(entry, epoch, Self::limits(cx));
                 cx.notify();
                 out
             })
             .unwrap_or(Ok(None))
         })
+    }
+
+    /// The epoch that a new insert must still match when it lands.
+    fn pending_insert(&self) -> u64 {
+        self.insert_epoch
+    }
+
+    /// Inserts a prepared entry, or deletes its files when the insert is stale.
+    fn commit(
+        &mut self,
+        entry: Result<NewEntry>,
+        epoch: u64,
+        limits: Option<Limits>,
+    ) -> Result<Option<PathBuf>> {
+        match entry {
+            Ok(entry)
+                if insertion_is_current(
+                    epoch,
+                    self.insert_epoch,
+                    self.history.is_some(),
+                    limits,
+                ) =>
+            {
+                let limits = limits.expect("limits checked above");
+                let file_path = self.safe_entry_path(entry.entry(), false);
+                let inserted = if let Some(history) = self.history.as_mut() {
+                    history.insert(entry, limits).map(|_| ())
+                } else {
+                    Ok(())
+                };
+                self.generation = self.generation.wrapping_add(1);
+                match inserted {
+                    Ok(()) => Ok(Some(file_path)),
+                    Err(err) => {
+                        log::error!("failed to add history entry: {err:#}");
+                        Ok(None)
+                    }
+                }
+            }
+            Ok(entry) => {
+                log::info!(
+                    "discarding stale history entry {} (task epoch {epoch}, current {})",
+                    entry.entry().id,
+                    self.insert_epoch
+                );
+                if let Some(history) = self.history.as_ref() {
+                    history.delete_files(entry.entry());
+                }
+                Ok(None)
+            }
+            Err(err) => {
+                log::error!("failed to prepare history entry: {err:#}");
+                Err(err)
+            }
+        }
     }
 
     pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -347,12 +370,12 @@ impl HistoryStore {
 }
 
 fn insertion_is_current(
-    generation: u64,
-    current_generation: u64,
+    epoch: u64,
+    current_epoch: u64,
     history_available: bool,
     limits: Option<Limits>,
 ) -> bool {
-    generation == current_generation && history_available && limits.is_some()
+    epoch == current_epoch && history_available && limits.is_some()
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -372,12 +395,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pending_insert_requires_current_generation_and_enabled_history() {
+    fn pending_insert_requires_current_epoch_and_enabled_history() {
         let limits = Limits::new(10, u64::MAX);
         assert!(insertion_is_current(0, 0, true, Some(limits)));
         assert!(!insertion_is_current(0, 1, true, Some(limits)));
         assert!(!insertion_is_current(0, 0, false, Some(limits)));
         // Disabled history must never fall back to an unlimited insert.
         assert!(!insertion_is_current(0, 0, true, None));
+    }
+
+    fn temp_store(tag: &str) -> (HistoryStore, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("snapit-history-store-{tag}-{nanos}"));
+        (HistoryStore::open(dir.clone(), true), dir)
+    }
+
+    fn prepared(dir: &Path) -> NewEntry {
+        NewEntry::image(dir, &RgbaImage::new(2, 2), 1.0, None).unwrap()
+    }
+
+    #[test]
+    fn an_insert_keeps_another_insert_that_is_still_in_flight() {
+        let (mut store, dir) = temp_store("overlap");
+        let limits = Some(Limits::new(10, u64::MAX));
+        // A recording starts its copy, then a quick screenshot starts and lands first.
+        let slow = store.pending_insert();
+        let quick = store.pending_insert();
+        let slow_entry = prepared(&dir);
+        let slow_file = store.file_path(slow_entry.entry());
+        let quick_path = store.commit(Ok(prepared(&dir)), quick, limits).unwrap();
+        let slow_path = store.commit(Ok(slow_entry), slow, limits).unwrap();
+        assert!(quick_path.is_some());
+        assert_eq!(slow_path, Some(slow_file.clone()));
+        assert!(slow_file.exists());
+        assert_eq!(store.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clearing_history_discards_an_insert_that_is_still_in_flight() {
+        let (mut store, dir) = temp_store("clear");
+        let limits = Some(Limits::new(10, u64::MAX));
+        let pending = store.pending_insert();
+        let entry = prepared(&dir);
+        let file = store.file_path(entry.entry());
+        // `clear` and disabling history both invalidate pending inserts.
+        store.invalidate_pending();
+        assert_eq!(store.commit(Ok(entry), pending, limits).unwrap(), None);
+        assert!(!file.exists());
+        assert_eq!(store.len(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
