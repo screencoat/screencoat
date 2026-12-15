@@ -918,6 +918,8 @@ struct AnimationSink {
     pending: Option<Arc<RgbaImage>>,
     pending_at: Option<Duration>,
     dropped: usize,
+    /// Frames shorter than `MIN_ANIMATION_FRAME` that the next frame replaced.
+    merged: usize,
 }
 
 impl AnimationSink {
@@ -978,6 +980,7 @@ impl AnimationSink {
             pending: None,
             pending_at: None,
             dropped: 0,
+            merged: 0,
         })
     }
 }
@@ -999,6 +1002,7 @@ impl FrameSink for AnimationSink {
             let duration = at.saturating_sub(started).max(Duration::from_millis(1));
             if duration < MIN_ANIMATION_FRAME {
                 // The new frame takes the short frame's place and start time.
+                self.merged += 1;
                 self.pending = Some(frame);
                 return Ok(false);
             }
@@ -1051,6 +1055,14 @@ impl FrameSink for AnimationSink {
                 "{:?} encoder fell behind; dropped {} frames",
                 self.format,
                 self.dropped
+            );
+        }
+        if self.merged > 0 {
+            log::info!(
+                "{:?} sink: {} frames shorter than {} ms gave their place to the next frame",
+                self.format,
+                self.merged,
+                MIN_ANIMATION_FRAME.as_millis()
             );
         }
         log::info!(
@@ -1928,10 +1940,15 @@ fn capture_loop(
                 let at = if resumed {
                     // Media time stands still during a pause, so the kept frame
                     // starts at the resume point, not at its capture time.
-                    first_received
+                    let at = first_received
                         .map(|received| received.elapsed())
                         .unwrap_or_default()
-                        .saturating_sub(paused.paused_duration())
+                        .saturating_sub(paused.paused_duration());
+                    log::info!(
+                        "recording resumed: the frame kept over the pause starts at {:.1} ms",
+                        ms(at)
+                    );
+                    at
                 } else if rebase_next_frame {
                     rebase_next_frame = false;
                     let wall_time = first_received
@@ -2672,6 +2689,7 @@ mod tests {
             pending: None,
             pending_at: None,
             dropped: 0,
+            merged: 0,
         };
         let first = Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([10, 0, 0, 255])));
         let second = Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([20, 0, 0, 255])));
@@ -2712,6 +2730,7 @@ mod tests {
             pending: None,
             pending_at: None,
             dropped: 0,
+            merged: 0,
         };
         let frames = [10, 20, 30, 40]
             .map(|red| Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([red, 0, 0, 255]))));
@@ -2719,6 +2738,7 @@ mod tests {
             sink.push(FrameData::Sdr(frame.clone()), Duration::from_millis(at))
                 .unwrap();
         }
+        assert_eq!((sink.merged, sink.dropped), (1, 0));
         Box::new(sink).finish(Duration::from_millis(300)).unwrap();
 
         let written = receiver.iter().collect::<Vec<_>>();
