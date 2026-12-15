@@ -600,6 +600,17 @@ struct CachedPreviewTile {
     width: u32,
 }
 
+/// Stores `next` as the shown tile and returns the image of the tile it
+/// replaces. GPUI keeps a painted image in the window's sprite atlas until
+/// `drop_image`, so the caller frees the returned image.
+#[must_use]
+fn replace_preview_tile(
+    slot: &mut Option<CachedPreviewTile>,
+    next: Option<CachedPreviewTile>,
+) -> Option<Arc<RenderImage>> {
+    std::mem::replace(slot, next).map(|tile| tile.render)
+}
+
 fn preview_display_height(tile: Option<&CachedPreviewTile>, snap_height: u32) -> u32 {
     tile.map_or(snap_height, |tile| {
         tile.total_height
@@ -772,7 +783,9 @@ impl ScrollPreview {
         }
         let reset = snap.frames < self.last_frames;
         if reset {
-            self.tile = None;
+            if let Some(stale) = replace_preview_tile(&mut self.tile, None) {
+                cx.drop_image(stale, Some(window));
+            }
             self.last_revision = 0;
             self.last_height = 0;
             self.display_height = 1;
@@ -782,7 +795,7 @@ impl ScrollPreview {
             && let Some(preview) = &snap.preview
         {
             let (width, _) = preview.image.dimensions();
-            self.tile = Some(CachedPreviewTile {
+            let tile = CachedPreviewTile {
                 revision: preview.revision,
                 source_start: preview.source_start,
                 source_rows: preview.source_rows,
@@ -790,7 +803,10 @@ impl ScrollPreview {
                 image: preview.image.clone(),
                 render: session::render_image(&preview.image),
                 width,
-            });
+            };
+            if let Some(stale) = replace_preview_tile(&mut self.tile, Some(tile)) {
+                cx.drop_image(stale, Some(window));
+            }
             self.last_revision = snap.preview_revision;
         }
 
@@ -1328,5 +1344,31 @@ mod tests {
         let manual = desired_preview_request(false, 450.0, 300.0, 0.5, 2400);
         assert!(!manual.2);
         assert_ne!(manual.0, 0);
+    }
+
+    #[test]
+    fn replaced_or_reset_preview_tiles_hand_back_their_image_for_the_atlas() {
+        let tile = |revision| CachedPreviewTile {
+            revision,
+            source_start: 0,
+            source_rows: 1,
+            total_height: 1,
+            image: Arc::new(RgbaImage::new(1, 1)),
+            render: session::render_image(&RgbaImage::new(1, 1)),
+            width: 1,
+        };
+        let first = tile(1);
+        let second = tile(2);
+        let (first_id, second_id) = (first.render.id, second.render.id);
+        let mut slot = None;
+
+        assert!(replace_preview_tile(&mut slot, Some(first)).is_none());
+        let stale = replace_preview_tile(&mut slot, Some(second)).map(|image| image.id);
+        assert_eq!(stale, Some(first_id));
+        assert_eq!(slot.as_ref().map(|tile| tile.revision), Some(2));
+
+        let stale = replace_preview_tile(&mut slot, None).map(|image| image.id);
+        assert_eq!(stale, Some(second_id));
+        assert!(slot.is_none());
     }
 }
