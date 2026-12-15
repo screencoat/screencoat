@@ -153,7 +153,7 @@ fn delay(duration: std::time::Duration) -> (u16, u16) {
     if milliseconds <= u16::MAX as u128 {
         (milliseconds as u16, 1_000)
     } else if milliseconds <= u16::MAX as u128 * 10 {
-        ((milliseconds / 10) as u16, 10)
+        ((milliseconds / 10) as u16, 100)
     } else {
         ((milliseconds / 1_000).clamp(1, u16::MAX as u128) as u16, 1)
     }
@@ -262,6 +262,15 @@ mod tests {
     fn delays_are_nonzero_and_millisecond_precise() {
         assert_eq!(delay(std::time::Duration::ZERO), (1, 1_000));
         assert_eq!(delay(std::time::Duration::from_millis(83)), (83, 1_000));
+    }
+
+    #[test]
+    fn long_delays_keep_their_length_in_seconds() {
+        let seconds =
+            |(numerator, denominator): (u16, u16)| f64::from(numerator) / f64::from(denominator);
+        assert_eq!(seconds(delay(std::time::Duration::from_secs(70))), 70.0);
+        assert_eq!(seconds(delay(std::time::Duration::from_secs(655))), 655.0);
+        assert_eq!(seconds(delay(std::time::Duration::from_secs(700))), 700.0);
     }
 
     #[test]
