@@ -151,8 +151,8 @@ fn copy_file_reference_windows(path: &Path) -> anyhow::Result<()> {
     let mut names: Vec<u16> = path.as_os_str().encode_wide().collect();
     names.push(0);
     names.push(0);
-    let header = std::mem::size_of::<DROPFILES>();
-    let size = header + names.len() * std::mem::size_of::<u16>();
+    let header = size_of::<DROPFILES>();
+    let size = header + names.len() * size_of::<u16>();
 
     let mut opened = false;
     for _ in 0..5 {

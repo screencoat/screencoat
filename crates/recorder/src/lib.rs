@@ -2470,7 +2470,7 @@ mod tests {
         assert!(clock.paused_duration().is_zero());
         clock.set_paused(true);
         clock.set_paused(true); // idempotent
-        std::thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(20));
         let during = clock.paused_duration();
         assert!(during >= Duration::from_millis(10));
         clock.set_paused(false);
@@ -2478,7 +2478,7 @@ mod tests {
         assert!(!clock.is_paused());
         let frozen = clock.paused_duration();
         assert!(frozen >= during);
-        std::thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(10));
         assert_eq!(clock.paused_duration(), frozen);
     }
 

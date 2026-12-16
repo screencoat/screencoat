@@ -384,7 +384,7 @@ struct PendingWatermarkAssets {
 }
 
 impl PendingWatermarkAssets {
-    fn new(watermark: &snapit_store::WatermarkConfig) -> Self {
+    fn new(watermark: &WatermarkConfig) -> Self {
         Self {
             directory: PathBuf::new(),
             names: Vec::new(),
@@ -1520,7 +1520,7 @@ impl WatermarkEditor {
         self.refresh_preview(cx);
     }
 
-    fn import_image_paths(&mut self, paths: &[std::path::PathBuf], dir: &Path) {
+    fn import_image_paths(&mut self, paths: &[PathBuf], dir: &Path) {
         let mut last_id = None;
         for path in paths {
             if self.preset.elements.len() >= WatermarkPreset::MAX_ELEMENTS {
@@ -3961,7 +3961,7 @@ fn initial_image_width(natural_width: u32) -> f32 {
 fn build_stamp_preview(
     preset: &WatermarkPreset,
     image_dir: &Path,
-) -> std::result::Result<StampPreview, String> {
+) -> Result<StampPreview, String> {
     if preset.elements.is_empty() {
         return Err(t!("settings.watermark.elements.required").to_string());
     }
@@ -4391,9 +4391,9 @@ mod tests {
         std::fs::write(&pending, b"pending").unwrap();
         std::fs::write(&existing, b"existing").unwrap();
 
-        let mut watermark = snapit_store::WatermarkConfig::default();
+        let mut watermark = WatermarkConfig::default();
         let mut preset = WatermarkPreset::default();
-        preset.elements = vec![snapit_store::WatermarkElement::new_image(
+        preset.elements = vec![WatermarkElement::new_image(
             "saved-image",
             "existing.png",
             120.0,
@@ -4425,7 +4425,7 @@ mod tests {
         for name in ["used.png", "unused.png"] {
             std::fs::write(directory.join(name), b"image").unwrap();
         }
-        let mut assets = PendingWatermarkAssets::new(&snapit_store::WatermarkConfig::default());
+        let mut assets = PendingWatermarkAssets::new(&WatermarkConfig::default());
         assets.track(&directory, "used.png".into());
         assets.track(&directory, "unused.png".into());
         assets.cleanup(&BTreeSet::from(["used.png".into()]));
@@ -4451,13 +4451,13 @@ mod tests {
         for name in ["replacement.png", "undo.png", "redo.png", "slider.png"] {
             std::fs::write(directory.join(name), b"image").unwrap();
         }
-        let mut assets = PendingWatermarkAssets::new(&snapit_store::WatermarkConfig::default());
+        let mut assets = PendingWatermarkAssets::new(&WatermarkConfig::default());
         for name in ["replacement.png", "undo.png", "redo.png", "slider.png"] {
             assets.track(&directory, name.into());
         }
         let image_preset = |name: &str| {
             let mut preset = WatermarkPreset::default();
-            preset.elements = vec![snapit_store::WatermarkElement::new_image(
+            preset.elements = vec![WatermarkElement::new_image(
                 "image", name, 120.0,
             )];
             preset

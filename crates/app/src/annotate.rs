@@ -1577,7 +1577,7 @@ pub fn bake_hdr(
     image: HdrImage,
     shapes: &[Shape],
     scale: f32,
-) -> std::result::Result<HdrImage, String> {
+) -> Result<HdrImage, String> {
     if shapes.is_empty() {
         return Ok(image);
     }
@@ -1870,7 +1870,7 @@ impl MosaicCache {
     fn retained_bytes(&self) -> usize {
         self.entries
             .iter()
-            .map(|(_, blocks)| blocks.len() * std::mem::size_of::<MosaicBlock>())
+            .map(|(_, blocks)| blocks.len() * size_of::<MosaicBlock>())
             .sum()
     }
 
@@ -1892,7 +1892,7 @@ impl MosaicCache {
         }
 
         let blocks: Arc<[MosaicBlock]> = Arc::from(compute());
-        let bytes = blocks.len() * std::mem::size_of::<MosaicBlock>();
+        let bytes = blocks.len() * size_of::<MosaicBlock>();
         if bytes > self.max_bytes || blocks.len() > self.max_blocks {
             // Paint this frame, but never retain an entry that alone exceeds
             // the cache budget. Arc lets an uncached result use the same API.
@@ -3483,7 +3483,7 @@ mod tests {
             size: [2.0, 2.0],
             color: [0, 0, 0, 255],
         };
-        let block_bytes = std::mem::size_of::<MosaicBlock>();
+        let block_bytes = size_of::<MosaicBlock>();
         let image = solid(1, 1, [0, 0, 0, 255]);
         let source = MosaicSource::memory(&image, 1);
         let key = |index| {
@@ -3555,7 +3555,7 @@ mod tests {
             size: [2.0, 2.0],
             color: [0, 0, 0, 255],
         };
-        let block_bytes = std::mem::size_of::<MosaicBlock>();
+        let block_bytes = size_of::<MosaicBlock>();
         let image = solid(1, 1, [0, 0, 0, 255]);
         let source = MosaicSource::memory(&image, 1);
         let key = MosaicKey::new(
@@ -4574,7 +4574,7 @@ mod tests {
     #[test]
     fn strip_bake_matches_full_bake_at_retina_scale() {
         let source = RgbaImage::from_fn(64, 128, |x, y| {
-            image::Rgba([x as u8 * 4, y as u8 * 2, (x + y) as u8, 255])
+            Rgba([x as u8 * 4, y as u8 * 2, (x + y) as u8, 255])
         });
         let shapes = [
             Shape::Rect {
@@ -4616,7 +4616,7 @@ mod tests {
     #[test]
     fn strip_bake_keeps_mosaic_blocks_whole_across_boundaries() {
         let source = RgbaImage::from_fn(64, 128, |x, y| {
-            image::Rgba([x as u8 * 4, y as u8 * 2, (x + y) as u8, 255])
+            Rgba([x as u8 * 4, y as u8 * 2, (x + y) as u8, 255])
         });
         let shapes = [Shape::Mosaic {
             from: [4.0, 20.0],
@@ -4641,7 +4641,7 @@ mod tests {
     #[test]
     fn strip_bake_keeps_the_full_image_mosaic_grid_when_the_padding_is_off_the_grid() {
         let source = RgbaImage::from_fn(96, 400, |x, y| {
-            image::Rgba([x as u8 * 2, (y * 7) as u8, (x * y) as u8, 255])
+            Rgba([x as u8 * 2, (y * 7) as u8, (x * y) as u8, 255])
         });
         let mosaic = |left: f32, right: f32, top: f32, bottom: f32, size: f32| Shape::Mosaic {
             from: [left, top],
@@ -4674,7 +4674,7 @@ mod tests {
     #[test]
     fn clipped_mosaic_blocks_match_the_same_full_frame_blocks() {
         let source = RgbaImage::from_fn(16, 16, |x, y| {
-            image::Rgba([x as u8 * 16, y as u8 * 16, 0, 255])
+            Rgba([x as u8 * 16, y as u8 * 16, 0, 255])
         });
         let from = [2.0, 2.0];
         let to = [12.0, 12.0];
@@ -4707,7 +4707,7 @@ mod tests {
 
     #[test]
     fn mosaic_source_strip_uses_logical_origin_for_sampling_and_painting() {
-        let source = RgbaImage::from_fn(4, 4, |_, y| image::Rgba([0, y as u8 * 60, 0, 255]));
+        let source = RgbaImage::from_fn(4, 4, |_, y| Rgba([0, y as u8 * 60, 0, 255]));
         let blocks = mosaic_blocks(
             [0.0, 10.0],
             [4.0, 14.0],
@@ -4725,7 +4725,7 @@ mod tests {
     #[test]
     fn baked_step_number_is_centered_in_its_circle() {
         for number in [1, 12] {
-            let mut image = RgbaImage::from_pixel(128, 128, image::Rgba([0, 0, 0, 255]));
+            let mut image = RgbaImage::from_pixel(128, 128, Rgba([0, 0, 0, 255]));
             let shapes = [Shape::Step {
                 at: [64.0, 64.0],
                 number,

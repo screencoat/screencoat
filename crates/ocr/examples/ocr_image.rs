@@ -1,4 +1,5 @@
 //! Run the default OCR engine on an image: `cargo run -p snapit-ocr --example ocr_image -- <image.png>`
+#![expect(unused_crate_dependencies, reason = "an example links every dependency of its package")]
 
 fn main() -> anyhow::Result<()> {
     let path = std::env::args()

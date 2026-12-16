@@ -1,4 +1,5 @@
 //! Capture every monitor once and save PNGs: `cargo run -p snapit-capture --example capture_once [out_dir]`
+#![expect(unused_crate_dependencies, reason = "an example links every dependency of its package")]
 
 use std::path::PathBuf;
 

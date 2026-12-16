@@ -979,10 +979,10 @@ mod tests {
         assert_eq!(preview.get_pixel(2, 0)[0], white_channel);
 
         // Ordinary SDR PNGs are reported as non-HDR for the generic decoder.
-        let sdr = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+        let sdr = RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
         let mut buf = Vec::new();
         image::DynamicImage::ImageRgba8(sdr)
-            .write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Png)
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
             .unwrap();
         assert!(decode_hdr_png_preview(&buf).unwrap().is_none());
     }

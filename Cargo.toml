@@ -48,6 +48,8 @@ rust-i18n = "4.2"
 [workspace.lints.rust]
 trivial_numeric_casts = "warn"
 unused_lifetimes = "warn"
+unused_qualifications = "warn"
+unused_crate_dependencies = "warn"
 
 [workspace.lints.clippy]
 cargo = { level = "warn", priority = -1 }

@@ -2560,7 +2560,7 @@ mod tests {
             image::Rgba([x as u8, y as u8, (x + y) as u8, 255])
         });
         let disk = ImageSource::Disk(Arc::new(
-            snapit_capture::DiskImage::from_image(&img).unwrap(),
+            DiskImage::from_image(&img).unwrap(),
         ));
         let crop = CropRect {
             left: 4,
@@ -2583,7 +2583,7 @@ mod tests {
     fn a_crop_keeps_the_hdr_original_with_and_without_annotations() {
         let img = snapit_capture::RgbaImage::from_pixel(24, 40, image::Rgba([10, 20, 30, 255]));
         let src = ImageSource::from(img);
-        let hdr = snapit_capture::HdrImage::new(24, 40, vec![0; 24 * 40 * 6], 203.0);
+        let hdr = HdrImage::new(24, 40, vec![0; 24 * 40 * 6], 203.0);
 
         let full =
             crop_and_shift_shapes(&src, Some(&hdr), &[], 2.0, CropRect::full(24, 40)).unwrap();

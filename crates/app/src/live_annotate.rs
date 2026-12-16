@@ -1387,7 +1387,7 @@ impl LiveToolbar {
         native_window::remove_window_border(window);
         native_window::remove_window_shadow(window);
         #[cfg(target_os = "macos")]
-        crate::native_window::macos::set_collection_behavior(window);
+        native_window::macos::set_collection_behavior(window);
         let (defaults, tool) = {
             let session = session.read(cx);
             (session.defaults.clone(), session.tool)

@@ -24,7 +24,7 @@ const MIN_SELECTION: f32 = 4.0;
 const MIN_ELEMENT_SIZE: f32 = 16.0;
 /// Accessibility queries are throttled while the pointer sweeps across
 /// elements, so a fast drag does not issue an IPC round-trip per pixel.
-const ELEMENT_QUERY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+const ELEMENT_QUERY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// One monitor's frozen frame, with a BGRA image ready for the overlay.
 pub struct CapturedFrame {

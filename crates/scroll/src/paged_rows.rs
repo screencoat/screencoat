@@ -472,7 +472,7 @@ impl PagedRows {
         Ok(())
     }
 
-    pub fn assemble(&mut self) -> Result<Option<snapit_capture::DiskImage>> {
+    pub fn assemble(&mut self) -> Result<Option<DiskImage>> {
         if self.is_empty() {
             return Ok(None);
         }

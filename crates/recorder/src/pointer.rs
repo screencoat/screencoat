@@ -530,7 +530,7 @@ impl PointerState {
         };
         unsafe {
             let mut info = CURSORINFO {
-                cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+                cbSize: size_of::<CURSORINFO>() as u32,
                 ..Default::default()
             };
             GetCursorInfo(&mut info).ok()?;

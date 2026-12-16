@@ -30,7 +30,7 @@ impl DiskImage {
             .checked_mul(height as usize)
             .context("disk image is too large")?;
         let seq = NEXT_DISK_IMAGE.fetch_add(1, Ordering::Relaxed);
-        let nonce = std::time::SystemTime::now()
+        let nonce = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
@@ -89,7 +89,7 @@ impl DiskImage {
     pub fn from_png(path: &Path) -> Result<Self> {
         let file =
             File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-        let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+        let mut decoder = png::Decoder::new(BufReader::new(file));
         decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
         let mut reader = decoder
             .read_info()

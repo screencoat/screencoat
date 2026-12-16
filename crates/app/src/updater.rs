@@ -1235,7 +1235,7 @@ fn run_elevated_process(
                 let hr = CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32);
                 let com = hr >= 0;
                 let mut info: SHELLEXECUTEINFOW = mem::zeroed();
-                info.cbSize = mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+                info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
                 info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
                 info.lpVerb = verb.as_ptr();
                 info.lpFile = file.as_ptr();

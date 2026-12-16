@@ -222,7 +222,7 @@ impl log::Log for FileLogger {
 }
 
 impl FileLogger {
-    fn open(path: &std::path::Path) -> std::io::Result<Self> {
+    fn open(path: &Path) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

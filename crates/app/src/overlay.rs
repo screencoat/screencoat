@@ -182,7 +182,7 @@ struct PaintCache {
 
 struct SelectionWatermarkCache {
     key: (CropKey, WatermarkPreset),
-    result: std::result::Result<Option<Arc<RenderImage>>, String>,
+    result: Result<Option<Arc<RenderImage>>, String>,
 }
 
 /// Stores `next` as the cached watermark preview and returns the image it
@@ -1253,7 +1253,7 @@ impl OverlayView {
         dim: bool,
         viewport: Bounds<Pixels>,
         cx: &App,
-    ) -> Vec<gpui_kit::AnyElement> {
+    ) -> Vec<AnyElement> {
         if !dim {
             return Vec::new();
         }
@@ -2031,7 +2031,7 @@ impl EntityInputHandler for OverlayView {
 
     fn character_index_for_point(
         &mut self,
-        _: gpui_kit::Point<Pixels>,
+        _: Point<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
@@ -2073,7 +2073,7 @@ impl OverlayView {
             return cached.result.clone().ok().flatten();
         }
         let preset = preset.clone();
-        let result = (|| -> std::result::Result<Option<Arc<RenderImage>>, String> {
+        let result = (|| -> Result<Option<Arc<RenderImage>>, String> {
             let (width, height, scale) = session
                 .selection_pixel_dimensions()
                 .ok_or_else(|| "selection pixels are unavailable".to_string())?;

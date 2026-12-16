@@ -219,8 +219,8 @@ mod tests {
 
     fn temp_dirs() -> (AppDirs, PathBuf) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .expect("clock is after the epoch")
             .as_nanos();
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);

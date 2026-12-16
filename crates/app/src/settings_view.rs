@@ -1196,7 +1196,7 @@ pub(crate) fn build_watermark_preview_scaled(
     preset: &WatermarkPreset,
     image_dir: &std::path::Path,
     scale: f32,
-) -> std::result::Result<Arc<RenderImage>, String> {
+) -> Result<Arc<RenderImage>, String> {
     let scale = scale.max(1.0);
     let (logical_width, logical_height) = match target {
         WatermarkTarget::Screenshot => (480, 240),

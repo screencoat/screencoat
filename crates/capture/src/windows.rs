@@ -160,7 +160,7 @@ mod imp {
                 hwnd,
                 DWMWA_EXTENDED_FRAME_BOUNDS,
                 (&mut rect as *mut RECT).cast(),
-                std::mem::size_of::<RECT>() as u32,
+                size_of::<RECT>() as u32,
             )
         };
         if dwm.is_err() {
@@ -188,7 +188,7 @@ mod imp {
                 hwnd,
                 DWMWA_CLOAKED,
                 (&mut cloaked as *mut u32).cast(),
-                std::mem::size_of::<u32>() as u32,
+                size_of::<u32>() as u32,
             );
             if cloaked != 0 {
                 return TRUE;

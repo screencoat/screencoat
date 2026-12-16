@@ -598,7 +598,7 @@ impl Controller {
 
     pub fn start_scroll_annotation_with_tool(
         &mut self,
-        tool: crate::annotate::Tool,
+        tool: annotate::Tool,
         cx: &mut Context<Self>,
     ) {
         let Some(active) = self.scroll.as_mut() else {
@@ -883,7 +883,7 @@ impl Controller {
 
     pub fn set_scroll_annotation_tool(
         &mut self,
-        tool: crate::annotate::Tool,
+        tool: annotate::Tool,
         cx: &mut Context<Self>,
     ) {
         let Some(active) = self.scroll.as_mut() else {
@@ -3340,7 +3340,7 @@ impl Controller {
             let max_y = (display_bounds.origin.y + display_bounds.size.height
                 - px(crate::scroll_bar::SCROLL_BAR_EXPANDED_HEIGHT))
             .max(min_y);
-            bar.origin = gpui_kit::point(
+            bar.origin = point(
                 saved.origin.x.max(min_x).min(max_x),
                 saved.origin.y.max(min_y).min(max_y),
             );
@@ -3548,7 +3548,7 @@ impl Controller {
         };
         active.saved_bar_bounds = Some(Bounds::new(
             active.display_bounds.origin + local,
-            gpui_kit::size(
+            size(
                 px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
                 px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
             ),
@@ -3890,7 +3890,7 @@ impl Controller {
 
     pub fn open_watermark_editor(
         &mut self,
-        target: snapit_store::WatermarkTarget,
+        target: WatermarkTarget,
         template_id: Option<String>,
         initial_preset: snapit_store::WatermarkPreset,
         display_id: Option<gpui_kit::DisplayId>,
@@ -4459,7 +4459,7 @@ mod tests {
     #[test]
     fn upward_stitching_moves_annotations_in_logical_coordinates_once() {
         let mut annotations = Layer::default();
-        annotations.set_tool(crate::annotate::Tool::Line);
+        annotations.set_tool(annotate::Tool::Line);
         annotations.pointer_down(10.0, 10.0);
         annotations.pointer_move(30.0, 10.0);
         annotations.pointer_up();
@@ -4514,7 +4514,7 @@ mod tests {
     #[test]
     fn reset_ignores_stale_content_shifts_before_the_new_origin() {
         let mut annotations = Layer::default();
-        annotations.set_tool(crate::annotate::Tool::Line);
+        annotations.set_tool(annotate::Tool::Line);
         annotations.pointer_down(10.0, 10.0);
         annotations.pointer_move(30.0, 10.0);
         annotations.pointer_up();

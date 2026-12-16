@@ -1682,7 +1682,7 @@ mod tests {
                     }
                 }
             }
-            let expected = image::imageops::crop_imm(&full, 0, start, width, rows).to_image();
+            let expected = imageops::crop_imm(&full, 0, start, width, rows).to_image();
             if strip != expected {
                 let mismatch = strip
                     .pixels()
