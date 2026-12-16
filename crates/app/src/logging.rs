@@ -3,9 +3,9 @@
 //! The app is a tray resident with no console on macOS/Windows, so stderr logs
 //! vanish for real users. This module registers the single global `log::Log`
 //! implementation and fans every record out to **both** stderr and a rotating
-//! file under [`AppDirs::log_file`]. Because it hooks the `log` facade, logs
-//! from every crate — including the vendored `xcap` — land in the file without
-//! those crates needing to depend on anything new.
+//! file under [`snapit_store::AppDirs::log_file`]. Because it hooks the `log`
+//! facade, logs from every crate — including the vendored `xcap` — land in the
+//! file without those crates needing to depend on anything new.
 //!
 //! # Correlation IDs
 //!

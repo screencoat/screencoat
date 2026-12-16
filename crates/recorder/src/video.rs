@@ -15,9 +15,10 @@ use crate::RecordOptions;
 
 mod hdr;
 
-/// Media Foundation may omit the `colr` box, so the finished file needs its HDR
-/// tagging inspected and added by hand when necessary. AVFoundation writes it
-/// from `AVVideoColorPropertiesKey`.
+// Media Foundation may omit the `colr` box, so the finished file needs its HDR
+// tagging inspected and added by hand when necessary. AVFoundation writes it
+// from `AVVideoColorPropertiesKey`. (A `///` doc here would make rustdoc
+// resolve the module's own `//!` links in this scope.)
 #[cfg(any(target_os = "windows", test))]
 mod mp4_colour;
 #[cfg(target_os = "windows")]

@@ -1,6 +1,6 @@
 //! Recording of a screen region to GIF, APNG or MP4.
 //!
-//! Frames are captured on a dedicated thread and handed to a [`FrameSink`],
+//! Frames are captured on a dedicated thread and handed to a `FrameSink`.
 //! All three formats see the same capture loop, the same duplicate-frame
 //! dropping and the same duration cap; only the encoder differs, so a recording
 //! behaves identically whichever container is picked.

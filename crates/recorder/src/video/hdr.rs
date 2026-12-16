@@ -170,8 +170,7 @@ pub(crate) fn plane_lens(width: u32, height: u32) -> (usize, usize) {
     (luma, width as usize * height as usize)
 }
 
-/// Convert an even-sized frame to 10-bit PQ BT.2020 4:2:0. Chroma is the mean
-/// of each 2x2 block's Cb/Cr, taken after the transfer function.
+/// [`convert_into`] with newly allocated planes.
 #[cfg(test)]
 pub(crate) fn convert(hdr: &HdrImage) -> P010 {
     let (y_len, uv_len) = plane_lens(hdr.width(), hdr.height());
@@ -181,8 +180,10 @@ pub(crate) fn convert(hdr: &HdrImage) -> P010 {
     P010 { y, uv }
 }
 
-/// [`convert`] into caller-owned planes, so a sink reuses one pair of buffers
-/// instead of allocating and zeroing a new frame for every push.
+/// Convert an even-sized frame to 10-bit PQ BT.2020 4:2:0 in caller-owned
+/// planes, so a sink reuses one pair of buffers instead of allocating and
+/// zeroing a new frame for every push. Chroma is the mean of each 2x2 block's
+/// Cb/Cr, taken after the transfer function.
 pub(crate) fn convert_into(hdr: &HdrImage, y: &mut [u8], uv: &mut [u8]) {
     let width = hdr.width() as usize;
     let height = hdr.height() as usize;
