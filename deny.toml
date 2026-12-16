@@ -1,0 +1,60 @@
+# cargo-deny: dependency licences, RustSec advisories, the crate hierarchy
+# and the sources of dependencies. scripts/check.sh runs it when it is
+# installed, and CI runs it in the job "deny".
+
+[graph]
+# The targets that SnapIt ships. Linux-only dependencies of xcap are left out.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+# The defaults: a vulnerability or an unsound crate fails, an unmaintained
+# crate fails, and a yanked version warns.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained but not vulnerable. gpui-pre, which gpui-kit =0.11.0 pins, depends on it. Revisit when gpui-kit moves." },
+]
+
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[licenses.private]
+# The workspace crates have publish = false.
+ignore = true
+
+[bans]
+# gpui-kit and xcap bring duplicate versions that this project does not control.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+# The crate hierarchy (AGENTS.md crate map). `wrappers` lists the only
+# crates that may depend on the crate directly.
+deny = [
+    { crate = "snapit-capture", wrappers = ["snapit", "snapit-recorder", "snapit-scroll"] },
+    { crate = "snapit-recorder", wrappers = ["snapit"] },
+    { crate = "snapit-scroll", wrappers = ["snapit"] },
+    { crate = "snapit-ocr", wrappers = ["snapit"] },
+    { crate = "snapit-store", wrappers = ["snapit"] },
+    { crate = "xcap", wrappers = ["snapit-capture"] },
+    { crate = "gpui-kit", wrappers = ["snapit"] },
+    { crate = "global-hotkey", wrappers = ["snapit"] },
+    { crate = "tray-icon", wrappers = ["snapit"] },
+    { crate = "env_logger", reason = "AGENTS.md: crates/app/src/logging.rs is the only logger" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
