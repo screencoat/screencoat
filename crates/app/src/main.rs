@@ -92,6 +92,10 @@ pub(crate) fn install_menus(cx: &mut gpui_kit::App) {
     ])]);
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "the logger needs the data directory, so it starts after it"
+)]
 fn main() {
     #[cfg(target_os = "windows")]
     updater::run_update_installer_helper();

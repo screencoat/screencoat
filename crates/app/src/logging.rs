@@ -245,6 +245,10 @@ fn rotate_if_needed(path: &Path) {
     }
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "the file logger cannot log its own rotation failure"
+)]
 fn rotate(path: &Path) {
     let old = path.with_extension("log.old");
     let _ = std::fs::remove_file(&old);
@@ -262,6 +266,7 @@ impl log::Log for StderrLogger {
         metadata.level() <= log::LevelFilter::Info
     }
 
+    #[expect(clippy::print_stderr, reason = "this is the stderr sink")]
     fn log(&self, record: &log::Record<'_>) {
         if !self.enabled(record.metadata()) {
             return;
@@ -310,6 +315,10 @@ impl log::Log for Fanout {
 /// The file sink records `Debug` and above; stderr keeps `Info` and above to
 /// match the previous `env_logger` behaviour. `RUST_LOG` is honoured for the file
 /// level too when set (falls back to `debug`).
+#[expect(
+    clippy::print_stderr,
+    reason = "the logger is not installed until this function returns"
+)]
 pub fn init(log_path: &Path) {
     let file = match FileLogger::open(log_path) {
         Ok(file) => Some(file),

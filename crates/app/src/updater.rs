@@ -1137,6 +1137,10 @@ fn install_from_setup(
 /// for the app to exit, run the installer elevated, and start the app again. An
 /// ordinary launch returns immediately.
 #[cfg(target_os = "windows")]
+#[expect(
+    clippy::print_stderr,
+    reason = "the helper process exits before main installs the logger"
+)]
 pub fn run_update_installer_helper() {
     match installer_args(std::env::args_os()) {
         InstallerArgs::Normal => {}

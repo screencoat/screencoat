@@ -4,6 +4,7 @@
     unused_crate_dependencies,
     reason = "an example links every dependency of its package"
 )]
+#![expect(clippy::print_stdout, reason = "an example prints its result")]
 
 use std::time::Duration;
 
