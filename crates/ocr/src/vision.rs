@@ -35,7 +35,7 @@ impl VisionEngine {
     /// Simplified and Traditional Chinese.
     pub fn with_languages(languages: Vec<String>) -> Self {
         let languages = if languages.is_empty() {
-            DEFAULT_LANGUAGES.iter().map(|l| l.to_string()).collect()
+            DEFAULT_LANGUAGES.iter().map(ToString::to_string).collect()
         } else {
             languages
         };
@@ -60,7 +60,7 @@ impl OcrEngine for VisionEngine {
         image
             .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
             .context("failed to encode image for Vision")?;
-        let (width, height) = (image.width() as f64, image.height() as f64);
+        let (width, height) = (f64::from(image.width()), f64::from(image.height()));
 
         autoreleasepool(|_| {
             let data = NSData::with_bytes(&png);
@@ -90,7 +90,7 @@ impl OcrEngine for VisionEngine {
             let Some(results) = request.results() else {
                 return Ok(blocks);
             };
-            for observation in results.iter() {
+            for observation in &results {
                 let Some(candidate) = observation.topCandidates(1).firstObject() else {
                     continue;
                 };

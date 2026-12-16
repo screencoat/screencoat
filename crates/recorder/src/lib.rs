@@ -11,7 +11,7 @@
 //! identical frames are dropped; their time is folded into the previous frame,
 //! which for video becomes the previous sample's duration.
 //!
-//! Three things keep the GIF writer ahead of the capture clock: one NeuQuant
+//! Three things keep the GIF writer ahead of the capture clock: one `NeuQuant`
 //! palette trained on a sparse spatial sample (never per-frame
 //! `Frame::from_rgba_speed`), a lazily filled 7-bit RGB lookup table that makes
 //! mapping one array read per pixel, and partial frames — with `Keep` disposal,
@@ -281,7 +281,7 @@ pub struct RecordOptions {
     /// Downscale frames to at most this width. `None` preserves physical pixels.
     pub max_width: Option<u32>,
     pub format: RecordFormat,
-    /// Include the pointer. ScreenCaptureKit supplies it on macOS; Windows
+    /// Include the pointer. `ScreenCaptureKit` supplies it on macOS; Windows
     /// composites the current system cursor into DXGI frames.
     pub captures_cursor: bool,
     /// Draw a click effect when a mouse button is pressed.
@@ -413,7 +413,7 @@ impl PauseClock {
     fn since(&self) -> MutexGuard<'_, Option<Instant>> {
         self.since
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn is_paused(&self) -> bool {
@@ -437,7 +437,7 @@ impl PauseClock {
         let current = self
             .since()
             .as_ref()
-            .map(|at| at.elapsed())
+            .map(Instant::elapsed)
             .unwrap_or_default();
         total.saturating_add(current)
     }
@@ -653,7 +653,7 @@ impl Recorder {
         *self
             .kept_windows
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(kept_windows);
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(kept_windows);
     }
 
     pub fn max_duration(&self) -> Duration {
@@ -1074,7 +1074,7 @@ impl FrameSink for AnimationSink {
     }
 }
 
-/// A NeuQuant palette plus a lazily filled 7-bit RGB lookup table. Building all
+/// A `NeuQuant` palette plus a lazily filled 7-bit RGB lookup table. Building all
 /// 2,097,152 entries up front is expensive because each one runs a nearest-colour
 /// search, while a screen recording visits only a small fraction of the RGB
 /// cube: resolve a bin the first time a frame actually contains it, then every
@@ -1148,7 +1148,7 @@ impl PaletteMap {
     }
 
     /// Returns the palette index of a colour through the LUT. A new bin takes
-    /// the nearest entry of `palette`, reserved colours included: NeuQuant's
+    /// the nearest entry of `palette`, reserved colours included: `NeuQuant`'s
     /// `index_of` still returns the entries that `reserve_color` replaced.
     fn index_rgb(&mut self, red: u8, green: u8, blue: u8) -> u8 {
         let r = (red as usize) >> GIF_LUT_SHIFT;
@@ -1215,7 +1215,7 @@ impl PaletteMap {
             let color = &self.palette[at..at + 3];
             let mut squared = 0u64;
             for (value, mapped) in pixel.iter().take(3).zip(color) {
-                let delta = *value as i32 - *mapped as i32;
+                let delta = i32::from(*value) - i32::from(*mapped);
                 squared += (delta * delta) as u64;
             }
             total += squared;
@@ -1241,7 +1241,7 @@ struct DirtyRect {
 
 impl DirtyRect {
     fn area(&self) -> u64 {
-        self.width as u64 * self.height as u64
+        u64::from(self.width) * u64::from(self.height)
     }
 }
 
@@ -1441,10 +1441,10 @@ fn encode_gif(
         encoded += 1;
     }
     let mut previous = first_scaled;
-    let full_area = width as u64 * height as u64;
+    let full_area = u64::from(width) * u64::from(height);
     // Frames whose size drifted (a display change) do not fit the fixed screen
     // and are skipped rather than corrupting the container.
-    for pending in receiver.iter() {
+    for pending in &receiver {
         let scratch = Instant::now();
         let scaled = video::prepare(&pending.image, max_width);
         t_prepare += scratch.elapsed();
@@ -1571,7 +1571,8 @@ fn write_indexed_frame(
 /// GIF dimensions are `u16`, so frames larger than 65535 pixels are skipped.
 fn fit_u16(image: &RgbaImage) -> Option<(u16, u16)> {
     let (width, height) = image.dimensions();
-    (width <= u16::MAX as u32 && height <= u16::MAX as u32).then_some((width as u16, height as u16))
+    (u16::try_from(width).is_ok() && u16::try_from(height).is_ok())
+        .then_some((width as u16, height as u16))
 }
 
 /// GIF delays are `u16` ticks of 10 ms. Sub-tick durations round up so a frame
@@ -1579,7 +1580,7 @@ fn fit_u16(image: &RgbaImage) -> Option<(u16, u16)> {
 /// the file can be parsed.
 fn duration_to_ticks(duration: Duration) -> u16 {
     let ticks = (duration.as_secs_f64() * 100.).round();
-    ticks.clamp(1., u16::MAX as f64) as u16
+    ticks.clamp(1., f64::from(u16::MAX)) as u16
 }
 
 /// Map the 1-100 quality setting onto the number of pixels used to train the
@@ -1833,7 +1834,7 @@ fn capture_loop(
     // samples sharing a time, and a resume can land a millisecond before the
     // pause clock has accumulated the whole stretch.
     let mut last_at = Duration::ZERO;
-    let animation_interval = Duration::from_secs_f64(1.0 / options.fps.max(1) as f64);
+    let animation_interval = Duration::from_secs_f64(1.0 / f64::from(options.fps.max(1)));
     let mut pushed = 0usize;
     let mut stage_stats = CaptureStageStats::default();
 
@@ -1879,7 +1880,7 @@ fn capture_loop(
     {
         let refresh = kept_windows
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(keep) = refresh {
             let recorder = live.0.as_ref().expect("recorder is active");
@@ -2440,7 +2441,11 @@ mod tests {
             Duration::from_millis(2250)
         );
         assert_eq!(
-            recording_elapsed(Some(media_origin), media_origin - warmup, paused),
+            recording_elapsed(
+                Some(media_origin),
+                media_origin.checked_sub(warmup).unwrap(),
+                paused
+            ),
             Duration::ZERO
         );
     }
@@ -2645,7 +2650,7 @@ mod tests {
             let color = &map.palette[at..at + 3];
             let mut squared = 0u64;
             for (value, mapped) in pixel.iter().take(3).zip(color) {
-                let delta = *value as i32 - *mapped as i32;
+                let delta = i32::from(*value) - i32::from(*mapped);
                 squared += (delta * delta) as u64;
             }
             total += squared;
@@ -2664,7 +2669,7 @@ mod tests {
         let mut ramp = RgbaImage::new(256, 1);
         for value in 0..256u16 {
             ramp.put_pixel(
-                value as u32,
+                u32::from(value),
                 0,
                 image::Rgba([value as u8, value as u8, value as u8, 255]),
             );
@@ -2790,7 +2795,7 @@ mod tests {
     }
 
     /// The sink must flush through its writer thread; hanging here is the same
-    /// class of freeze users hit when SnapIt awaits `Recorder::stop`.
+    /// class of freeze users hit when `SnapIt` awaits `Recorder::stop`.
     #[test]
     fn encode_finishes_without_blocking_forever() {
         let dir = tempfile::tempdir().unwrap();
@@ -2824,7 +2829,7 @@ mod tests {
             .expect("GIF encode blocked for more than 10s");
         result.expect("GIF encode failed");
         assert!(
-            output.metadata().map(|m| m.len() > 0).unwrap_or(false),
+            output.metadata().is_ok_and(|m| m.len() > 0),
             "expected a non-empty GIF at {}",
             output.display()
         );
@@ -2905,15 +2910,15 @@ mod tests {
         let mut decode = gif::DecodeOptions::new();
         decode.set_color_output(gif::ColorOutput::RGBA);
         let mut decoder = decode.read_info(file).unwrap();
-        let mut canvas = RgbaImage::new(decoder.width() as u32, decoder.height() as u32);
+        let mut canvas = RgbaImage::new(u32::from(decoder.width()), u32::from(decoder.height()));
         let mut frames = Vec::new();
         while let Some(frame) = decoder.read_next_frame().unwrap() {
             for y in 0..frame.height as usize {
                 for x in 0..frame.width as usize {
                     let at = (y * frame.width as usize + x) * 4;
                     canvas.put_pixel(
-                        frame.left as u32 + x as u32,
-                        frame.top as u32 + y as u32,
+                        u32::from(frame.left) + x as u32,
+                        u32::from(frame.top) + y as u32,
                         image::Rgba([
                             frame.buffer[at],
                             frame.buffer[at + 1],
@@ -3069,10 +3074,10 @@ mod tests {
             let until = Instant::now() + duration;
             while Instant::now() < until {
                 let mut message = MSG::default();
-                while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
                     unsafe {
-                        let _ = TranslateMessage(&message);
-                        DispatchMessageW(&message);
+                        let _ = TranslateMessage(&raw const message);
+                        DispatchMessageW(&raw const message);
                     }
                 }
                 thread::sleep(Duration::from_millis(5));

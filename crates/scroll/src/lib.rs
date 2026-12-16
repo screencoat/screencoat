@@ -218,7 +218,7 @@ impl ScrollSession {
     pub fn snapshot(&self) -> Arc<ScrollSnapshot> {
         self.snapshot
             .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
@@ -369,7 +369,10 @@ enum QueuePop {
 }
 
 fn pop_frame(queue: &(Mutex<FrameQueue>, Condvar), timeout: Duration) -> QueuePop {
-    let mut guard = queue.0.lock().unwrap_or_else(|p| p.into_inner());
+    let mut guard = queue
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(item) = guard.frames.pop_front() {
         return QueuePop::Frame {
             image: item.image,
@@ -385,7 +388,7 @@ fn pop_frame(queue: &(Mutex<FrameQueue>, Condvar), timeout: Duration) -> QueuePo
     let (mut guard, _) = queue
         .1
         .wait_timeout(guard, timeout)
-        .unwrap_or_else(|p| p.into_inner());
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(item) = guard.frames.pop_front() {
         QueuePop::Frame {
             image: item.image,
@@ -410,7 +413,10 @@ struct QueueStats {
 }
 
 fn queue_stats(queue: &(Mutex<FrameQueue>, Condvar)) -> QueueStats {
-    let guard = queue.0.lock().unwrap_or_else(|p| p.into_inner());
+    let guard = queue
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     QueueStats {
         len: guard.frames.len(),
         capacity: guard.capacity,
@@ -446,7 +452,11 @@ struct GrabGuard {
 impl GrabGuard {
     fn stop_and_join(&mut self) {
         {
-            let mut guard = self.queue.0.lock().unwrap_or_else(|p| p.into_inner());
+            let mut guard = self
+                .queue
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.stop = true;
             self.queue.1.notify_all();
         }
@@ -499,7 +509,11 @@ struct PulseGuard {
 impl PulseGuard {
     fn stop_and_join(&mut self) {
         {
-            let mut guard = self.state.0.lock().unwrap_or_else(|p| p.into_inner());
+            let mut guard = self
+                .state
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.stop = true;
             guard.enabled = false;
             self.state.1.notify_all();
@@ -529,7 +543,10 @@ fn sync_pulser(
     } else {
         auto.direction
     };
-    let mut guard = pulse_state.0.lock().unwrap_or_else(|p| p.into_inner());
+    let mut guard = pulse_state
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.enabled = auto.enabled;
     guard.direction = direction;
     guard.anchor = auto.anchor;
@@ -776,7 +793,10 @@ fn capture_loop(
                 }
                 Err(err) => {
                     let _ = grab_ready_tx.send(Err(format!("{err:#}")));
-                    let mut guard = grab_queue.0.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut guard = grab_queue
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     guard.disconnected = true;
                     grab_queue.1.notify_all();
                     return;
@@ -785,7 +805,12 @@ fn capture_loop(
             let mut last_grid: Option<[u32; 64]> = None;
             let mut last_image: Option<Arc<stitch::PooledImage>> = None;
             loop {
-                if grab_queue.0.lock().unwrap_or_else(|p| p.into_inner()).stop {
+                if grab_queue
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .stop
+                {
                     break;
                 }
                 match live.recv_timeout(Duration::from_millis(8)) {
@@ -815,7 +840,10 @@ fn capture_loop(
                         ));
                         last_grid = Some(grid);
                         last_image = Some(shared.clone());
-                        let mut guard = grab_queue.0.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut guard = grab_queue
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         if guard.stop {
                             break;
                         }
@@ -824,7 +852,10 @@ fn capture_loop(
                     }
                     LiveFrameWait::Timeout => {}
                     LiveFrameWait::Disconnected => {
-                        let mut guard = grab_queue.0.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut guard = grab_queue
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         guard.disconnected = true;
                         grab_queue.1.notify_all();
                         break;
@@ -975,15 +1006,20 @@ fn capture_loop(
                 let mut last_pause_until = Instant::now();
                 loop {
                     let snapshot_cfg = {
-                        let mut guard = pulse_state.0.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut guard = pulse_state
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         loop {
                             if guard.stop {
                                 return;
                             }
                             if !guard.enabled {
                                 was_enabled = false;
-                                guard =
-                                    pulse_state.1.wait(guard).unwrap_or_else(|p| p.into_inner());
+                                guard = pulse_state
+                                    .1
+                                    .wait(guard)
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                                 continue;
                             }
                             let now = Instant::now();
@@ -1009,7 +1045,7 @@ fn capture_loop(
                             let (next_guard, _) = pulse_state
                                 .1
                                 .wait_timeout(guard, due.saturating_duration_since(now))
-                                .unwrap_or_else(|p| p.into_inner());
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                             guard = next_guard;
                         }
                     };
@@ -1030,7 +1066,10 @@ fn capture_loop(
                     let now = Instant::now();
                     if now >= grace_until && scroller::user_intervened(anchor) {
                         pulse_intervened.store(true, Ordering::Relaxed);
-                        let mut guard = pulse_state.0.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut guard = pulse_state
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         guard.enabled = false;
                         continue;
                     }
@@ -1042,7 +1081,10 @@ fn capture_loop(
                         eff_win_notches,
                     ) {
                         pulse_failed.store(true, Ordering::Relaxed);
-                        let mut guard = pulse_state.0.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut guard = pulse_state
+                            .0
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         guard.enabled = false;
                         continue;
                     }

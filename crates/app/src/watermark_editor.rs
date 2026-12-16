@@ -728,10 +728,10 @@ impl WatermarkEditor {
             0.0,
             0.0,
             0.0,
-            preset.margin_x as f64,
-            preset.margin_y as f64,
-            preset.tile_spacing_x as f64,
-            preset.tile_spacing_y as f64,
+            f64::from(preset.margin_x),
+            f64::from(preset.margin_y),
+            f64::from(preset.tile_spacing_x),
+            f64::from(preset.tile_spacing_y),
         ];
         let number_inputs = std::array::from_fn(|index| {
             let field = NUMBER_FIELDS[index];
@@ -1101,11 +1101,11 @@ impl WatermarkEditor {
             }
 
             let numbers = [
-                element.text.font_size as f64,
-                element.image.width as f64,
-                element.x as f64,
-                element.y as f64,
-                element.text.stroke_width as f64,
+                f64::from(element.text.font_size),
+                f64::from(element.image.width),
+                f64::from(element.x),
+                f64::from(element.y),
+                f64::from(element.text.stroke_width),
             ];
             for (index, value) in numbers.into_iter().enumerate() {
                 if (self.shown_numbers[index] - value).abs() > 0.001 {
@@ -1126,10 +1126,10 @@ impl WatermarkEditor {
             }
         }
         let layout_numbers = [
-            (5, self.preset.margin_x as f64),
-            (6, self.preset.margin_y as f64),
-            (7, self.preset.tile_spacing_x as f64),
-            (8, self.preset.tile_spacing_y as f64),
+            (5, f64::from(self.preset.margin_x)),
+            (6, f64::from(self.preset.margin_y)),
+            (7, f64::from(self.preset.tile_spacing_x)),
+            (8, f64::from(self.preset.tile_spacing_y)),
         ];
         for (index, value) in layout_numbers {
             if (self.shown_numbers[index] - value).abs() > 0.001 {
@@ -1330,7 +1330,7 @@ impl WatermarkEditor {
                 SliderField::Scale => self.preset.scale = value.clamp(0.1, 8.0),
                 SliderField::Opacity => element.opacity = value.clamp(0.0, 1.0),
                 SliderField::BackgroundOpacity => {
-                    element.text.background_opacity = value.clamp(0.0, 1.0)
+                    element.text.background_opacity = value.clamp(0.0, 1.0);
                 }
                 SliderField::CornerRadius => element.image.corner_radius = value.clamp(0.0, 50.0),
             }
@@ -2067,7 +2067,7 @@ impl WatermarkEditor {
         cx.stop_propagation();
     }
 
-    /// Trackpad pinch (macOS `magnifyWithEvent:`, Windows DirectManipulation).
+    /// Trackpad pinch (macOS `magnifyWithEvent:`, Windows `DirectManipulation`).
     /// `delta` is a relative step: 0.1 means 10 % larger.
     fn on_canvas_pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         // The camera is locked while an element is being dragged.
@@ -2801,7 +2801,7 @@ impl WatermarkEditor {
         let error = self.preview_error.clone();
         let preview_layout = self.preview_layout.clone();
         let selected_id = self.selected_id.clone();
-        let drag_camera = self.gesture.as_ref().map(|g| g.locked_camera());
+        let drag_camera = self.gesture.as_ref().map(CanvasGesture::locked_camera);
         let zoom_override = self.zoom_override;
         let stamp_scale = self.preset.scale;
         let show_stamp_outline =
@@ -2874,7 +2874,7 @@ impl WatermarkEditor {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, window, cx| {
+                    move |bounds, (), window, cx| {
                         let (light, dark) =
                             checkerboard_colors(cx.theme().background, cx.theme().foreground);
                         window.paint_quad(fill(bounds, light));
@@ -2963,7 +2963,7 @@ impl WatermarkEditor {
                             .child(
                                 canvas(
                                     |_, _, _| (),
-                                    move |canvas_bounds, _, window, _| {
+                                    move |canvas_bounds, (), window, _| {
                                         let stamp_origin = point(
                                             canvas_bounds.origin.x + px(rel_x),
                                             canvas_bounds.origin.y + px(rel_y),
@@ -3794,14 +3794,15 @@ pub(crate) fn open_window(
     let preset = template_id
         .as_ref()
         .and_then(|id| watermark.templates.get(id))
-        .map(|template| template.preset.clone())
-        .unwrap_or(initial_preset);
+        .map_or(initial_preset, |template| template.preset.clone());
 
     let fallback_name = template_id
         .as_deref()
         .and_then(|id| watermark.templates.get(id))
-        .map(|template| template.name.clone())
-        .unwrap_or_else(|| watermark.unique_template_name("Watermark"));
+        .map_or_else(
+            || watermark.unique_template_name("Watermark"),
+            |template| template.name.clone(),
+        );
 
     let window_size = size(px(1080.), px(700.));
     let min_size = size(px(860.), px(580.));
@@ -3958,10 +3959,7 @@ fn initial_image_width(natural_width: u32) -> f32 {
     }
 }
 
-fn build_stamp_preview(
-    preset: &WatermarkPreset,
-    image_dir: &Path,
-) -> Result<StampPreview, String> {
+fn build_stamp_preview(preset: &WatermarkPreset, image_dir: &Path) -> Result<StampPreview, String> {
     if preset.elements.is_empty() {
         return Err(t!("settings.watermark.elements.required").to_string());
     }
@@ -4142,19 +4140,19 @@ fn apply_align_op(elements: &mut [WatermarkElement], sizes: &[(f32, f32)], op: A
             }
         }
         AlignOp::CenterH => {
-            let cx = (min_x + max_right) * 0.5;
+            let cx = f32::midpoint(min_x, max_right);
             for (el, (w, _)) in elements.iter_mut().zip(sizes) {
                 el.x = (cx - w * 0.5).round();
             }
         }
         AlignOp::CenterV => {
-            let cy = (min_y + max_bottom) * 0.5;
+            let cy = f32::midpoint(min_y, max_bottom);
             for (el, (_, h)) in elements.iter_mut().zip(sizes) {
                 el.y = (cy - h * 0.5).round();
             }
         }
         AlignOp::Row => {
-            let cy = (min_y + max_bottom) * 0.5;
+            let cy = f32::midpoint(min_y, max_bottom);
             let mut order: Vec<usize> = (0..elements.len()).collect();
             order.sort_by(|&a, &b| elements[a].x.total_cmp(&elements[b].x));
             let mut cursor_x = min_x;
@@ -4166,7 +4164,7 @@ fn apply_align_op(elements: &mut [WatermarkElement], sizes: &[(f32, f32)], op: A
             }
         }
         AlignOp::Column => {
-            let cx = (min_x + max_right) * 0.5;
+            let cx = f32::midpoint(min_x, max_right);
             let mut order: Vec<usize> = (0..elements.len()).collect();
             order.sort_by(|&a, &b| elements[a].y.total_cmp(&elements[b].y));
             let mut cursor_y = min_y;
@@ -4431,7 +4429,7 @@ mod tests {
         assets.cleanup(&BTreeSet::from(["used.png".into()]));
         assert!(directory.join("used.png").exists());
         assert!(!directory.join("unused.png").exists());
-        assert!(assets.names.is_empty());
+        assert_eq!(assets.names, [] as [String; 0]);
         drop(assets);
         assert!(directory.join("used.png").exists());
         let _ = std::fs::remove_dir_all(&directory);
@@ -4457,9 +4455,7 @@ mod tests {
         }
         let image_preset = |name: &str| {
             let mut preset = WatermarkPreset::default();
-            preset.elements = vec![WatermarkElement::new_image(
-                "image", name, 120.0,
-            )];
+            preset.elements = vec![WatermarkElement::new_image("image", name, 120.0)];
             preset
         };
         let preset = image_preset("replacement.png");

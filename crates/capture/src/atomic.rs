@@ -22,9 +22,9 @@ pub fn atomic_write(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()
     {
         let mut buffered = BufWriter::new(temporary.file());
         let result = write(&mut buffered)
-            .and_then(|_| buffered.flush().context("failed to flush temporary file"));
+            .and_then(|()| buffered.flush().context("failed to flush temporary file"));
         drop(buffered);
-        let result = result.and_then(|_| {
+        let result = result.and_then(|()| {
             temporary
                 .file()
                 .sync_all()
@@ -276,6 +276,6 @@ mod tests {
         assert_eq!(first.parent(), Some(dir.path()));
         std::fs::remove_file(first).unwrap();
         std::fs::remove_file(second).unwrap();
-        assert!(entries(dir.path()).is_empty());
+        assert_eq!(entries(dir.path()), [] as [PathBuf; 0]);
     }
 }

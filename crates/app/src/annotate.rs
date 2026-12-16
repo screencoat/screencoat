@@ -668,8 +668,8 @@ impl Layer {
 
     pub fn from_shapes(defaults: AnnotationConfig, shapes: Arc<Vec<Shape>>) -> Self {
         Self {
-            defaults,
             shapes,
+            defaults,
             ..Self::default()
         }
     }
@@ -907,8 +907,7 @@ impl Layer {
         }
         self.selected
             .and_then(|ix| self.shapes.get(ix))
-            .map(Shape::handles)
-            .unwrap_or_else(Handles::new)
+            .map_or_else(Handles::new, Shape::handles)
     }
 
     /// Start moving the picked shape, or the shape under the pointer. Handles
@@ -966,35 +965,32 @@ impl Layer {
         if index >= self.shapes.len() {
             return false;
         }
-        match shift.handle {
-            Some(handle) => {
-                let x = x.clamp(0.0, viewport[0]);
-                let y = y.clamp(0.0, viewport[1]);
-                let mut shape = shift.original.clone();
-                shape.drag_handle(handle, x, y);
-                Arc::make_mut(&mut self.shapes)[index] = shape;
-                shift.moved = true;
-                true
+        if let Some(handle) = shift.handle {
+            let x = x.clamp(0.0, viewport[0]);
+            let y = y.clamp(0.0, viewport[1]);
+            let mut shape = shift.original.clone();
+            shape.drag_handle(handle, x, y);
+            Arc::make_mut(&mut self.shapes)[index] = shape;
+            shift.moved = true;
+            true
+        } else {
+            let (ex, ey, ew, eh) = shift.original.extents();
+            let dx = clamp_shift(x - shift.origin[0], ex, viewport[0] - ew);
+            let dy = clamp_shift(y - shift.origin[1], ey, viewport[1] - eh);
+            // The clamp pins the shape at the edge: past that point every
+            // pointer move yields the offset already applied.
+            if dx == shift.applied[0] && dy == shift.applied[1] {
+                return false;
             }
-            None => {
-                let (ex, ey, ew, eh) = shift.original.extents();
-                let dx = clamp_shift(x - shift.origin[0], ex, viewport[0] - ew);
-                let dy = clamp_shift(y - shift.origin[1], ey, viewport[1] - eh);
-                // The clamp pins the shape at the edge: past that point every
-                // pointer move yields the offset already applied.
-                if dx == shift.applied[0] && dy == shift.applied[1] {
-                    return false;
-                }
-                shift.applied = [dx, dy];
-                rebuild_shifted(
-                    &mut Arc::make_mut(&mut self.shapes)[index],
-                    &shift.original,
-                    dx,
-                    dy,
-                );
-                shift.moved = true;
-                true
-            }
+            shift.applied = [dx, dy];
+            rebuild_shifted(
+                &mut Arc::make_mut(&mut self.shapes)[index],
+                &shift.original,
+                dx,
+                dy,
+            );
+            shift.moved = true;
+            true
         }
     }
 
@@ -1098,33 +1094,33 @@ impl Layer {
                     from: p,
                     to: p,
                     style,
-                })
+                });
             }
             Tool::Arrow => {
                 self.draft = Some(Shape::Arrow {
                     from: p,
                     to: p,
                     style,
-                })
+                });
             }
             Tool::Line => {
                 self.draft = Some(Shape::Line {
                     from: p,
                     to: p,
                     style,
-                })
+                });
             }
             Tool::Pen => {
                 self.draft = Some(Shape::Pen {
                     points: vec![p],
                     style,
-                })
+                });
             }
             Tool::Highlighter => {
                 self.draft = Some(Shape::Highlight {
                     points: vec![p],
                     style,
-                })
+                });
             }
             // The host draws laser trails itself; they never enter the layer.
             Tool::Laser => {}
@@ -1133,7 +1129,7 @@ impl Layer {
                     from: p,
                     to: p,
                     style,
-                })
+                });
             }
             Tool::Text => {
                 self.draft = Some(Shape::Text {
@@ -1471,22 +1467,22 @@ pub fn bake(image: &mut RgbaImage, shapes: &[Shape], scale: f32) {
             }
             Shape::Rect { from, to, style } => stroke_rect(&mut pixmap, *from, *to, scale, *style),
             Shape::Arrow { from, to, style } => {
-                stroke_arrow(&mut pixmap, *from, *to, scale, *style)
+                stroke_arrow(&mut pixmap, *from, *to, scale, *style);
             }
             // A straight line is a two-point pen stroke: same round caps and
             // width handling in both the baked and the live renderers.
             Shape::Line { from, to, style } => {
-                stroke_pen(&mut pixmap, &[*from, *to], scale, *style)
+                stroke_pen(&mut pixmap, &[*from, *to], scale, *style);
             }
             Shape::Pen { points, style } => stroke_pen(&mut pixmap, points, scale, *style),
             Shape::Highlight { points, style } => {
-                stroke_pen_alpha(&mut pixmap, points, scale, *style, HIGHLIGHT_ALPHA)
+                stroke_pen_alpha(&mut pixmap, points, scale, *style, HIGHLIGHT_ALPHA);
             }
             Shape::Text { at, text, style } => {
-                draw_text(&mut pixmap, *at, text, scale, style.size, rgba(style.color))
+                draw_text(&mut pixmap, *at, text, scale, style.size, rgba(style.color));
             }
             Shape::Step { at, number, style } => {
-                draw_step(&mut pixmap, *at, *number, scale, style.size, style.color)
+                draw_step(&mut pixmap, *at, *number, scale, style.size, style.color);
             }
         }
     }
@@ -1541,7 +1537,7 @@ pub(crate) fn bake_strip(
             continue;
         };
         let (_, y, _, height) = scaled_aabb(*from, *to, scale);
-        let block = ((style.size * scale).round().max(2.0) as u32) as i64;
+        let block = i64::from((style.size * scale).round().max(2.0) as u32);
         let origin = i64::from(y);
         let region_start = origin.max(0);
         let region_end = (origin + i64::from(height)).clamp(0, i64::from(source.height()));
@@ -1573,11 +1569,7 @@ pub(crate) fn bake_strip(
 }
 
 /// Bake annotations into linear HDR samples without an 8-bit intermediate.
-pub fn bake_hdr(
-    image: HdrImage,
-    shapes: &[Shape],
-    scale: f32,
-) -> Result<HdrImage, String> {
+pub fn bake_hdr(image: HdrImage, shapes: &[Shape], scale: f32) -> Result<HdrImage, String> {
     if shapes.is_empty() {
         return Ok(image);
     }
@@ -1643,13 +1635,13 @@ pub fn bake_hdr(
             Shape::Line { from, to, style } => stroke_pen(&mut layer, &[*from, *to], scale, *style),
             Shape::Pen { points, style } => stroke_pen(&mut layer, points, scale, *style),
             Shape::Highlight { points, style } => {
-                stroke_pen_alpha(&mut layer, points, scale, *style, HIGHLIGHT_ALPHA)
+                stroke_pen_alpha(&mut layer, points, scale, *style, HIGHLIGHT_ALPHA);
             }
             Shape::Text { at, text, style } => {
-                draw_text(&mut layer, *at, text, scale, style.size, rgba(style.color))
+                draw_text(&mut layer, *at, text, scale, style.size, rgba(style.color));
             }
             Shape::Step { at, number, style } => {
-                draw_step(&mut layer, *at, *number, scale, style.size, style.color)
+                draw_step(&mut layer, *at, *number, scale, style.size, style.color);
             }
             Shape::Mosaic { .. } => unreachable!(),
         }
@@ -2363,9 +2355,9 @@ fn paint_gpui_mosaic_zoomed(
         window.paint_quad(fill(
             bounds,
             gpui_kit::Rgba {
-                r: block.color[0] as f32 / 255.0,
-                g: block.color[1] as f32 / 255.0,
-                b: block.color[2] as f32 / 255.0,
+                r: f32::from(block.color[0]) / 255.0,
+                g: f32::from(block.color[1]) / 255.0,
+                b: f32::from(block.color[2]) / 255.0,
                 a: 1.0,
             },
         ));
@@ -2754,8 +2746,8 @@ fn stamp_fontdue(
     if glyphs.is_empty() || !min_x.is_finite() {
         return;
     }
-    let x_offset = at[0] - (min_x + max_x) / 2.0;
-    let baseline = at[1] - (min_y + max_y) / 2.0;
+    let x_offset = at[0] - f32::midpoint(min_x, max_x);
+    let baseline = at[1] - f32::midpoint(min_y, max_y);
     for (metrics, bitmap, glyph_x) in glyphs {
         let gx = x_offset + glyph_x + metrics.xmin as f32;
         let gy = baseline - metrics.height as f32 - metrics.ymin as f32;
@@ -2876,15 +2868,15 @@ fn put_opaque(pixmap: &mut Pixmap, x: i32, y: i32, color: [u8; 4]) {
 }
 
 fn blend_over(dest: &mut [u8], src: [u8; 4], cover: u8) {
-    let a = src[3] as u16 * cover as u16 / 255;
+    let a = u16::from(src[3]) * u16::from(cover) / 255;
     if a == 0 {
         return;
     }
     let ia = 255 - a;
-    dest[0] = ((src[0] as u16 * a + dest[0] as u16 * ia) / 255) as u8;
-    dest[1] = ((src[1] as u16 * a + dest[1] as u16 * ia) / 255) as u8;
-    dest[2] = ((src[2] as u16 * a + dest[2] as u16 * ia) / 255) as u8;
-    dest[3] = (a + dest[3] as u16 * ia / 255) as u8;
+    dest[0] = ((u16::from(src[0]) * a + u16::from(dest[0]) * ia) / 255) as u8;
+    dest[1] = ((u16::from(src[1]) * a + u16::from(dest[1]) * ia) / 255) as u8;
+    dest[2] = ((u16::from(src[2]) * a + u16::from(dest[2]) * ia) / 255) as u8;
+    dest[3] = (a + u16::from(dest[3]) * ia / 255) as u8;
 }
 
 fn pixelate(data: &mut [u8], width: u32, height: u32, region: (i32, i32, u32, u32), block: u32) {
@@ -2928,10 +2920,10 @@ fn average_buf(data: &[u8], width: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> [
     for y in y0..y1 {
         for x in x0..x1 {
             let i = ((y as u32 * width + x as u32) * 4) as usize;
-            sum[0] += data[i] as u64;
-            sum[1] += data[i + 1] as u64;
-            sum[2] += data[i + 2] as u64;
-            sum[3] += data[i + 3] as u64;
+            sum[0] += u64::from(data[i]);
+            sum[1] += u64::from(data[i + 1]);
+            sum[2] += u64::from(data[i + 2]);
+            sum[3] += u64::from(data[i + 3]);
             n += 1;
         }
     }
@@ -2958,10 +2950,10 @@ fn average_rgba(image: &RgbaImage, x0: i32, y0: i32, x1: i32, y1: i32) -> [u8; 4
     for y in y0..y1 {
         for x in x0..x1 {
             let p = image.get_pixel(x as u32, y as u32).0;
-            sum[0] += p[0] as u64;
-            sum[1] += p[1] as u64;
-            sum[2] += p[2] as u64;
-            sum[3] += p[3] as u64;
+            sum[0] += u64::from(p[0]);
+            sum[1] += u64::from(p[1]);
+            sum[2] += u64::from(p[2]);
+            sum[3] += u64::from(p[3]);
             n += 1;
         }
     }
@@ -2982,9 +2974,9 @@ fn pixmap_from_rgba(image: &RgbaImage) -> Option<Pixmap> {
     for px in data.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a != 255 {
-            px[0] = ((px[0] as u16 * a as u16) / 255) as u8;
-            px[1] = ((px[1] as u16 * a as u16) / 255) as u8;
-            px[2] = ((px[2] as u16 * a as u16) / 255) as u8;
+            px[0] = ((u16::from(px[0]) * u16::from(a)) / 255) as u8;
+            px[1] = ((u16::from(px[1]) * u16::from(a)) / 255) as u8;
+            px[2] = ((u16::from(px[2]) * u16::from(a)) / 255) as u8;
         }
     }
     Pixmap::from_vec(data, size)
@@ -2997,9 +2989,9 @@ fn rgba_from_pixmap(pixmap: Pixmap) -> Option<RgbaImage> {
     for px in data.as_chunks_mut::<4>().0 {
         let a = px[3];
         if a > 0 && a < 255 {
-            px[0] = ((px[0] as u16 * 255 + a as u16 / 2) / a as u16) as u8;
-            px[1] = ((px[1] as u16 * 255 + a as u16 / 2) / a as u16) as u8;
-            px[2] = ((px[2] as u16 * 255 + a as u16 / 2) / a as u16) as u8;
+            px[0] = ((u16::from(px[0]) * 255 + u16::from(a) / 2) / u16::from(a)) as u8;
+            px[1] = ((u16::from(px[1]) * 255 + u16::from(a) / 2) / u16::from(a)) as u8;
+            px[2] = ((u16::from(px[2]) * 255 + u16::from(a) / 2) / u16::from(a)) as u8;
         }
     }
     RgbaImage::from_raw(width, height, data)
@@ -4673,9 +4665,7 @@ mod tests {
 
     #[test]
     fn clipped_mosaic_blocks_match_the_same_full_frame_blocks() {
-        let source = RgbaImage::from_fn(16, 16, |x, y| {
-            Rgba([x as u8 * 16, y as u8 * 16, 0, 255])
-        });
+        let source = RgbaImage::from_fn(16, 16, |x, y| Rgba([x as u8 * 16, y as u8 * 16, 0, 255]));
         let from = [2.0, 2.0];
         let to = [12.0, 12.0];
         let full = mosaic_blocks(

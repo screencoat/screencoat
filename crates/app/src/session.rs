@@ -44,7 +44,7 @@ impl CapturedFrame {
 
 /// Freeze every monitor. BGRA conversion happens before overlay windows map.
 /// `hdr` comes from [`snapit_capture::hdr_candidates`], which needs the main
-/// thread (AppKit). `keep` are the live drawing canvases' window numbers.
+/// thread (`AppKit`). `keep` are the live drawing canvases' window numbers.
 pub fn capture_shots(hdr: &[u32], keep: &[u32]) -> Result<Vec<Screenshot>> {
     snapit_capture::capture_all(hdr, keep)
 }
@@ -76,8 +76,7 @@ fn rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
         return;
     }
     let threads = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
+        .map_or(4, std::num::NonZeroUsize::get)
         .clamp(2, 8);
     let chunk_bytes = src.len().div_ceil(threads * 4) * 4;
     std::thread::scope(|scope| {
@@ -292,17 +291,19 @@ impl SessionFrame {
 fn sample_block(image: &RgbaImage, x: i64, y: i64, side: u32) -> ColorSample {
     let (width, height) = image.dimensions();
     let raw = image.as_raw();
-    let half = (side / 2) as i64;
+    let half = i64::from(side / 2);
     let mut cells = Vec::with_capacity((side * side) as usize);
-    for row in 0..side as i64 {
-        for col in 0..side as i64 {
-            let px = (x - half + col).clamp(0, width as i64 - 1) as usize;
-            let py = (y - half + row).clamp(0, height as i64 - 1) as usize;
+    for row in 0..i64::from(side) {
+        for col in 0..i64::from(side) {
+            let px = (x - half + col).clamp(0, i64::from(width) - 1) as usize;
+            let py = (y - half + row).clamp(0, i64::from(height) - 1) as usize;
             let at = (py * width as usize + px) * 4;
-            cells.push(((raw[at] as u32) << 16) | ((raw[at + 1] as u32) << 8) | raw[at + 2] as u32);
+            cells.push(
+                (u32::from(raw[at]) << 16) | (u32::from(raw[at + 1]) << 8) | u32::from(raw[at + 2]),
+            );
         }
     }
-    let center = cells[(half * side as i64 + half) as usize];
+    let center = cells[(half * i64::from(side) + half) as usize];
     ColorSample { cells, center }
 }
 
@@ -1554,7 +1555,7 @@ impl CaptureSession {
                     .await;
                 session
                     .update(cx, |session, cx| {
-                        session.finish_element_query(pending, elements, cx)
+                        session.finish_element_query(pending, elements, cx);
                     })
                     .ok();
             })
@@ -1643,10 +1644,10 @@ impl CaptureSession {
         });
         // A new window starts a fresh dial, so the next scroll widens the
         // preview whichever way it turns.
-        if !self
+        if self
             .hover
             .as_ref()
-            .is_some_and(|hover| hover.window_id == window_id)
+            .is_none_or(|hover| hover.window_id != window_id)
         {
             self.hover_scroll = None;
             self.hover_wheel_at = None;
@@ -1687,10 +1688,10 @@ impl CaptureSession {
     /// level changes are paced so trackpad momentum cannot skip the chain;
     /// reversals stay immediate. Returns true when the hover handled the scroll.
     pub fn cycle_hover(&mut self, frame_ix: usize, delta: f32, cx: &mut Context<Self>) -> bool {
-        if !self
+        if self
             .hover
             .as_ref()
-            .is_some_and(|hover| hover.frame_ix == frame_ix)
+            .is_none_or(|hover| hover.frame_ix != frame_ix)
         {
             return false;
         }
@@ -2087,10 +2088,10 @@ impl CaptureSession {
         let result = frame.frame.shot.crop_hdr(region);
         log::info!(
             "HDR export: crop region={region:?} -> {}",
-            result
-                .as_ref()
-                .map(|hdr| format!("{}x{}", hdr.width(), hdr.height()))
-                .unwrap_or_else(|| "no HDR frame in this shot".into())
+            result.as_ref().map_or_else(
+                || "no HDR frame in this shot".into(),
+                |hdr| format!("{}x{}", hdr.width(), hdr.height())
+            )
         );
         result
     }

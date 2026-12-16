@@ -203,7 +203,7 @@ pub fn from_keystroke(stroke: &Keystroke) -> Result<String, String> {
     if key.len() == 1
         && let Some(ix) = SHIFTED_SYMBOLS.find(&key)
     {
-        key = PLAIN_SYMBOLS[ix..ix + 1].to_string();
+        key = PLAIN_SYMBOLS[ix..=ix].to_string();
         held.shift = true;
     }
     if !(held.control || held.alt || held.shift || held.platform) {
@@ -260,7 +260,7 @@ pub fn init(cx: &mut App, notify_on_failure: bool) {
                 // Defer: `open_panel` renders its window immediately.
                 cx.defer(|cx| {
                     Controller::global(cx).update(cx, |controller, cx| {
-                        controller.open_panel(Panel::Settings, cx)
+                        controller.open_panel(Panel::Settings, cx);
                     });
                 });
             }
@@ -310,7 +310,7 @@ pub fn sync(hotkeys: &Hotkeys, cx: &mut App) {
                 }
                 Err(err) => Some(t!("hotkey.error.registration", err = err).into()),
             },
-            Ok(Some(_)) | Ok(None) => None,
+            Ok(Some(_) | None) => None,
             Err(err) => Some(err),
         };
         if let Some(err) = &service.errors[ix] {
@@ -358,11 +358,10 @@ pub fn unavailable_reason(cx: &App) -> Option<String> {
     if is_available(cx) {
         return None;
     }
-    Some(
-        cx.try_global::<HotkeyInitError>()
-            .map(|error| error.0.clone())
-            .unwrap_or_else(|| t!("settings.hotkey.unavailable").to_string()),
-    )
+    Some(cx.try_global::<HotkeyInitError>().map_or_else(
+        || t!("settings.hotkey.unavailable").to_string(),
+        |error| error.0.clone(),
+    ))
 }
 
 #[cfg(test)]
@@ -447,7 +446,7 @@ mod tests {
             assert_eq!(shown("Ctrl+Alt+Left"), ["Ctrl", "Alt", "Left"]);
         }
         assert_eq!(shown("Alt+PageUp").last().unwrap(), "Page Up");
-        assert!(shown("   ").is_empty());
+        assert_eq!(shown("   "), [] as [String; 0]);
     }
 
     #[test]

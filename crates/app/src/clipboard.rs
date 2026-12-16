@@ -40,7 +40,7 @@ pub(crate) fn cleanup_clipboard_files(dir: &Path) {
 }
 
 fn cleanup_clipboard_files_at(dir: &Path, now: std::time::SystemTime) {
-    const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+    const MAX_AGE: std::time::Duration = std::time::Duration::from_hours(168);
 
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -181,14 +181,14 @@ fn copy_file_reference_windows(path: &Path) -> anyhow::Result<()> {
             fWide: 1,
         };
         unsafe {
-            std::ptr::write(ptr as *mut DROPFILES, dropfiles);
+            std::ptr::write(ptr.cast::<DROPFILES>(), dropfiles);
             std::ptr::copy_nonoverlapping(
                 names.as_ptr(),
-                (ptr as *mut u8).add(header) as *mut u16,
+                ptr.cast::<u8>().add(header).cast::<u16>(),
                 names.len(),
             );
             GlobalUnlock(mem);
-            if SetClipboardData(CF_HDROP as u32, mem).is_null() {
+            if SetClipboardData(u32::from(CF_HDROP), mem).is_null() {
                 GlobalFree(mem);
                 anyhow::bail!("SetClipboardData(CF_HDROP) failed");
             }
@@ -266,15 +266,11 @@ mod tests {
     #[test]
     fn startup_keeps_newest_clipboard_file_and_recent_other_instance_files() {
         let dir = test_dir();
-        let expired = file_with_age(
-            &dir,
-            "snapit-copy-1-1-0.png",
-            Duration::from_secs(30 * 86400),
-        );
+        let expired = file_with_age(&dir, "snapit-copy-1-1-0.png", Duration::from_hours(720));
         let newest = file_with_age(&dir, "snapit-copy-2-2-0.png", Duration::from_secs(60));
         let other_instance =
             file_with_age(&dir, "snapit-copy-99-3-0.png", Duration::from_secs(120));
-        let unmanaged = file_with_age(&dir, "other.png", Duration::from_secs(30 * 86400));
+        let unmanaged = file_with_age(&dir, "other.png", Duration::from_hours(720));
 
         cleanup_clipboard_files_at(&dir, test_now());
 
@@ -294,8 +290,8 @@ mod tests {
     #[test]
     fn age_cleanup_keeps_the_newest_file_even_when_it_is_expired() {
         let dir = test_dir();
-        let expired = file_with_age(&dir, "snapit-copy-1.png", Duration::from_secs(30 * 86400));
-        let newest = file_with_age(&dir, "snapit-copy-2.png", Duration::from_secs(10 * 86400));
+        let expired = file_with_age(&dir, "snapit-copy-1.png", Duration::from_hours(720));
+        let newest = file_with_age(&dir, "snapit-copy-2.png", Duration::from_hours(240));
 
         cleanup_clipboard_files_at(&dir, test_now());
 

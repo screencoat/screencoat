@@ -95,12 +95,12 @@ pub fn pre_place(window: &mut Window, cx: &mut App) {
     macos_window::pre_place(window, cx, level::OVERLAY);
 }
 
-/// Physical state of the Control key, read straight from AppKit rather than
+/// Physical state of the Control key, read straight from `AppKit` rather than
 /// from an event. GPUI rewrites ctrl+left mouse down/up into right mouse
 /// down/up (and clears `control` from the event's modifiers), so a selection
 /// drag started while a Ctrl-based hotkey is still held arrives here as a
 /// right click. `window.modifiers()` is fed from that rewritten event and is
-/// therefore unusable for this check; the live NSEvent flags are not.
+/// therefore unusable for this check; the live `NSEvent` flags are not.
 /// Only the macOS right-click paths call it, so it exists only on macOS.
 #[cfg(target_os = "macos")]
 fn control_key_held() -> bool {
@@ -300,7 +300,7 @@ impl OverlayView {
                 StyleEvent::Color(color) => {
                     if let Some(controller) = this.scroll_controller() {
                         controller.update(cx, |controller, cx| {
-                            controller.set_scroll_annotation_color(color, cx)
+                            controller.set_scroll_annotation_color(color, cx);
                         });
                     } else {
                         this.session
@@ -310,7 +310,7 @@ impl OverlayView {
                 StyleEvent::Size(size) => {
                     if let Some(controller) = this.scroll_controller() {
                         controller.update(cx, |controller, cx| {
-                            controller.set_scroll_annotation_size(size, cx)
+                            controller.set_scroll_annotation_size(size, cx);
                         });
                     } else {
                         this.session
@@ -353,11 +353,11 @@ impl OverlayView {
         }
         if let Some(controller) = self.scroll_controller() {
             controller.update(cx, |controller, cx| {
-                controller.persist_scroll_annotation_defaults(tools, cx)
+                controller.persist_scroll_annotation_defaults(tools, cx);
             });
         } else {
             self.session.update(cx, |session, cx| {
-                session.persist_annotation_defaults(tools, cx)
+                session.persist_annotation_defaults(tools, cx);
             });
         }
     }
@@ -376,7 +376,7 @@ impl OverlayView {
     fn sync_style_controls(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (style, active_tool) = self.annotation_style(cx);
         self.style_controls.update(cx, |controls, cx| {
-            controls.sync(active_tool, style, window, cx)
+            controls.sync(active_tool, style, window, cx);
         });
     }
 
@@ -394,7 +394,7 @@ impl OverlayView {
     fn wheel_size(&mut self, delta: ScrollDelta, cx: &mut Context<Self>) {
         let (style, _) = self.annotation_style(cx);
         self.style_controls.update(cx, |controls, cx| {
-            controls.wheel_size(style.size, delta, cx)
+            controls.wheel_size(style.size, delta, cx);
         });
     }
 
@@ -566,9 +566,10 @@ impl OverlayView {
     }
 
     fn typing(&self, cx: &App) -> bool {
-        self.scroll_layer(cx)
-            .map(|layer| layer.is_typing())
-            .unwrap_or_else(|| self.session.read(cx).annotations().is_typing())
+        self.scroll_layer(cx).map_or_else(
+            || self.session.read(cx).annotations().is_typing(),
+            |layer| layer.is_typing(),
+        )
     }
 
     /// A committed region ends the pre-selection helpers: the color loupe and
@@ -652,7 +653,7 @@ impl OverlayView {
                         local[1],
                         event.click_count >= 2,
                         cx,
-                    )
+                    );
                 });
             }
             return;
@@ -669,7 +670,7 @@ impl OverlayView {
                 return;
             }
             self.session.update(cx, |session, cx| {
-                session.begin_selection(frame_ix, event.position, true, cx)
+                session.begin_selection(frame_ix, event.position, true, cx);
             });
             return;
         }
@@ -728,7 +729,7 @@ impl OverlayView {
             // pickable was already taken (and cleared) above, so this is a
             // press on empty canvas: draw with the armed tool.
             self.session.update(cx, |session, cx| {
-                session.begin_annotation(event.position, cx)
+                session.begin_annotation(event.position, cx);
             });
             return;
         }
@@ -755,7 +756,7 @@ impl OverlayView {
         self.style_bounds.set(None);
         self.style_open = false;
         self.session.update(cx, |session, cx| {
-            session.begin_selection(frame_ix, event.position, add, cx)
+            session.begin_selection(frame_ix, event.position, add, cx);
         });
     }
 
@@ -827,7 +828,7 @@ impl OverlayView {
         self.toolbar_position = Some(pos);
         if let Some(controller) = self.scroll_controller() {
             controller.update(cx, |controller, _| {
-                controller.set_scroll_bar_local_origin(pos)
+                controller.set_scroll_bar_local_origin(pos);
             });
         }
         self.toolbar_drag = Some(drag);
@@ -852,7 +853,7 @@ impl OverlayView {
                 && let Some(controller) = self.scroll_controller()
             {
                 controller.update(cx, |controller, cx| {
-                    controller.move_scroll_annotation(local[0], local[1], cx)
+                    controller.move_scroll_annotation(local[0], local[1], cx);
                 });
             }
             return;
@@ -868,7 +869,7 @@ impl OverlayView {
         if event.pressed_button != Some(MouseButton::Left) {
             self.update_hover_handle(event.position, cx);
             self.session.update(cx, |session, cx| {
-                session.set_hover(frame_ix, event.position, cx)
+                session.set_hover(frame_ix, event.position, cx);
             });
             return;
         }
@@ -880,18 +881,18 @@ impl OverlayView {
         }
         if self.session.read(cx).annotations().is_editing() {
             self.session.update(cx, |session, cx| {
-                session.drag_annotation_edit(event.position, cx)
+                session.drag_annotation_edit(event.position, cx);
             });
             return;
         }
         if self.session.read(cx).annotations().is_dragging() {
             self.session.update(cx, |session, cx| {
-                session.drag_annotation(event.position, cx)
+                session.drag_annotation(event.position, cx);
             });
             return;
         }
         self.session.update(cx, |session, cx| {
-            session.drag_to(frame_ix, event.position, cx)
+            session.drag_to(frame_ix, event.position, cx);
         });
     }
 
@@ -903,28 +904,24 @@ impl OverlayView {
         }
         if self.scroll_annotation.is_some() {
             if let Some(controller) = self.scroll_controller() {
-                controller.update(cx, |controller, cx| controller.end_scroll_annotation(cx));
+                controller.update(cx, Controller::end_scroll_annotation);
             }
             return;
         }
         if self.session.read(cx).is_resizing() {
-            self.session
-                .update(cx, |session, cx| session.end_resize(cx));
+            self.session.update(cx, CaptureSession::end_resize);
             self.update_hover_handle(event.position, cx);
             return;
         }
         if self.session.read(cx).annotations().is_editing() {
-            self.session
-                .update(cx, |session, cx| session.end_annotation_edit(cx));
+            self.session.update(cx, CaptureSession::end_annotation_edit);
             return;
         }
         if self.session.read(cx).annotations().is_dragging() {
-            self.session
-                .update(cx, |session, cx| session.end_annotation(cx));
+            self.session.update(cx, CaptureSession::end_annotation);
             return;
         }
-        self.session
-            .update(cx, |session, cx| session.end_selection(cx));
+        self.session.update(cx, CaptureSession::end_selection);
     }
 
     /// The ctrl+left rewrite is a macOS thing, so only macOS reads the event
@@ -956,8 +953,7 @@ impl OverlayView {
         self.hover_handle = None;
         self.style_open = false;
         if self.session.read(cx).selection().is_some() {
-            self.session
-                .update(cx, |session, cx| session.clear_selection(cx));
+            self.session.update(cx, CaptureSession::clear_selection);
         } else {
             self.request(SessionCommand::Cancel, cx);
         }
@@ -1038,7 +1034,7 @@ impl OverlayView {
             let stroke = &event.keystroke;
             if stroke.modifiers.control || stroke.modifiers.platform {
                 if stroke.key.as_str() == "z" {
-                    controller.update(cx, |controller, cx| controller.undo_scroll_annotation(cx));
+                    controller.update(cx, Controller::undo_scroll_annotation);
                     cx.stop_propagation();
                 }
                 return;
@@ -1049,7 +1045,7 @@ impl OverlayView {
                     && !stroke.modifiers.shift
                     && matches!(stroke.key.as_str(), "backspace" | "delete")
                 {
-                    controller.update(cx, |controller, cx| controller.delete_scroll_annotation(cx));
+                    controller.update(cx, Controller::delete_scroll_annotation);
                     cx.stop_propagation();
                 }
                 return;
@@ -1057,17 +1053,17 @@ impl OverlayView {
             let handled = match stroke.key.as_str() {
                 "backspace" | "delete" => {
                     controller.update(cx, |controller, cx| {
-                        controller.backspace_scroll_annotation(cx)
+                        controller.backspace_scroll_annotation(cx);
                     });
                     true
                 }
                 "enter" => {
-                    controller.update(cx, |controller, cx| controller.commit_scroll_annotation(cx));
+                    controller.update(cx, Controller::commit_scroll_annotation);
                     true
                 }
                 "escape" => {
                     controller.update(cx, |controller, cx| {
-                        controller.cancel_scroll_annotation_draft(cx)
+                        controller.cancel_scroll_annotation_draft(cx);
                     });
                     true
                 }
@@ -1077,7 +1073,7 @@ impl OverlayView {
                         && text.chars().all(|ch| !ch.is_control())
                     {
                         controller.update(cx, |controller, cx| {
-                            controller.insert_scroll_annotation_text(text, cx)
+                            controller.insert_scroll_annotation_text(text, cx);
                         });
                         true
                     } else {
@@ -1104,7 +1100,7 @@ impl OverlayView {
             {
                 self.style_open = false;
                 self.session
-                    .update(cx, |session, cx| session.delete_selected_annotation(cx));
+                    .update(cx, CaptureSession::delete_selected_annotation);
                 cx.stop_propagation();
             }
             return;
@@ -1115,7 +1111,7 @@ impl OverlayView {
         let handled = match stroke.key.as_str() {
             "backspace" | "delete" => {
                 self.session
-                    .update(cx, |session, cx| session.annotation_backspace(cx));
+                    .update(cx, CaptureSession::annotation_backspace);
                 true
             }
             "enter" | "escape" => false,
@@ -1171,7 +1167,7 @@ impl OverlayView {
         let cell = MAGNIFIER_CELL;
         let grid_el = canvas(
             |_, _, _| (),
-            move |bounds, _, window, _| {
+            move |bounds, (), window, _| {
                 for (ix, color) in cells.iter().enumerate() {
                     let at = point(
                         bounds.origin.x + px((ix % side) as f32 * cell),
@@ -1281,9 +1277,10 @@ impl OverlayView {
         viewport: Bounds<Pixels>,
         toolbar_size: Size<Pixels>,
     ) -> Point<Pixels> {
-        self.toolbar_position
-            .map(|pos| clamp_toolbar_origin_with_size(pos, viewport.size, toolbar_size))
-            .unwrap_or_else(|| toolbar_origin(selection, viewport, toolbar_size.height.as_f32()))
+        self.toolbar_position.map_or_else(
+            || toolbar_origin(selection, viewport, toolbar_size.height.as_f32()),
+            |pos| clamp_toolbar_origin_with_size(pos, viewport.size, toolbar_size),
+        )
     }
 
     fn render_toolbar(
@@ -1378,7 +1375,7 @@ impl OverlayView {
                     .child(
                         canvas(
                             move |bounds, _, _| toolbar_bounds.set(Some(bounds)),
-                            |_, _, _, _| (),
+                            |_, (), _, _| (),
                         )
                         .absolute()
                         .inset_0()
@@ -1434,7 +1431,7 @@ impl OverlayView {
                                         undo_overlay.update(cx, |this, cx| {
                                             this.style_open = false;
                                             this.session.update(cx, |session, cx| {
-                                                session.undo_annotations(cx)
+                                                session.undo_annotations(cx);
                                             });
                                         });
                                     },
@@ -1442,7 +1439,7 @@ impl OverlayView {
                                         clear_overlay.update(cx, |this, cx| {
                                             this.style_open = false;
                                             this.session.update(cx, |session, cx| {
-                                                session.clear_annotations(cx)
+                                                session.clear_annotations(cx);
                                             });
                                         });
                                     },
@@ -1477,7 +1474,7 @@ impl OverlayView {
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.request(SessionCommand::Record(format), cx)
+                                        this.request(SessionCommand::Record(format), cx);
                                     },
                                 ))
                             })
@@ -1491,7 +1488,7 @@ impl OverlayView {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.request(SessionCommand::Record(RecordFormat::Mp4), cx)
+                                        this.request(SessionCommand::Record(RecordFormat::Mp4), cx);
                                     },
                                 )),
                             )
@@ -1522,27 +1519,27 @@ impl OverlayView {
                                     false,
                                     move |_, _, cx| {
                                         ocr_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Recognize, cx)
+                                            this.request(SessionCommand::Recognize, cx);
                                         });
                                     },
                                     move |_, _, cx| {
                                         pin_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Pin, cx)
+                                            this.request(SessionCommand::Pin, cx);
                                         });
                                     },
                                     move |_, _, cx| {
                                         save_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Save, cx)
+                                            this.request(SessionCommand::Save, cx);
                                         });
                                     },
                                     move |_, _, cx| {
                                         cancel_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Cancel, cx)
+                                            this.request(SessionCommand::Cancel, cx);
                                         });
                                     },
                                     move |_, _, cx| {
                                         copy_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Copy, cx)
+                                            this.request(SessionCommand::Copy, cx);
                                         });
                                     },
                                 )
@@ -1556,7 +1553,7 @@ impl OverlayView {
                         delete_overlay.update(cx, |this, cx| {
                             this.style_open = false;
                             this.session
-                                .update(cx, |session, cx| session.delete_selected_annotation(cx));
+                                .update(cx, CaptureSession::delete_selected_annotation);
                         });
                     })
                 });
@@ -1586,7 +1583,7 @@ impl OverlayView {
 /// requested alpha keeps the outside uniformly dark regardless of theme;
 /// higher opacity makes the un-dimmed selection stand out more.
 fn mask_color(cx: &App) -> Hsla {
-    let alpha = (AppSettings::get(cx).capture.mask_opacity as f32 / 100.).clamp(0., 1.);
+    let alpha = (f32::from(AppSettings::get(cx).capture.mask_opacity) / 100.).clamp(0., 1.);
     gpui_kit::hsla(0., 0., 0., alpha)
 }
 
@@ -1848,7 +1845,7 @@ fn resize_handles(bounds: Bounds<Pixels>, fill: Hsla, border: Hsla) -> Vec<AnyEl
     let top = bounds.origin.y.as_f32();
     let right = left + bounds.size.width.as_f32();
     let bottom = top + bounds.size.height.as_f32();
-    let (mid_x, mid_y) = ((left + right) / 2.0, (top + bottom) / 2.0);
+    let (mid_x, mid_y) = (f32::midpoint(left, right), f32::midpoint(top, bottom));
     [
         (left, top),
         (mid_x, top),
@@ -1950,11 +1947,11 @@ impl EntityInputHandler for OverlayView {
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(controller) = self.scroll_controller() {
             controller.update(cx, |controller, cx| {
-                controller.unmark_scroll_annotation_text(cx)
+                controller.unmark_scroll_annotation_text(cx);
             });
         } else {
             self.session
-                .update(cx, |session, cx| session.annotation_unmark_text(cx));
+                .update(cx, CaptureSession::annotation_unmark_text);
         }
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -1969,11 +1966,11 @@ impl EntityInputHandler for OverlayView {
     ) {
         if let Some(controller) = self.scroll_controller() {
             controller.update(cx, |controller, cx| {
-                controller.replace_scroll_annotation_text(range_utf16, text, cx)
+                controller.replace_scroll_annotation_text(range_utf16, text, cx);
             });
         } else {
             self.session.update(cx, |session, cx| {
-                session.annotation_replace_text(range_utf16, text, cx)
+                session.annotation_replace_text(range_utf16, text, cx);
             });
         }
         window.notify_text_input_changed(&self.focus_handle);
@@ -1990,11 +1987,11 @@ impl EntityInputHandler for OverlayView {
     ) {
         if let Some(controller) = self.scroll_controller() {
             controller.update(cx, |controller, cx| {
-                controller.replace_and_mark_scroll_annotation_text(range_utf16, new_text, cx)
+                controller.replace_and_mark_scroll_annotation_text(range_utf16, new_text, cx);
             });
         } else {
             self.session.update(cx, |session, cx| {
-                session.annotation_replace_and_mark_text(range_utf16, new_text, cx)
+                session.annotation_replace_and_mark_text(range_utf16, new_text, cx);
             });
         }
         window.notify_text_input_changed(&self.focus_handle);
@@ -2189,7 +2186,7 @@ impl OverlayView {
         let on_delete = picked.then(|| -> capture_toolbar::DeleteHandler {
             let controller = controller.clone();
             Box::new(move |_, _, cx| {
-                controller.update(cx, |controller, cx| controller.delete_scroll_annotation(cx));
+                controller.update(cx, Controller::delete_scroll_annotation);
             })
         });
         let style_card = capture_toolbar::style_card(
@@ -2288,10 +2285,10 @@ impl OverlayView {
                     .is_some_and(Layer::is_typing)
                 {
                     controller.update(cx, |controller, cx| {
-                        controller.cancel_scroll_annotation_draft(cx)
+                        controller.cancel_scroll_annotation_draft(cx);
                     });
                 } else {
-                    controller.update(cx, |controller, cx| controller.finish_scroll_annotation(cx));
+                    controller.update(cx, Controller::finish_scroll_annotation);
                 }
             }))
             .on_action(cx.listener(|this, _: &ConfirmSelection, _, cx| {
@@ -2303,14 +2300,14 @@ impl OverlayView {
                     .scroll_annotations()
                     .is_some_and(Layer::is_typing)
                 {
-                    controller.update(cx, |controller, cx| controller.commit_scroll_annotation(cx));
+                    controller.update(cx, Controller::commit_scroll_annotation);
                 } else {
-                    controller.update(cx, |controller, cx| controller.finish_scroll_annotation(cx));
+                    controller.update(cx, Controller::finish_scroll_annotation);
                 }
             }))
             .on_action(cx.listener(|this, _: &UndoAnnotations, _, cx| {
                 if let Some(controller) = this.scroll_controller() {
-                    controller.update(cx, |controller, cx| controller.undo_scroll_annotation(cx));
+                    controller.update(cx, Controller::undo_scroll_annotation);
                 }
             }))
             .on_key_down(cx.listener(Self::on_annotation_key))
@@ -2339,7 +2336,7 @@ impl OverlayView {
                     .child(
                         canvas(
                             |_, _, _| (),
-                            move |bounds, _, window, cx| {
+                            move |bounds, (), window, cx| {
                                 let clip = [
                                     0.0,
                                     canvas_origin_y as f32 / canvas_scale,
@@ -2527,7 +2524,7 @@ impl Render for OverlayView {
             .track_focus(&self.focus_handle)
             .on_modifiers_changed(move |event, _, cx| {
                 collect_session.update(cx, |session, cx| {
-                    session.set_collecting(event.modifiers.shift, cx)
+                    session.set_collecting(event.modifiers.shift, cx);
                 });
             })
             .relative()
@@ -2538,7 +2535,7 @@ impl Render for OverlayView {
                 if this.typing(cx) {
                     this.style_open = false;
                     this.session
-                        .update(cx, |session, cx| session.cancel_annotation_draft(cx));
+                        .update(cx, CaptureSession::cancel_annotation_draft);
                     return;
                 }
                 // Esc exits the capture in one press; right-click still clears
@@ -2553,29 +2550,25 @@ impl Render for OverlayView {
                     cx.notify();
                     return;
                 }
-                this.request(SessionCommand::Copy, cx)
+                this.request(SessionCommand::Copy, cx);
             }))
-            .on_action(
-                cx.listener(|this, _: &CopySelection, _, cx| {
-                    this.request(SessionCommand::Copy, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &SaveSelection, _, cx| {
-                    this.request(SessionCommand::Save, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &CopySelection, _, cx| {
+                this.request(SessionCommand::Copy, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveSelection, _, cx| {
+                this.request(SessionCommand::Save, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &PinSelection, _, cx| this.request(SessionCommand::Pin, cx)),
             )
             .on_action(cx.listener(|this, _: &RecognizeSelection, _, cx| {
-                this.request(SessionCommand::Recognize, cx)
+                this.request(SessionCommand::Recognize, cx);
             }))
             .on_action(cx.listener(|this, _: &ScrollCapture, _, cx| {
                 if this.session.read(cx).is_composed() {
                     return;
                 }
-                this.request(SessionCommand::Scroll, cx)
+                this.request(SessionCommand::Scroll, cx);
             }))
             .on_action(cx.listener(|this, _: &RecordAnimation, _, cx| {
                 if this.session.read(cx).is_composed() {
@@ -2584,29 +2577,27 @@ impl Render for OverlayView {
                 this.request(
                     SessionCommand::Record(crate::controller::last_animation_format(cx)),
                     cx,
-                )
+                );
             }))
             .on_action(cx.listener(|this, _: &RecordVideo, _, cx| {
                 if this.session.read(cx).is_composed() {
                     return;
                 }
-                this.request(SessionCommand::Record(RecordFormat::Mp4), cx)
+                this.request(SessionCommand::Record(RecordFormat::Mp4), cx);
             }))
             .on_action(cx.listener(|this, _: &EditSelection, _, cx| {
                 if this.typing(cx) || !this.selection_committed(cx) {
                     return;
                 }
-                this.request(SessionCommand::Edit, cx)
+                this.request(SessionCommand::Edit, cx);
             }))
             .on_action(cx.listener(|this, _: &UndoAnnotations, _, cx| {
                 this.style_open = false;
-                this.session
-                    .update(cx, |session, cx| session.undo_annotations(cx));
+                this.session.update(cx, CaptureSession::undo_annotations);
             }))
             .on_action(cx.listener(|this, _: &ClearAnnotations, _, cx| {
                 this.style_open = false;
-                this.session
-                    .update(cx, |session, cx| session.clear_annotations(cx));
+                this.session.update(cx, CaptureSession::clear_annotations);
             }))
             .on_action(cx.listener(|this, _: &SelectFullScreen, _, cx| {
                 // `F` picks a display while choosing a region; after that it
@@ -2729,7 +2720,7 @@ impl Render for OverlayView {
                         .child(
                             canvas(
                                 |_, _, _| (),
-                                move |bounds, _, window, cx| {
+                                move |bounds, (), window, cx| {
                                     let (layer, scale, crop_key) = {
                                         let session = session_entity.read(cx);
                                         let Some(frame) = session.frame(frame_ix) else {
@@ -2817,7 +2808,7 @@ impl Render for OverlayView {
                 committed_bounds.filter(|_| intent == CaptureIntent::Choose && !collecting),
                 |this, bounds| this.child(self.render_toolbar(bounds, viewport, cx)),
             )
-            .when_some(magnifier, |this, loupe| this.child(loupe))
+            .when_some(magnifier, gpui_kit::ParentElement::child)
             .when(collecting, |this| {
                 this.child(
                     div()
@@ -2988,7 +2979,10 @@ mod tests {
     #[test]
     fn shade_is_empty_for_a_full_viewport_selection() {
         let viewport = bounds(0., 0., 100., 100.);
-        assert!(shade_rects(&[viewport], viewport).is_empty());
+        assert_eq!(
+            shade_rects(&[viewport], viewport),
+            [] as [Bounds<Pixels>; 0]
+        );
     }
 
     #[test]

@@ -660,7 +660,7 @@ impl Stitcher {
     }
 
     pub fn viewport_origin_y(&self) -> i64 {
-        self.above_rows as i64 + self.viewport_y as i64
+        i64::from(self.above_rows) + i64::from(self.viewport_y)
     }
 
     pub fn annotation_frame(&mut self) -> Result<Option<(RgbaImage, i64)>> {
@@ -673,7 +673,7 @@ impl Stitcher {
         }
         let origin = origin.clamp(
             0,
-            self.total_height().saturating_sub(self.frame_height) as i64,
+            i64::from(self.total_height().saturating_sub(self.frame_height)),
         );
         let stride = self.width as usize * 4;
         let start_y = origin as u32;
@@ -768,7 +768,7 @@ impl Stitcher {
             .min(total);
         let vp_top = self
             .viewport_origin_y()
-            .clamp(0, total.saturating_sub(1) as i64) as u32;
+            .clamp(0, i64::from(total.saturating_sub(1))) as u32;
         let vp_bottom = vp_top.saturating_add(self.frame_height).min(total);
         let (start, rows) = if vp_bottom >= total {
             let start = total.saturating_sub(window);
@@ -1207,13 +1207,13 @@ impl Stitcher {
         }
 
         let after_h = self.total_height();
-        if after_h != before_h {
+        if after_h == before_h {
+            FeedOutcome::Moved { dy: step_from_prev }
+        } else {
             FeedOutcome::Stitched {
                 dy: step_from_prev,
                 total_height: after_h,
             }
-        } else {
-            FeedOutcome::Moved { dy: step_from_prev }
         }
     }
 
@@ -2353,10 +2353,10 @@ impl Stitcher {
 
     fn active_to_canvas(&self, y: i32) -> u32 {
         let active_index = if y < 0 {
-            (self.above_rows as i64 + i64::from(y)).clamp(0, self.above_rows as i64) as u32
+            (i64::from(self.above_rows) + i64::from(y)).clamp(0, i64::from(self.above_rows)) as u32
         } else {
-            (self.above_rows as i64 + i64::from(y))
-                .clamp(0, (self.above_rows + self.below_rows) as i64) as u32
+            (i64::from(self.above_rows) + i64::from(y))
+                .clamp(0, i64::from(self.above_rows + self.below_rows)) as u32
         };
         self.fixed_top.saturating_add(active_index)
     }
@@ -2372,7 +2372,7 @@ impl Stitcher {
         let span = overlap_end - overlap_start;
         let lo = overlap_start + span * 3 / 10;
         let hi = (overlap_start + span * 7 / 10).max(lo + 1);
-        let mut best_y = (lo + hi) / 2;
+        let mut best_y = i32::midpoint(lo, hi);
         let mut best_diff = u64::MAX;
         let step_x = (self.width as usize / 64).max(1);
         let mut interior = interior_columns(self.width as usize, self.config.scale);
@@ -2440,7 +2440,7 @@ impl Stitcher {
         self.best_seam_down(frame, frame_y, active_top, overlap_start, overlap_end)
     }
 
-    /// Read one full-canvas row (0..total_height) into `dst`.
+    /// Read one full-canvas row (`0..total_height`) into `dst`.
     fn canvas_row_into(&mut self, y: u32, dst: &mut [u8]) -> Result<()> {
         let stride = self.width as usize * 4;
         let y = y as usize;
@@ -2487,15 +2487,16 @@ impl Stitcher {
         let source_y1 = source_y1.max(source_y0 + 1).min(total_height);
         let full_w = self.width as usize;
         let source_h = source_y1 - source_y0;
-        let tile_h =
-            ((source_h as u64 * prev_w as u64).div_ceil(full_w.max(1) as u64) as u32).max(1);
+        let tile_h = ((u64::from(source_h) * u64::from(prev_w)).div_ceil(full_w.max(1) as u64)
+            as u32)
+            .max(1);
         let prev_stride = prev_w as usize * 4;
         let mut rgba = vec![0u8; prev_stride * tile_h as usize];
 
         let mut src_x_offsets = Vec::with_capacity(prev_w as usize);
         for px in 0..prev_w {
-            let src_x =
-                ((px as u64 * full_w as u64) / prev_w as u64).min((full_w - 1) as u64) as usize;
+            let src_x = ((u64::from(px) * full_w as u64) / u64::from(prev_w))
+                .min((full_w - 1) as u64) as usize;
             src_x_offsets.push(src_x * 4);
         }
 
@@ -2514,7 +2515,8 @@ impl Stitcher {
         let mut cached_source_y = None;
         for dy in 0..tile_h {
             let source_y = source_y0
-                + ((dy as u64 * full_w.max(1) as u64 / prev_w as u64) as u32).min(source_h - 1);
+                + ((u64::from(dy) * full_w.max(1) as u64 / u64::from(prev_w)) as u32)
+                    .min(source_h - 1);
             let dst_off = dy as usize * prev_stride;
             let dst_slice = &mut rgba[dst_off..dst_off + prev_stride];
 
@@ -2527,13 +2529,14 @@ impl Stitcher {
                 && source_y < total_height.saturating_sub(tail_chrome)
             {
                 let old_tile_h = old.image.height();
-                let guess = (((source_y - old.source_start) as u64 * prev_w as u64)
+                let guess = ((u64::from(source_y - old.source_start) * u64::from(prev_w))
                     / full_w.max(1) as u64) as u32;
                 let mut copied = false;
                 for cand_dy in [guess, guess.saturating_add(1)] {
                     if cand_dy < old_tile_h {
                         let old_src_y = old.source_start
-                            + ((cand_dy as u64 * full_w.max(1) as u64 / prev_w as u64) as u32)
+                            + ((u64::from(cand_dy) * full_w.max(1) as u64 / u64::from(prev_w))
+                                as u32)
                                 .min(old.source_rows - 1);
                         if old_src_y == source_y {
                             let src_off = cand_dy as usize * prev_stride;
@@ -2802,7 +2805,7 @@ fn build_sidebar_layout(
                 && be - bs >= sig_gap
                 && active_len > be
             {
-                let mid = active_top + ((bs + be) / 2) as u32;
+                let mid = active_top + usize::midpoint(bs, be) as u32;
                 let fill = extract_sidebar_rows(frame, x_start, x_end, mid, mid + 1);
                 (bs as u32, (active_len - be) as u32, fill)
             } else if trail_len >= (active_len / 16).max(24) {
@@ -2817,8 +2820,8 @@ fn build_sidebar_layout(
                         .filter(|&(rs, re)| re > lo && rs < hi)
                         .max_by(|&(a_s, a_e), &(b_s, b_e)| {
                             (a_e - a_s).cmp(&(b_e - b_s)).then_with(|| {
-                                let a_dist = ((a_s + a_e) / 2).abs_diff(target);
-                                let b_dist = ((b_s + b_e) / 2).abs_diff(target);
+                                let a_dist = usize::midpoint(a_s, a_e).abs_diff(target);
+                                let b_dist = usize::midpoint(b_s, b_e).abs_diff(target);
                                 b_dist.cmp(&a_dist)
                             })
                         })
@@ -2827,7 +2830,7 @@ fn build_sidebar_layout(
                     .or_else(|| pick_run(active_len * 20 / 100, active_len * 95 / 100))
                 {
                     let fill = if re - rs >= 2 {
-                        let mid = active_top + ((rs + re) / 2) as u32;
+                        let mid = active_top + usize::midpoint(rs, re) as u32;
                         extract_sidebar_rows(frame, x_start, x_end, mid, mid + 1)
                     } else {
                         col_bg_row
@@ -2981,21 +2984,7 @@ fn snap_sidebar_to_divider(
     for step in 0..total {
         let x = if from_right { x_hi - step } else { x_lo + step };
         if let Some(med) = is_divider_line(x) {
-            if !from_right {
-                let mut outer_end = x;
-                for extra in 1..=2 {
-                    let nx = x + extra;
-                    if nx <= x_hi + 2 {
-                        let (nmed, nuni) = col_median(nx, 6);
-                        if nuni >= min_uniform && max_rgb_diff(nmed, med) <= 6 {
-                            outer_end = nx;
-                            continue;
-                        }
-                    }
-                    break;
-                }
-                return Some(outer_end + 1);
-            } else {
+            if from_right {
                 let mut outer_start = x;
                 for extra in 1..=2 {
                     let nx = x - extra;
@@ -3009,6 +2998,20 @@ fn snap_sidebar_to_divider(
                     break;
                 }
                 return Some(outer_start);
+            } else {
+                let mut outer_end = x;
+                for extra in 1..=2 {
+                    let nx = x + extra;
+                    if nx <= x_hi + 2 {
+                        let (nmed, nuni) = col_median(nx, 6);
+                        if nuni >= min_uniform && max_rgb_diff(nmed, med) <= 6 {
+                            outer_end = nx;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                return Some(outer_end + 1);
             }
         }
     }
@@ -3947,7 +3950,7 @@ mod tests {
         FrameProfile::from_image_with_grid(&image, scale, grid)
     }
 
-    /// Read one full-canvas row (0..total_height) without assembling the full
+    /// Read one full-canvas row (`0..total_height`) without assembling the full
     /// output buffer.
     fn canvas_row(stitcher: &mut Stitcher, y: u32) -> Result<Vec<u8>> {
         let mut dst = vec![0u8; stitcher.width as usize * 4];
@@ -4463,7 +4466,7 @@ mod tests {
 
         assert_eq!(stitcher.cand_top_votes, Some((0, MARGIN_CHANGE_VOTES)));
         assert_eq!(stitcher.fixed_margins(), (0, 0));
-        assert!(stitcher.header_rows.is_empty());
+        assert_eq!(stitcher.header_rows, [] as [u8; 0]);
         assert_eq!(stitcher.total_height(), 300);
     }
 
@@ -4565,7 +4568,7 @@ mod tests {
             image::imageops::crop_imm(
                 &assembled,
                 0,
-                origin.clamp(0, assembled.height().saturating_sub(500) as i64) as u32,
+                origin.clamp(0, i64::from(assembled.height().saturating_sub(500))) as u32,
                 320,
                 500,
             )
@@ -4601,7 +4604,7 @@ mod tests {
         );
 
         let (_, clamped) = stitcher.annotation_frame_at(i64::MAX).unwrap().unwrap();
-        assert_eq!(clamped, assembled.height().saturating_sub(500) as i64);
+        assert_eq!(clamped, i64::from(assembled.height().saturating_sub(500)));
     }
 
     #[test]

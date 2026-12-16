@@ -228,8 +228,8 @@ impl SettingsView {
                 let view = view.clone();
                 move |_, _, cx| {
                     view.update(cx, |view, cx| {
-                        view.stop_recording(HotkeyAction::ALL[ix], cx)
-                    })
+                        view.stop_recording(HotkeyAction::ALL[ix], cx);
+                    });
                 }
             }));
         }
@@ -406,8 +406,8 @@ impl SettingsView {
                             |cx: &App| AppSettings::get(cx).general.launch_at_login,
                             |value: bool, cx: &mut App| {
                                 AppSettings::update(cx, |config| {
-                                    config.general.launch_at_login = value
-                                })
+                                    config.general.launch_at_login = value;
+                                });
                             },
                         )
                         .default_value(defaults.general.launch_at_login),
@@ -422,7 +422,7 @@ impl SettingsView {
                         SettingField::switch(
                             |cx: &App| AppSettings::get(cx).update.check,
                             |value: bool, cx: &mut App| {
-                                AppSettings::update(cx, |config| config.update.check = value)
+                                AppSettings::update(cx, |config| config.update.check = value);
                             },
                         )
                         .default_value(defaults.update.check),
@@ -501,8 +501,8 @@ impl SettingsView {
                                                 .label(t!("settings.save_dir.reset").to_string())
                                                 .on_click(|_, _, cx| {
                                                     AppSettings::update(cx, |config| {
-                                                        config.capture.save_dir = None
-                                                    })
+                                                        config.capture.save_dir = None;
+                                                    });
                                                 }),
                                         )
                                     })
@@ -510,7 +510,9 @@ impl SettingsView {
                             .on_reset(
                                 |cx: &App| AppSettings::get(cx).capture.save_dir.is_some(),
                                 |_, cx: &mut App| {
-                                    AppSettings::update(cx, |config| config.capture.save_dir = None)
+                                    AppSettings::update(cx, |config| {
+                                        config.capture.save_dir = None
+                                    });
                                 },
                             ),
                         )
@@ -525,7 +527,7 @@ impl SettingsView {
                                 |value: SharedString, cx: &mut App| {
                                     if let Some(format) = ImageFormat::parse(&value) {
                                         AppSettings::update(cx, |config| {
-                                            config.capture.image_format = format
+                                            config.capture.image_format = format;
                                         });
                                     }
                                 },
@@ -541,15 +543,15 @@ impl SettingsView {
                                     max: 100.,
                                     step: 5.,
                                 },
-                                |cx: &App| AppSettings::get(cx).capture.jpeg_quality as f64,
+                                |cx: &App| f64::from(AppSettings::get(cx).capture.jpeg_quality),
                                 |value: f64, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.capture.jpeg_quality = value.round() as u8
-                                    })
+                                        config.capture.jpeg_quality = value.round() as u8;
+                                    });
                                 },
                             )
                             .w_48()
-                            .default_value(defaults.capture.jpeg_quality as f64),
+                            .default_value(f64::from(defaults.capture.jpeg_quality)),
                         ),
                     ]),
             )
@@ -563,8 +565,8 @@ impl SettingsView {
                                 |cx: &App| AppSettings::get(cx).capture.window_snap,
                                 |value: bool, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.capture.window_snap = value
-                                    })
+                                        config.capture.window_snap = value;
+                                    });
                                 },
                             )
                             .default_value(defaults.capture.window_snap),
@@ -576,8 +578,8 @@ impl SettingsView {
                                 |cx: &App| AppSettings::get(cx).capture.element_snap,
                                 |value: bool, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.capture.element_snap = value
-                                    })
+                                        config.capture.element_snap = value;
+                                    });
                                 },
                             )
                             .default_value(defaults.capture.element_snap),
@@ -591,15 +593,15 @@ impl SettingsView {
                                     max: 100.,
                                     step: 5.,
                                 },
-                                |cx: &App| AppSettings::get(cx).capture.mask_opacity as f64,
+                                |cx: &App| f64::from(AppSettings::get(cx).capture.mask_opacity),
                                 |value: f64, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.capture.mask_opacity = value.round() as u8
-                                    })
+                                        config.capture.mask_opacity = value.round() as u8;
+                                    });
                                 },
                             )
                             .w_48()
-                            .default_value(defaults.capture.mask_opacity as f64),
+                            .default_value(f64::from(defaults.capture.mask_opacity)),
                         )
                         .description(t!("settings.mask_opacity.desc").to_string()),
                         SettingItem::new(
@@ -608,8 +610,8 @@ impl SettingsView {
                                 |cx: &App| AppSettings::get(cx).capture.selection_shadow,
                                 |value: bool, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.capture.selection_shadow = value
-                                    })
+                                        config.capture.selection_shadow = value;
+                                    });
                                 },
                             )
                             .default_value(defaults.capture.selection_shadow),
@@ -673,8 +675,8 @@ impl SettingsView {
                                 },
                                 |value: SharedString, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.recording.animation_format = value.to_string()
-                                    })
+                                        config.recording.animation_format = value.to_string();
+                                    });
                                 },
                             )
                             .default_value("gif"),
@@ -684,38 +686,38 @@ impl SettingsView {
                             t!("settings.fps.gif").to_string(),
                             SettingField::number_input(
                                 NumberFieldOptions {
-                                    min: min_fps as f64,
-                                    max: max_fps as f64,
+                                    min: f64::from(min_fps),
+                                    max: f64::from(max_fps),
                                     step: 1.,
                                 },
-                                |cx: &App| AppSettings::get(cx).recording.gif_fps as f64,
+                                |cx: &App| f64::from(AppSettings::get(cx).recording.gif_fps),
                                 |value: f64, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.recording.gif_fps = value.round() as u32
-                                    })
+                                        config.recording.gif_fps = value.round() as u32;
+                                    });
                                 },
                             )
                             .w_48()
-                            .default_value(defaults.gif_fps as f64),
+                            .default_value(f64::from(defaults.gif_fps)),
                         )
                         .description(t!("settings.fps.gif.desc").to_string()),
                         SettingItem::new(
                             t!("settings.fps.mp4").to_string(),
                             SettingField::number_input(
                                 NumberFieldOptions {
-                                    min: min_fps as f64,
-                                    max: max_fps as f64,
+                                    min: f64::from(min_fps),
+                                    max: f64::from(max_fps),
                                     step: 1.,
                                 },
-                                |cx: &App| AppSettings::get(cx).recording.mp4_fps as f64,
+                                |cx: &App| f64::from(AppSettings::get(cx).recording.mp4_fps),
                                 |value: f64, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.recording.mp4_fps = value.round() as u32
-                                    })
+                                        config.recording.mp4_fps = value.round() as u32;
+                                    });
                                 },
                             )
                             .w_48()
-                            .default_value(defaults.mp4_fps as f64),
+                            .default_value(f64::from(defaults.mp4_fps)),
                         )
                         .description(t!("settings.fps.mp4.desc").to_string()),
                         SettingItem::new(
@@ -723,12 +725,16 @@ impl SettingsView {
                             SettingField::number_input(
                                 NumberFieldOptions {
                                     min: 0.,
-                                    max: u32::MAX as f64,
+                                    max: f64::from(u32::MAX),
                                     step: 1.,
                                 },
                                 |cx: &App| {
-                                    AppSettings::get(cx).recording.mp4_bitrate_kbps.unwrap_or(0)
-                                        as f64
+                                    f64::from(
+                                        AppSettings::get(cx)
+                                            .recording
+                                            .mp4_bitrate_kbps
+                                            .unwrap_or(0),
+                                    )
                                 },
                                 |value: f64, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
@@ -745,19 +751,21 @@ impl SettingsView {
                             t!("settings.max_duration").to_string(),
                             SettingField::number_input(
                                 NumberFieldOptions {
-                                    min: min_secs as f64,
-                                    max: max_secs as f64,
+                                    min: f64::from(min_secs),
+                                    max: f64::from(max_secs),
                                     step: 5.,
                                 },
-                                |cx: &App| AppSettings::get(cx).recording.max_duration_secs as f64,
+                                |cx: &App| {
+                                    f64::from(AppSettings::get(cx).recording.max_duration_secs)
+                                },
                                 |value: f64, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.recording.max_duration_secs = value.round() as u32
-                                    })
+                                        config.recording.max_duration_secs = value.round() as u32;
+                                    });
                                 },
                             )
                             .w_48()
-                            .default_value(defaults.max_duration_secs as f64),
+                            .default_value(f64::from(defaults.max_duration_secs)),
                         )
                         .description(t!("settings.max_duration.desc").to_string()),
                         SettingItem::new(
@@ -766,8 +774,8 @@ impl SettingsView {
                                 |cx: &App| AppSettings::get(cx).recording.captures_cursor,
                                 |value: bool, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.recording.captures_cursor = value
-                                    })
+                                        config.recording.captures_cursor = value;
+                                    });
                                 },
                             )
                             .default_value(defaults.captures_cursor),
@@ -786,7 +794,7 @@ impl SettingsView {
                                 AppSettings::update(cx, |config| {
                                     config.recording.click_effects = true;
                                     config.recording.click_effect = "ring".to_string();
-                                })
+                                });
                             },
                         )
                         .keywords([
@@ -799,7 +807,7 @@ impl SettingsView {
                             SettingField::switch(
                                 |cx: &App| AppSettings::get(cx).recording.hdr,
                                 |value: bool, cx: &mut App| {
-                                    AppSettings::update(cx, |config| config.recording.hdr = value)
+                                    AppSettings::update(cx, |config| config.recording.hdr = value);
                                 },
                             )
                             .default_value(defaults.hdr),
@@ -828,8 +836,8 @@ impl SettingsView {
                                 |cx: &App| AppSettings::get(cx).ocr.language.clone().into(),
                                 |value: SharedString, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.ocr.language = value.to_string()
-                                    })
+                                        config.ocr.language = value.to_string();
+                                    });
                                 },
                             )
                             .default_value("auto"),
@@ -857,7 +865,9 @@ impl SettingsView {
                             SettingField::switch(
                                 |cx: &App| AppSettings::get(cx).history.enabled,
                                 |value: bool, cx: &mut App| {
-                                    AppSettings::update(cx, |config| config.history.enabled = value)
+                                    AppSettings::update(cx, |config| {
+                                        config.history.enabled = value
+                                    });
                                 },
                             )
                             .default_value(defaults.enabled),
@@ -873,8 +883,8 @@ impl SettingsView {
                                 |cx: &App| AppSettings::get(cx).history.max_items as f64,
                                 |value: f64, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.history.max_items = value.round() as usize
-                                    })
+                                        config.history.max_items = value.round() as usize;
+                                    });
                                 },
                             )
                             .w_48()
@@ -908,9 +918,9 @@ impl SettingsView {
                                                 Controller::global(cx).update(
                                                     cx,
                                                     |controller, cx| {
-                                                        controller.open_panel(Panel::History, cx)
+                                                        controller.open_panel(Panel::History, cx);
                                                     },
-                                                )
+                                                );
                                             }),
                                     )
                             }),
@@ -1006,10 +1016,10 @@ fn watermark_manage_button(_window: &mut Window, cx: &mut App) -> AnyElement {
         .into_iter()
         .find(|target| config.selected_template_id(*target).is_some())
         .unwrap_or(WatermarkTarget::Screenshot);
-    let template_id = config
-        .selected_template_id(target)
-        .map(str::to_string)
-        .unwrap_or_else(|| WatermarkConfig::DEFAULT_TEMPLATE_ID.to_string());
+    let template_id = config.selected_template_id(target).map_or_else(
+        || WatermarkConfig::DEFAULT_TEMPLATE_ID.to_string(),
+        str::to_string,
+    );
     let preset = config
         .templates
         .get(&template_id)
@@ -1574,7 +1584,7 @@ fn click_effect_picker(
                             .detach();
                             AppSettings::update(cx, |config| {
                                 config.recording.click_effect = effect.config_name().to_string();
-                            })
+                            });
                         })
                         .when(effect == selected, |this| {
                             this.child(
@@ -1688,7 +1698,7 @@ fn preview_local_position(
 }
 
 fn click_preview_progress(phase: f32) -> f64 {
-    phase.clamp(0.0, 1.0) as f64
+    f64::from(phase.clamp(0.0, 1.0))
 }
 
 fn click_effect_canvas(
@@ -1703,7 +1713,7 @@ fn click_effect_canvas(
         .child(
             canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| {
+                move |bounds, (), window, _| {
                     preview_bounds.set(Some(bounds));
                     let cell = bounds.size.width.as_f32() / 64.0;
                     let offset_x = center.x.as_f32() - 32.0 * cell;
@@ -1784,13 +1794,13 @@ fn hotkey_recorder(
                 })
                 .cursor_pointer()
                 .on_click(move |_, window, cx| {
-                    click_view.update(cx, |view, cx| view.toggle_recording(action, window, cx))
+                    click_view.update(cx, |view, cx| view.toggle_recording(action, window, cx));
                 })
                 .on_modifiers_changed(move |event, _, cx| {
                     let modifiers = event.modifiers;
                     keys_view.update(cx, |view, cx| {
-                        view.held_modifiers_changed(action, modifiers, cx)
-                    })
+                        view.held_modifiers_changed(action, modifiers, cx);
+                    });
                 })
                 .when(caps.is_empty(), |this| {
                     this.child(div().text_sm().text_color(theme.muted_foreground).child(
@@ -1811,7 +1821,7 @@ fn hotkey_recorder(
                     .icon(Icon::new(IconName::CircleX))
                     .tooltip(t!("settings.hotkey.clear").to_string())
                     .on_click(move |_, _, cx| {
-                        clear_view.update(cx, |view, cx| view.commit(action, String::new(), cx))
+                        clear_view.update(cx, |view, cx| view.commit(action, String::new(), cx));
                     }),
             )
         })

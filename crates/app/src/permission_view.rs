@@ -181,7 +181,7 @@ impl Render for PermissionView {
                                 .disabled(!screen_granted)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.controller.update(cx, |controller, cx| {
-                                        controller.continue_pending_capture(cx)
+                                        controller.continue_pending_capture(cx);
                                     });
                                     crate::overlay::close_window(window);
                                 })),

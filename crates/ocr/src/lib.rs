@@ -1,4 +1,4 @@
-//! Text recognition for SnapIt.
+//! Text recognition for `SnapIt`.
 //!
 //! [`OcrEngine`] is the backend seam. [`default_engine`] picks the best backend
 //! available on this platform: Apple Vision on macOS, Windows.Media.Ocr on

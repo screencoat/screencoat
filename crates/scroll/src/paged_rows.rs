@@ -505,8 +505,7 @@ impl PagedRows {
         let segment = self.segments.get(index).context("missing canvas segment")?;
         ensure!(
             y >= segment.start && y < segment.start + i64::from(segment.rows),
-            "row {y} missing from segment {}",
-            index
+            "row {y} missing from segment {index}"
         );
         Ok(index)
     }

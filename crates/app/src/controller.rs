@@ -346,7 +346,7 @@ pub struct Controller {
     queued_capture: Option<CaptureIntent>,
     /// macOS: PID of the other application that held focus before capture
     /// began so closing the overlay returns focus instead of raising open
-    /// SnapIt windows in the background.
+    /// `SnapIt` windows in the background.
     pending_restore_app: Option<i32>,
     /// The user chose to capture without element snapping for this run.
     element_permission_acknowledged: bool,
@@ -422,7 +422,7 @@ impl Controller {
         })
         .detach();
         #[cfg(target_os = "macos")]
-        controller.update(cx, |controller, cx| controller.prewarm_ocr(cx));
+        controller.update(cx, Controller::prewarm_ocr);
         controller
     }
 
@@ -683,7 +683,7 @@ impl Controller {
                                 bar_origin,
                                 window,
                                 cx,
-                            )
+                            );
                         });
                     })
                     .ok();
@@ -866,7 +866,7 @@ impl Controller {
         let Some(frame) = active.snapshot.pause_frame.as_ref() else {
             return;
         };
-        let max_origin = (active.snapshot.height as i64 - frame.height() as i64).max(0);
+        let max_origin = (i64::from(active.snapshot.height) - i64::from(frame.height())).max(0);
         let base = mode
             .requested_origin
             .unwrap_or(active.snapshot.viewport_origin_y);
@@ -881,11 +881,7 @@ impl Controller {
         cx.notify();
     }
 
-    pub fn set_scroll_annotation_tool(
-        &mut self,
-        tool: annotate::Tool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_scroll_annotation_tool(&mut self, tool: annotate::Tool, cx: &mut Context<Self>) {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
@@ -1103,7 +1099,7 @@ impl Controller {
         self.recording
             .as_ref()
             .and_then(|active| active.recorder.as_ref())
-            .is_some_and(|recorder| recorder.is_paused())
+            .is_some_and(Recorder::is_paused)
     }
 
     pub fn can_pause_recording(&self) -> bool {
@@ -1159,12 +1155,12 @@ impl Controller {
             return;
         }
         if let Some(live) = &self.live {
-            live.session.update(cx, |live, cx| live.toggle(cx));
+            live.session.update(cx, LiveSession::toggle);
             return;
         }
         let session = cx.new(LiveSession::new);
         let subscription = cx.subscribe(&session, |this, _, event: &LiveEvent, cx| {
-            this.on_live_event(*event, cx)
+            this.on_live_event(*event, cx);
         });
         let scrolling = self.scroll.is_some();
         session.update(cx, |live, cx| {
@@ -1182,7 +1178,7 @@ impl Controller {
     /// The tray's "Stop Drawing on Screen": close every canvas.
     pub fn stop_live_annotation(&mut self, cx: &mut Context<Self>) {
         if let Some(live) = &self.live {
-            live.session.update(cx, |live, cx| live.close(cx));
+            live.session.update(cx, LiveSession::close);
         }
     }
 
@@ -1214,13 +1210,13 @@ impl Controller {
         for handle in windows {
             handle
                 .update(cx, |_, window, _| {
-                    crate::native_window::raise_topmost(window)
+                    crate::native_window::raise_topmost(window);
                 })
                 .ok();
         }
     }
 
-    /// The live drawing canvases' window numbers, which SnapIt's own macOS
+    /// The live drawing canvases' window numbers, which `SnapIt`'s own macOS
     /// recordings and HDR screenshots keep while leaving its other windows
     /// out. Read at the time of use: a canvas reopens when its display changes.
     fn live_kept_window_numbers(&mut self, cx: &mut Context<Self>) -> Vec<u32> {
@@ -1421,7 +1417,7 @@ impl Controller {
         let (repaint, focus) = live.update(cx, |live, cx| {
             (live.prepare_for_capture(cx), live.take_focus_target())
         });
-        let restore_app = focus.and_then(|focus| focus.pid());
+        let restore_app = focus.and_then(super::native_window::FocusTarget::pid);
         log::info!(
             "live annotation: capture includes the strokes (repaint={repaint} restore_app={restore_app:?})"
         );
@@ -1433,13 +1429,13 @@ impl Controller {
         live.update(cx, |live, cx| {
             live.when_presented(cx, move |cx| {
                 controller.update(cx, |this, cx| {
-                    this.freeze_and_capture(intent, restore_app, cx)
+                    this.freeze_and_capture(intent, restore_app, cx);
                 });
             });
         });
     }
 
-    /// `restore_app`: who had focus before live drawing took it, since SnapIt
+    /// `restore_app`: who had focus before live drawing took it, since `SnapIt`
     /// itself is frontmost in that case.
     fn freeze_and_capture(
         &mut self,
@@ -1464,7 +1460,7 @@ impl Controller {
         let hdr_started = Instant::now();
         let hdr = snapit_capture::hdr_candidates();
         let hdr_ms = ms(hdr_started.elapsed());
-        log::info!("HDR candidates: {:?} ({} ms)", hdr, hdr_ms);
+        log::info!("HDR candidates: {hdr:?} ({hdr_ms} ms)");
         let keep = self.live_kept_window_numbers(cx);
         if self.live.is_some() {
             log::info!("live annotation: HDR capture keeps canvases {keep:?}");
@@ -1480,8 +1476,7 @@ impl Controller {
                 .map(|mut shot| {
                     let image = shot
                         .take_bgra()
-                        .map(session::render_bgra)
-                        .unwrap_or_else(|| session::render_image(shot.image()));
+                        .map_or_else(|| session::render_image(shot.image()), session::render_bgra);
                     session::CapturedFrame::new(shot, image)
                 })
                 .collect::<Vec<_>>();
@@ -1528,30 +1523,27 @@ impl Controller {
                         return;
                     }
                 };
-                match placed {
-                    Some(session) => {
+                if let Some(session) = placed {
+                    log::info!(
+                        target: "timing",
+                        "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms on main, overlays pre-placed at {:.1} ms)",
+                        ms(frozen),
+                        ms(pre_placed)
+                    );
+                    this.reveal_overlays(&session, frames, cx);
+                } else {
+                    let opening = Instant::now();
+                    if let Some(session) = this.open_overlays(intent, Some(frames), cx) {
+                        let opened = opening.elapsed();
+                        let activating = Instant::now();
+                        this.activate_overlays(&session, cx);
                         log::info!(
                             target: "timing",
-                            "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms on main, overlays pre-placed at {:.1} ms)",
+                            "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms), overlays opened in {:.1} ms, activated in {:.1} ms",
                             ms(frozen),
-                            ms(pre_placed)
+                            ms(opened),
+                            ms(activating.elapsed())
                         );
-                        this.reveal_overlays(&session, frames, cx)
-                    }
-                    None => {
-                        let opening = Instant::now();
-                        if let Some(session) = this.open_overlays(intent, Some(frames), cx) {
-                            let opened = opening.elapsed();
-                            let activating = Instant::now();
-                            this.activate_overlays(&session, cx);
-                            log::info!(
-                                target: "timing",
-                                "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms), overlays opened in {:.1} ms, activated in {:.1} ms",
-                                ms(frozen),
-                                ms(opened),
-                                ms(activating.elapsed())
-                            );
-                        }
                     }
                 }
             })
@@ -1632,7 +1624,7 @@ impl Controller {
             session.update(cx, |session, cx| session.set_frames(frames, cx));
         }
         let subscription = cx.subscribe(&session, |this, _, command: &SessionCommand, cx| {
-            this.handle_command(*command, cx)
+            this.handle_command(*command, cx);
         });
 
         let mut overlays = Vec::with_capacity(displays.len());
@@ -1893,7 +1885,7 @@ impl Controller {
             (SessionCommand::Copy, Some(captured)) => self.remember_and_copy(captured, cx),
             (SessionCommand::Save, Some(captured)) => {
                 self.remember(&captured, cx);
-                self.save_image(captured, cx)
+                self.save_image(captured, cx);
             }
             (SessionCommand::Pin, Some(captured)) => {
                 self.remember(&captured, cx);
@@ -1987,7 +1979,7 @@ impl Controller {
     pub(crate) fn remember(&mut self, captured: &Captured, cx: &mut Context<Self>) {
         self.last_capture = Some(captured.clone());
         HistoryStore::global(cx).update(cx, |history, cx| {
-            history.add_image(captured.composition.clone(), captured.scale, None, cx)
+            history.add_image(captured.composition.clone(), captured.scale, None, cx);
         });
     }
 
@@ -2296,7 +2288,7 @@ impl Controller {
                     };
                     log::info!("save branch: {branch} hdr_available={hdr_available}");
                     let result = match (format, hdr_available) {
-                        (SaveFormat::Png, true) | (SaveFormat::Png, false) => {
+                        (SaveFormat::Png, true | false) => {
                             composition.write_png(&path).map_err(anyhow::Error::msg)
                         }
                         (SaveFormat::Jpg, _) => composition
@@ -2313,7 +2305,7 @@ impl Controller {
                             String::new()
                         }
                     );
-                    result.map(|_| path)
+                    result.map(|()| path)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -2384,7 +2376,7 @@ impl Controller {
                     .ok()
                     .map(|(_, blocks)| snapit_ocr::blocks_to_text(blocks));
                 HistoryStore::global(cx).update(cx, |history, cx| {
-                    history.add_image(composition, scale, text.clone(), cx)
+                    history.add_image(composition, scale, text.clone(), cx);
                 });
                 this.ocr = match result {
                     Ok((engine, _)) => {
@@ -3978,7 +3970,7 @@ impl Controller {
         let live: Vec<_> = cx
             .windows()
             .iter()
-            .map(|window| window.window_id())
+            .map(AnyWindowHandle::window_id)
             .collect();
         let slot = &mut self.panels[Panel::Settings as usize];
         if slot
@@ -4017,7 +4009,7 @@ impl Controller {
         let live: Vec<_> = cx
             .windows()
             .iter()
-            .map(|window| window.window_id())
+            .map(AnyWindowHandle::window_id)
             .collect();
         let slot = &mut self.panels[panel as usize];
         if slot
@@ -4115,7 +4107,7 @@ async fn await_path<E>(
                 this.fail(
                     t!("controller.save_dialog_failed", error = format!("{err:#}")).to_string(),
                     cx,
-                )
+                );
             })
             .ok();
             None
@@ -4310,8 +4302,7 @@ fn recording_paths(cx: &App, format: RecordFormat) -> (PathBuf, PathBuf) {
 fn default_save_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+        .map_or_else(std::env::temp_dir, PathBuf::from);
     ["Pictures", "Desktop"]
         .iter()
         .map(|dir| home.join(dir))

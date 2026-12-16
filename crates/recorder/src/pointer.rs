@@ -365,8 +365,8 @@ impl PointerState {
         let Some(monitor) = &self.monitor else {
             return;
         };
-        let scale_x = image.width() as f64 / f64::from(self.region.width.max(0.001));
-        let scale_y = image.height() as f64 / f64::from(self.region.height.max(0.001));
+        let scale_x = f64::from(image.width()) / f64::from(self.region.width.max(0.001));
+        let scale_y = f64::from(image.height()) / f64::from(self.region.height.max(0.001));
         let scale = scale_x.max(scale_y).max(1.0);
         for click in &self.clicks {
             let progress = click_progress(click, at);
@@ -398,8 +398,8 @@ impl PointerState {
             return;
         };
         let height = (raw.len() / 6) as u32 / width.max(1);
-        let scale_x = width as f64 / f64::from(self.region.width.max(0.001));
-        let scale_y = height as f64 / f64::from(self.region.height.max(0.001));
+        let scale_x = f64::from(width) / f64::from(self.region.width.max(0.001));
+        let scale_y = f64::from(height) / f64::from(self.region.height.max(0.001));
         let scale = scale_x.max(scale_y).max(1.0);
         for click in &self.clicks {
             let progress = click_progress(click, at);
@@ -448,12 +448,14 @@ impl PointerState {
         let Some(cursor_image) = cursor.image.as_ref() else {
             return false;
         };
-        let scale_x = image.width() as f64 / f64::from(self.region.width.max(0.001));
-        let scale_y = image.height() as f64 / f64::from(self.region.height.max(0.001));
-        let left = ((position.0 as f64 - monitor.x as f64 - self.region.x as f64) * scale_x
+        let scale_x = f64::from(image.width()) / f64::from(self.region.width.max(0.001));
+        let scale_y = f64::from(image.height()) / f64::from(self.region.height.max(0.001));
+        let left = ((f64::from(position.0) - f64::from(monitor.x) - f64::from(self.region.x))
+            * scale_x
             - cursor.hotspot.0 * scale_x)
             .round() as i64;
-        let top = ((position.1 as f64 - monitor.y as f64 - self.region.y as f64) * scale_y
+        let top = ((f64::from(position.1) - f64::from(monitor.y) - f64::from(self.region.y))
+            * scale_y
             - cursor.hotspot.1 * scale_y)
             .round() as i64;
         blend_cursor(image, cursor_image, left, top)
@@ -485,12 +487,14 @@ impl PointerState {
         let Some(cursor_image) = cursor.image.as_ref() else {
             return false;
         };
-        let scale_x = width as f64 / f64::from(self.region.width.max(0.001));
-        let scale_y = height as f64 / f64::from(self.region.height.max(0.001));
-        let left = ((position.0 as f64 - monitor.x as f64 - self.region.x as f64) * scale_x
+        let scale_x = f64::from(width) / f64::from(self.region.width.max(0.001));
+        let scale_y = f64::from(height) / f64::from(self.region.height.max(0.001));
+        let left = ((f64::from(position.0) - f64::from(monitor.x) - f64::from(self.region.x))
+            * scale_x
             - cursor.hotspot.0 * scale_x)
             .round() as i64;
-        let top = ((position.1 as f64 - monitor.y as f64 - self.region.y as f64) * scale_y
+        let top = ((f64::from(position.1) - f64::from(monitor.y) - f64::from(self.region.y))
+            * scale_y
             - cursor.hotspot.1 * scale_y)
             .round() as i64;
         blend_cursor_hdr(width, height, raw, cursor_image, left, top, white_scale)
@@ -533,13 +537,13 @@ impl PointerState {
                 cbSize: size_of::<CURSORINFO>() as u32,
                 ..Default::default()
             };
-            GetCursorInfo(&mut info).ok()?;
+            GetCursorInfo(&raw mut info).ok()?;
             let mut point = POINT::default();
-            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).ok()?;
+            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut point).ok()?;
             let buttons = [
-                VK_LBUTTON.0 as i32,
-                VK_RBUTTON.0 as i32,
-                VK_MBUTTON.0 as i32,
+                i32::from(VK_LBUTTON.0),
+                i32::from(VK_RBUTTON.0),
+                i32::from(VK_MBUTTON.0),
             ]
             .into_iter()
             .enumerate()
@@ -613,30 +617,30 @@ fn visit_click_effect(
             let radius = (12.0 + progress * 16.0) * scale;
             let thickness = (2.0 * scale).max(1.5);
             visit_ring(canvas, radius, thickness, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Dot => {
             let radius = (7.0 + progress * 2.0) * scale;
             visit_disc(canvas, radius, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Outline => {
             let radius = (11.0 + progress * 9.0) * scale;
             let thickness = (2.0 * scale).max(1.5);
             visit_ring(canvas, radius, thickness, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
             visit_disc(canvas, 2.8 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Cross => {
             let half_length = (7.0 + progress * 12.0) * scale;
             let thickness = (2.5 * scale).max(1.5);
             visit_cross(canvas, half_length, thickness, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Diamond => {
@@ -648,10 +652,10 @@ fn visit_click_effect(
                 (canvas.center_x - radius, canvas.center_y),
             ];
             visit_polygon_outline(canvas, &points, (2.0 * scale).max(1.5), |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
             visit_disc(canvas, 1.8 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Corners => {
@@ -686,7 +690,7 @@ fn visit_click_effect(
             let outer = (15.0 + progress * 17.0) * scale;
             let thickness = (2.0 * scale).max(1.5);
             visit_burst(canvas, inner, outer, thickness, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Ripple => {
@@ -710,7 +714,7 @@ fn visit_click_effect(
         ClickEffect::Pulse => {
             let radius = (8.5 + (progress * std::f64::consts::PI).sin() * 3.0) * scale;
             visit_disc(canvas, radius, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha * 0.28)
+                visit(x, y, CLICK_COLOR, coverage * alpha * 0.28);
             });
             visit_ring(
                 canvas,
@@ -724,24 +728,24 @@ fn visit_click_effect(
             visit_sparkle(canvas, radius, |x, y, coverage| {
                 let horizontal = (f64::from(x) + 0.5 - canvas.center_x) / radius.max(0.001);
                 let color = mix_color(CLICK_PALETTE[2], CLICK_PALETTE[4], horizontal * 0.5 + 0.5);
-                visit(x, y, color, coverage * alpha)
+                visit(x, y, color, coverage * alpha);
             });
             visit_disc(canvas, 2.2 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Orbit => {
             let radius = (9.0 + progress * 16.0) * scale;
             let angle = -std::f64::consts::FRAC_PI_2 + progress * std::f64::consts::TAU * 1.35;
             visit_ring(canvas, radius, (0.9 * scale).max(0.8), |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[4], coverage * alpha * 0.24)
+                visit(x, y, CLICK_PALETTE[4], coverage * alpha * 0.24);
             });
             for (index, offset, color) in [
                 (0usize, 0.0, CLICK_COLOR),
                 (1usize, std::f64::consts::PI, CLICK_PALETTE[3]),
             ] {
                 for trail in 0..3 {
-                    let trail_angle = angle + offset - trail as f64 * 0.18;
+                    let trail_angle = angle + offset - f64::from(trail) * 0.18;
                     let particle = ClickCanvas {
                         center_x: canvas.center_x + trail_angle.cos() * radius,
                         center_y: canvas.center_y + trail_angle.sin() * radius,
@@ -749,27 +753,28 @@ fn visit_click_effect(
                     };
                     visit_disc(
                         particle,
-                        (2.2 - trail as f64 * 0.45).max(0.8) * scale,
+                        (2.2 - f64::from(trail) * 0.45).max(0.8) * scale,
                         |x, y, coverage| {
                             visit(
                                 x,
                                 y,
                                 color,
-                                coverage * alpha * (1.0 - trail as f64 * 0.28) / (index + 1) as f64,
-                            )
+                                coverage * alpha * (1.0 - f64::from(trail) * 0.28)
+                                    / (index + 1) as f64,
+                            );
                         },
                     );
                 }
             }
             visit_disc(canvas, 1.7 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Radar => {
             let radius = (8.0 + progress * 25.0) * scale;
             let sweep = -std::f64::consts::FRAC_PI_2 + progress * std::f64::consts::TAU * 1.2;
             visit_ring(canvas, radius, (1.0 * scale).max(0.8), |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[3], coverage * alpha * 0.35)
+                visit(x, y, CLICK_PALETTE[3], coverage * alpha * 0.35);
             });
             visit_disc(canvas, radius, |x, y, coverage| {
                 let dx = f64::from(x) + 0.5 - canvas.center_x;
@@ -781,7 +786,7 @@ fn visit_click_effect(
                 let difference = difference.abs();
                 let wedge = (0.42 - difference).clamp(0.0, 1.0);
                 let color = mix_color(CLICK_COLOR, CLICK_PALETTE[3], progress);
-                visit(x, y, color, coverage * wedge * alpha * 0.48)
+                visit(x, y, color, coverage * wedge * alpha * 0.48);
             });
             visit_segment(
                 canvas,
@@ -798,7 +803,7 @@ fn visit_click_effect(
                 ..canvas
             };
             visit_disc(head, 2.0 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Firework => visit_firework(canvas, progress, scale, alpha, &mut visit),
@@ -821,7 +826,7 @@ fn visit_click_effect(
                 (4.5 * scale).max(2.0),
                 |x, y, coverage| {
                     let color = angular_color(canvas, x, y, &colors);
-                    visit(x, y, color, coverage * alpha * 0.72)
+                    visit(x, y, color, coverage * alpha * 0.72);
                 },
             );
         }
@@ -829,10 +834,10 @@ fn visit_click_effect(
             let colors = [CLICK_PALETTE[2], CLICK_PALETTE[1], CLICK_PALETTE[3]];
             visit_disc(canvas, (7.0 + progress * 5.0) * scale, |x, y, coverage| {
                 let color = angular_color(canvas, x, y, &colors);
-                visit(x, y, color, coverage * alpha * 0.46)
+                visit(x, y, color, coverage * alpha * 0.46);
             });
             visit_disc(canvas, 2.2 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Nebula => {
@@ -863,7 +868,7 @@ fn visit_click_effect(
                 );
             }
             visit_disc(canvas, 1.8 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Rainbow => {
@@ -881,7 +886,7 @@ fn visit_click_effect(
                 (4.0 * scale).max(2.2),
                 |x, y, coverage| {
                     let color = angular_color(canvas, x, y, &colors);
-                    visit(x, y, color, coverage * alpha * 0.78)
+                    visit(x, y, color, coverage * alpha * 0.78);
                 },
             );
             visit_glow(
@@ -932,10 +937,10 @@ fn visit_firework(
     let top = (canvas.center_y - outer - thickness).floor().max(0.0) as u32;
     let right = (canvas.center_x + outer + thickness)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + outer + thickness)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     let colors = [
         CLICK_PALETTE[0],
         CLICK_PALETTE[1],
@@ -971,7 +976,7 @@ fn visit_firework(
         }
     }
     visit_disc(canvas, 2.8 * scale, |x, y, coverage| {
-        visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+        visit(x, y, CLICK_PALETTE[6], coverage * alpha);
     });
 }
 
@@ -1000,7 +1005,7 @@ fn visit_comet(
                 y,
                 colors[index % colors.len()],
                 coverage * particle_alpha,
-            )
+            );
         });
     }
 }
@@ -1034,7 +1039,7 @@ fn visit_confetti(
                 y,
                 colors[index % colors.len()],
                 coverage * alpha * (1.0 - progress * 0.35),
-            )
+            );
         });
     }
 }
@@ -1070,7 +1075,7 @@ fn visit_stardust(
                 y,
                 colors[index % colors.len()],
                 coverage * alpha * twinkle,
-            )
+            );
         });
     }
 }
@@ -1117,11 +1122,11 @@ fn visit_rocket(
                 y,
                 colors[index % colors.len()],
                 coverage * alpha * (1.0 - index as f64 / 11.0),
-            )
+            );
         });
     }
     visit_disc(head, 2.3 * scale, |x, y, coverage| {
-        visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+        visit(x, y, CLICK_PALETTE[6], coverage * alpha);
     });
 }
 
@@ -1143,8 +1148,8 @@ fn visit_polygon_outline(
         .fold(f64::NEG_INFINITY, f64::max);
     let left = (left - thickness).floor().max(0.0) as u32;
     let top = (top - thickness).floor().max(0.0) as u32;
-    let right = (right + thickness).ceil().min(canvas.width as f64) as u32;
-    let bottom = (bottom + thickness).ceil().min(canvas.height as f64) as u32;
+    let right = (right + thickness).ceil().min(f64::from(canvas.width)) as u32;
+    let bottom = (bottom + thickness).ceil().min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
             let px = f64::from(x) + 0.5;
@@ -1174,8 +1179,10 @@ fn visit_segment(
 ) {
     let left = (ax.min(bx) - thickness).floor().max(0.0) as u32;
     let top = (ay.min(by) - thickness).floor().max(0.0) as u32;
-    let right = (ax.max(bx) + thickness).ceil().min(canvas.width as f64) as u32;
-    let bottom = (ay.max(by) + thickness).ceil().min(canvas.height as f64) as u32;
+    let right = (ax.max(bx) + thickness).ceil().min(f64::from(canvas.width)) as u32;
+    let bottom = (ay.max(by) + thickness)
+        .ceil()
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
             let distance =
@@ -1193,10 +1200,10 @@ fn visit_sparkle(canvas: ClickCanvas, radius: f64, mut visit: impl FnMut(u32, u3
     let top = (canvas.center_y - radius - 1.0).floor().max(0.0) as u32;
     let right = (canvas.center_x + radius + 1.0)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + radius + 1.0)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     let points: [(f64, f64); 8] = std::array::from_fn(|index| {
         let angle = -std::f64::consts::FRAC_PI_2 + index as f64 * std::f64::consts::FRAC_PI_4;
         let length = if index % 2 == 0 {
@@ -1253,8 +1260,12 @@ fn visit_glow(
 ) {
     let left = (canvas.center_x - radius).floor().max(0.0) as u32;
     let top = (canvas.center_y - radius).floor().max(0.0) as u32;
-    let right = (canvas.center_x + radius).ceil().min(canvas.width as f64) as u32;
-    let bottom = (canvas.center_y + radius).ceil().min(canvas.height as f64) as u32;
+    let right = (canvas.center_x + radius)
+        .ceil()
+        .min(f64::from(canvas.width)) as u32;
+    let bottom = (canvas.center_y + radius)
+        .ceil()
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
             let distance = ((f64::from(x) + 0.5 - canvas.center_x).powi(2)
@@ -1285,14 +1296,14 @@ fn visit_ring(
     let top = (canvas.center_y - radius - thickness).floor().max(0.0) as u32;
     let right = (canvas.center_x + radius + thickness)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + radius + thickness)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
-            let distance = ((x as f64 + 0.5 - canvas.center_x).powi(2)
-                + (y as f64 + 0.5 - canvas.center_y).powi(2))
+            let distance = ((f64::from(x) + 0.5 - canvas.center_x).powi(2)
+                + (f64::from(y) + 0.5 - canvas.center_y).powi(2))
             .sqrt();
             let coverage = (thickness / 2.0 + 0.5 - (distance - radius).abs()).clamp(0.0, 1.0);
             if coverage > 0.0 {
@@ -1307,14 +1318,14 @@ fn visit_disc(canvas: ClickCanvas, radius: f64, mut visit: impl FnMut(u32, u32, 
     let top = (canvas.center_y - radius - 1.0).floor().max(0.0) as u32;
     let right = (canvas.center_x + radius + 1.0)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + radius + 1.0)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
-            let distance = ((x as f64 + 0.5 - canvas.center_x).powi(2)
-                + (y as f64 + 0.5 - canvas.center_y).powi(2))
+            let distance = ((f64::from(x) + 0.5 - canvas.center_x).powi(2)
+                + (f64::from(y) + 0.5 - canvas.center_y).powi(2))
             .sqrt();
             let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
             if coverage > 0.0 {
@@ -1334,14 +1345,14 @@ fn visit_cross(
     let top = (canvas.center_y - half_length - thickness).floor().max(0.0) as u32;
     let right = (canvas.center_x + half_length + thickness)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + half_length + thickness)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
-            let dx = (x as f64 + 0.5 - canvas.center_x).abs();
-            let dy = (y as f64 + 0.5 - canvas.center_y).abs();
+            let dx = (f64::from(x) + 0.5 - canvas.center_x).abs();
+            let dy = (f64::from(y) + 0.5 - canvas.center_y).abs();
             let horizontal = if dx <= half_length {
                 dy
             } else {
@@ -1371,10 +1382,10 @@ fn visit_burst(
     let top = (canvas.center_y - outer - thickness).floor().max(0.0) as u32;
     let right = (canvas.center_x + outer + thickness)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + outer + thickness)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     let directions: [(f64, f64); 8] = std::array::from_fn(|ray| {
         let angle = ray as f64 * std::f64::consts::FRAC_PI_4;
         let (sin, cos) = angle.sin_cos();
@@ -1382,8 +1393,8 @@ fn visit_burst(
     });
     for y in top..bottom {
         for x in left..right {
-            let px = x as f64 + 0.5;
-            let py = y as f64 + 0.5;
+            let px = f64::from(x) + 0.5;
+            let py = f64::from(y) + 0.5;
             let mut distance = f64::INFINITY;
             for (sin, cos) in directions {
                 distance = distance.min(distance_to_segment(
@@ -1461,7 +1472,7 @@ fn blend_hdr_pixel(width: u32, raw: &mut [u8], x: u32, y: u32, color: [f32; 3], 
 
 fn f16_to_f32(bits: u16) -> f32 {
     let sign = u32::from(bits & 0x8000) << 16;
-    let exponent = ((bits >> 10) & 0x1f) as i32;
+    let exponent = i32::from((bits >> 10) & 0x1f);
     let mantissa = u32::from(bits & 0x03ff);
     match exponent {
         0 => f32::from_bits(sign) * (mantissa as f32) / 16_777_216.0,
@@ -1487,14 +1498,14 @@ fn f32_to_f16_bits(value: f32) -> u16 {
 #[cfg(any(target_os = "windows", test))]
 fn blend_cursor(image: &mut RgbaImage, cursor: &RgbaImage, left: i64, top: i64) -> bool {
     let mut drawn = false;
-    for y in 0..cursor.height() as i64 {
+    for y in 0..i64::from(cursor.height()) {
         let target_y = top + y;
-        if !(0..image.height() as i64).contains(&target_y) {
+        if !(0..i64::from(image.height())).contains(&target_y) {
             continue;
         }
-        for x in 0..cursor.width() as i64 {
+        for x in 0..i64::from(cursor.width()) {
             let target_x = left + x;
-            if !(0..image.width() as i64).contains(&target_x) {
+            if !(0..i64::from(image.width())).contains(&target_x) {
                 continue;
             }
             let source = cursor.get_pixel(x as u32, y as u32);
@@ -1523,14 +1534,14 @@ fn blend_cursor_hdr(
     white_scale: f32,
 ) -> bool {
     let mut drawn = false;
-    for y in 0..cursor.height() as i64 {
+    for y in 0..i64::from(cursor.height()) {
         let target_y = top + y;
-        if !(0..height as i64).contains(&target_y) {
+        if !(0..i64::from(height)).contains(&target_y) {
             continue;
         }
-        for x in 0..cursor.width() as i64 {
+        for x in 0..i64::from(cursor.width()) {
             let target_x = left + x;
-            if !(0..width as i64).contains(&target_x) {
+            if !(0..i64::from(width)).contains(&target_x) {
                 continue;
             }
             let source = cursor.get_pixel(x as u32, y as u32);
@@ -1648,7 +1659,7 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
                 0,
                 rows as u32,
                 Some(bits.as_mut_ptr().cast()),
-                (&mut info as *mut MaskInfo).cast(),
+                (&raw mut info).cast(),
                 DIB_RGB_COLORS,
             )
         };
@@ -1690,7 +1701,7 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
 
     unsafe {
         let mut icon = ICONINFO::default();
-        GetIconInfo(HICON(handle as *mut _), &mut icon).ok()?;
+        GetIconInfo(HICON(handle as *mut _), &raw mut icon).ok()?;
         let mut resources = CursorGdiResources {
             color: Some(icon.hbmColor),
             mask: Some(icon.hbmMask),
@@ -1702,7 +1713,7 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
         if GetObjectW(
             resources.mask?.into(),
             size_of::<BITMAP>() as i32,
-            Some((&mut mask as *mut BITMAP).cast()),
+            Some((&raw mut mask).cast()),
         ) == 0
         {
             return None;
@@ -1740,9 +1751,9 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
         };
         let bitmap = match CreateDIBSection(
             Some(dc),
-            &info,
+            &raw const info,
             DIB_RGB_COLORS,
-            &mut bits,
+            &raw mut bits,
             Some(HANDLE::default()),
             0,
         ) {
@@ -1891,7 +1902,7 @@ mod tests {
             hbmMask: mask,
             hbmColor: color,
         };
-        let cursor = unsafe { CreateIconIndirect(&info) };
+        let cursor = unsafe { CreateIconIndirect(&raw const info) };
         unsafe {
             let _ = DeleteObject(mask.into());
             let _ = DeleteObject(color.into());

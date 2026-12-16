@@ -469,7 +469,7 @@ mod hex_color {
 
     struct Color;
 
-    impl<'de> Visitor<'de> for Color {
+    impl Visitor<'_> for Color {
         type Value = u32;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -497,7 +497,7 @@ mod hex_color {
         /// TOML hands over integers as `i64`; keep the same rule.
         fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<u32, E> {
             match u32::try_from(value) {
-                Ok(value) => self.visit_u64(value as u64),
+                Ok(value) => self.visit_u64(u64::from(value)),
                 Err(_) => Ok(INVALID),
             }
         }

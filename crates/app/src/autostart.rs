@@ -1,4 +1,4 @@
-//! Launch at login via `auto-launch` (LaunchAgent on macOS, registry Run key on
+//! Launch at login via `auto-launch` (`LaunchAgent` on macOS, registry Run key on
 //! Windows).
 
 use anyhow::{Context as _, Result, anyhow};
@@ -164,7 +164,7 @@ fn apply_outcome(outcome: SyncOutcome, generation: u64, cx: &mut App) {
             )
             .to_string(),
             cx,
-        )
+        );
     });
 }
 

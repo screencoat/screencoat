@@ -11,7 +11,7 @@ use crate::{MonitorInfo, Region};
 pub struct WindowInfo {
     /// Global monitor units, matching `MonitorInfo::{x,y}`.
     pub region: Region,
-    /// Platform window id (CGWindowNumber or HWND).
+    /// Platform window id (`CGWindowNumber` or HWND).
     pub id: u64,
     /// Owning process id; 0 when the platform does not report one.
     pub pid: u32,
@@ -58,23 +58,22 @@ mod imp {
 
     unsafe fn dict_value(dict: &CFDictionary, key: &str) -> Option<*const c_void> {
         let key = CFString::from_str(key);
-        let value = unsafe { dict.value((key.as_ref() as *const CFString).cast()) };
+        let value = unsafe { dict.value(std::ptr::from_ref::<CFString>(key.as_ref()).cast()) };
         (!value.is_null()).then_some(value)
     }
 
     unsafe fn dict_i32(dict: &CFDictionary, key: &str) -> Option<i32> {
         let value = unsafe { dict_value(dict, key)? };
-        let number = unsafe { &*(value as *const CFNumber) };
+        let number = unsafe { &*value.cast::<CFNumber>() };
         let mut out = 0i32;
-        unsafe { number.value(CFNumberType::IntType, (&mut out as *mut i32).cast()) }.then_some(out)
+        unsafe { number.value(CFNumberType::IntType, (&raw mut out).cast()) }.then_some(out)
     }
 
     unsafe fn dict_f64(dict: &CFDictionary, key: &str) -> Option<f64> {
         let value = unsafe { dict_value(dict, key)? };
-        let number = unsafe { &*(value as *const CFNumber) };
+        let number = unsafe { &*value.cast::<CFNumber>() };
         let mut out = 0f64;
-        unsafe { number.value(CFNumberType::Float64Type, (&mut out as *mut f64).cast()) }
-            .then_some(out)
+        unsafe { number.value(CFNumberType::Float64Type, (&raw mut out).cast()) }.then_some(out)
     }
 
     pub fn all() -> Vec<WindowInfo> {
@@ -91,7 +90,7 @@ mod imp {
             if entry.is_null() {
                 continue;
             }
-            let dict = unsafe { &*(entry as *const CFDictionary) };
+            let dict = unsafe { &*entry.cast::<CFDictionary>() };
             unsafe {
                 // Invisible helpers and capture-excluded windows are not in the
                 // frozen frame, so selecting them would capture the wrong pixels.
@@ -112,9 +111,9 @@ mod imp {
                 let Some(bounds) = dict_value(dict, "kCGWindowBounds") else {
                     continue;
                 };
-                let bounds = &*(bounds as *const CFDictionary);
+                let bounds = &*bounds.cast::<CFDictionary>();
                 let mut rect = CGRect::default();
-                if !CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut rect) {
+                if !CGRectMakeWithDictionaryRepresentation(Some(bounds), &raw mut rect) {
                     continue;
                 }
                 if rect.size.width < 1.0 || rect.size.height < 1.0 {
@@ -159,13 +158,13 @@ mod imp {
             DwmGetWindowAttribute(
                 hwnd,
                 DWMWA_EXTENDED_FRAME_BOUNDS,
-                (&mut rect as *mut RECT).cast(),
+                (&raw mut rect).cast(),
                 size_of::<RECT>() as u32,
             )
         };
         if dwm.is_err() {
             unsafe {
-                let _ = GetWindowRect(hwnd, &mut rect);
+                let _ = GetWindowRect(hwnd, &raw mut rect);
             }
         }
         rect
@@ -187,7 +186,7 @@ mod imp {
             let _ = DwmGetWindowAttribute(
                 hwnd,
                 DWMWA_CLOAKED,
-                (&mut cloaked as *mut u32).cast(),
+                (&raw mut cloaked).cast(),
                 size_of::<u32>() as u32,
             );
             if cloaked != 0 {
@@ -196,7 +195,7 @@ mod imp {
             let rect = window_rect(hwnd);
             if rect.right > rect.left && rect.bottom > rect.top {
                 let mut pid = 0u32;
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                GetWindowThreadProcessId(hwnd, Some(&raw mut pid));
                 windows.push(WindowInfo::new(
                     Region::new(
                         rect.left as f32,
@@ -216,10 +215,7 @@ mod imp {
         // EnumWindows walks top-level windows front-to-back.
         let mut windows = Vec::new();
         unsafe {
-            let _ = EnumWindows(
-                Some(enum_window),
-                LPARAM(&mut windows as *mut Vec<WindowInfo> as isize),
-            );
+            let _ = EnumWindows(Some(enum_window), LPARAM(&raw mut windows as isize));
         }
         windows
     }

@@ -487,7 +487,7 @@ fn reserve_file_name(dir: &Path, name: &str) -> Result<String> {
 }
 
 fn file_size(path: &Path) -> u64 {
-    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+    std::fs::metadata(path).map_or(0, |meta| meta.len())
 }
 
 fn validate_entry(entry: &HistoryEntry) -> Result<()> {
@@ -1188,7 +1188,7 @@ mod tests {
         assert!(history.is_empty());
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
-            .filter_map(|entry| entry.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|entry| entry.file_name() != INDEX_FILE)
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");

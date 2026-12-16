@@ -160,7 +160,7 @@ pub fn open_file(
             }),
             Err(err) => Controller::global(cx)
                 .update(cx, |controller, cx| controller.fail(format!("{err:#}"), cx)),
-        })
+        });
     })
     .detach();
 }
@@ -662,7 +662,7 @@ impl ImageEditorView {
                     StyleEvent::Color(color) => this.annotations.set_color(color),
                     StyleEvent::Size(size) => this.annotations.set_size(size),
                     StyleEvent::Persist(tools) => {
-                        persist_tool_defaults(this.annotations.config(), tools, cx)
+                        persist_tool_defaults(this.annotations.config(), tools, cx);
                     }
                 }
                 cx.notify();
@@ -689,7 +689,7 @@ impl ImageEditorView {
         window.on_window_should_close(cx, move |_window, cx| {
             weak.update(cx, |this, cx| {
                 this.flush_style_persist(cx);
-                this.remember_if_unrecorded(cx)
+                this.remember_if_unrecorded(cx);
             })
             .ok();
             true
@@ -1116,7 +1116,7 @@ impl ImageEditorView {
         if !self.crop_mode && wheel_changes_size(&event.modifiers, true) {
             let current = self.annotations.style().size;
             self.style_controls.update(cx, |controls, cx| {
-                controls.wheel_size(current, event.delta, cx)
+                controls.wheel_size(current, event.delta, cx);
             });
             cx.stop_propagation();
             return;
@@ -1804,7 +1804,7 @@ impl Render for ImageEditorView {
                                                             });
                                                         }
                                                     },
-                                                    move |bounds, _, window, cx| {
+                                                    move |bounds, (), window, cx| {
                                                         let viewport =
                                                             annotation_scroll_handle.bounds();
                                                         let visible_top = (viewport.top()
@@ -2290,13 +2290,13 @@ impl Render for ImageEditorView {
                                     .occlude()
                                     .cursor_default()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
+                                        cx.stop_propagation();
                                     })
                                     .on_mouse_down(MouseButton::Middle, |_, _, cx| {
-                                        cx.stop_propagation()
+                                        cx.stop_propagation();
                                     })
                                     .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                                        cx.stop_propagation()
+                                        cx.stop_propagation();
                                     })
                                     .px_2()
                                     .py_1()
@@ -2559,9 +2559,7 @@ mod tests {
         let img = snapit_capture::RgbaImage::from_fn(20, 100, |x, y| {
             image::Rgba([x as u8, y as u8, (x + y) as u8, 255])
         });
-        let disk = ImageSource::Disk(Arc::new(
-            DiskImage::from_image(&img).unwrap(),
-        ));
+        let disk = ImageSource::Disk(Arc::new(DiskImage::from_image(&img).unwrap()));
         let crop = CropRect {
             left: 4,
             top: 30,

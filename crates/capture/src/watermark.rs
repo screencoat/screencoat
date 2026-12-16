@@ -704,7 +704,7 @@ fn fit_image_dimensions(
         scale.is_finite() && scale > 0.0,
         "watermark image scale must be finite and positive"
     );
-    let natural_width = requested_width as f64 * f64::from(scale);
+    let natural_width = f64::from(requested_width) * f64::from(scale);
     ensure!(
         requested_width.is_finite() && requested_width > 0.0 && natural_width.is_finite(),
         "watermark image width must be finite and positive"
@@ -716,8 +716,8 @@ fn fit_image_dimensions(
         "watermark image height must be finite and positive"
     );
     let fit = 1.0_f64
-        .min(MAX_IMAGE_SIDE as f64 / natural_width)
-        .min(MAX_IMAGE_SIDE as f64 / natural_height)
+        .min(f64::from(MAX_IMAGE_SIDE) / natural_width)
+        .min(f64::from(MAX_IMAGE_SIDE) / natural_height)
         .min((MAX_IMAGE_PIXELS as f64 / natural_width / natural_height).sqrt());
     let fitted_width = natural_width * fit;
     let fitted_height = natural_height * fit;
@@ -1439,17 +1439,19 @@ fn clip_tile(
     range_rows: u32,
 ) -> Option<RasterTile> {
     let range_end = range_start.saturating_add(range_rows).min(canvas_height);
-    let left = x.max(0).min(canvas_width as i64) as u32;
-    let top = y.max(range_start as i64).min(range_end as i64) as u32;
-    let right = (x + base.width() as i64).max(0).min(canvas_width as i64) as u32;
-    let bottom = (y + base.height() as i64)
-        .max(range_start as i64)
-        .min(range_end as i64) as u32;
+    let left = x.max(0).min(i64::from(canvas_width)) as u32;
+    let top = y.max(i64::from(range_start)).min(i64::from(range_end)) as u32;
+    let right = (x + i64::from(base.width()))
+        .max(0)
+        .min(i64::from(canvas_width)) as u32;
+    let bottom = (y + i64::from(base.height()))
+        .max(i64::from(range_start))
+        .min(i64::from(range_end)) as u32;
     if right <= left || bottom <= top {
         return None;
     }
-    let source_x = (left as i64 - x) as u32;
-    let source_y = (top as i64 - y) as u32;
+    let source_x = (i64::from(left) - x) as u32;
+    let source_y = (i64::from(top) - y) as u32;
     let width = right - left;
     let height = bottom - top;
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);

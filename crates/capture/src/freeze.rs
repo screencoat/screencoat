@@ -14,12 +14,12 @@ use xcap::Monitor;
 pub(crate) fn display(monitor: &Monitor) -> Result<RgbaImage> {
     let bounds = CGRect {
         origin: CGPoint {
-            x: monitor.x()? as f64,
-            y: monitor.y()? as f64,
+            x: f64::from(monitor.x()?),
+            y: f64::from(monitor.y()?),
         },
         size: CGSize {
-            width: monitor.width()? as f64,
-            height: monitor.height()? as f64,
+            width: f64::from(monitor.width()?),
+            height: f64::from(monitor.height()?),
         },
     };
     let width = bounds.size.width;
@@ -91,8 +91,7 @@ fn aspect_of(image: &CGImage) -> Option<f64> {
 fn bgra_to_rgba(src: &[u8], dst: &mut [u8], width: usize, height: usize, stride: usize) {
     let row_bytes = width * 4;
     let threads = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
+        .map_or(4, std::num::NonZeroUsize::get)
         .clamp(2, 8)
         .min(height);
     if threads <= 1 || row_bytes * height < 1024 * 1024 {

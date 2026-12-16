@@ -41,7 +41,7 @@ const CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(30);
 const MAX_MANIFEST_BYTES: u64 = 1 << 20;
 const MAX_NOTES_CHARS: usize = 4000;
 #[cfg(target_os = "windows")]
@@ -1187,7 +1187,7 @@ pub fn run_update_installer_helper() {
             if let Err(err) = start_command(&exe).spawn() {
                 eprintln!("update helper: restart failed: {err}");
             }
-            std::process::exit(if installed.is_ok() { 0 } else { 1 });
+            std::process::exit(i32::from(installed.is_err()));
         }
     }
 }
@@ -1242,7 +1242,7 @@ fn run_elevated_process(
                 info.lpParameters = params.as_ptr();
                 info.nShow = SW_HIDE;
 
-                if ShellExecuteExW(&mut info) == 0 {
+                if ShellExecuteExW(&raw mut info) == 0 {
                     let err = GetLastError();
                     if com {
                         CoUninitialize();
@@ -1267,7 +1267,7 @@ fn run_elevated_process(
                 let wait = WaitForSingleObject(process, INFINITE);
                 let mut code = 0u32;
                 let exit_known =
-                    wait == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code) != 0;
+                    wait == WAIT_OBJECT_0 && GetExitCodeProcess(process, &raw mut code) != 0;
                 CloseHandle(process);
                 if com {
                     CoUninitialize();
@@ -1452,7 +1452,7 @@ fn process_alive(pid: u32) -> Option<bool> {
             .then_some(false);
         }
         let mut code = 0;
-        let known = GetExitCodeProcess(process, &mut code) != 0;
+        let known = GetExitCodeProcess(process, &raw mut code) != 0;
         CloseHandle(process);
         known.then_some(code == STILL_ACTIVE as u32)
     }
@@ -1644,7 +1644,7 @@ fn now() -> i64 {
 
 fn open_panel(cx: &mut App) {
     Controller::global(cx).update(cx, |controller, cx| {
-        controller.open_panel(Panel::Update, cx)
+        controller.open_panel(Panel::Update, cx);
     });
 }
 
@@ -1763,11 +1763,11 @@ pub fn dismiss_job(cx: &mut App) {
 
 fn set_phase(id: u64, phase: Phase, cx: &mut App) -> bool {
     let changed = if let Some(job) = &mut cx.global_mut::<UpdateState>().job {
-        if job.id != id {
-            false
-        } else {
+        if job.id == id {
             job.phase = phase;
             true
+        } else {
+            false
         }
     } else {
         false
@@ -1816,7 +1816,7 @@ pub fn start_update(cx: &mut App) {
         cx.spawn(async move |cx| {
             let directory = match picked.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Ok(None)) | Ok(Err(_)) | Err(_) => None,
+                Ok(Ok(None) | Err(_)) | Err(_) => None,
             };
             cx.update(|cx| {
                 cx.global_mut::<UpdateState>().choosing_directory = false;
@@ -1865,7 +1865,7 @@ fn start_download(release: &Release, _directory: Option<PathBuf>, cx: &mut App) 
     cx.spawn(async move |cx| {
         while !poll_finished.load(Ordering::Relaxed) {
             cx.background_executor().timer(PROGRESS_INTERVAL).await;
-            cx.update(|cx| cx.refresh_windows());
+            cx.update(App::refresh_windows);
         }
     })
     .detach();

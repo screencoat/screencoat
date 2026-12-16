@@ -308,8 +308,7 @@ fn display_id_size(display_id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
     display_id
         .and_then(|id| cx.displays().into_iter().find(|d| d.id() == id))
         .or_else(|| cx.primary_display())
-        .map(|d| d.bounds().size)
-        .unwrap_or_else(|| size(px(1440.), px(900.)))
+        .map_or_else(|| size(px(1440.), px(900.)), |d| d.bounds().size)
 }
 
 /// Pin an image file, e.g. from history. The history index carries the HDR bit,
@@ -356,7 +355,7 @@ fn open_file_inner(path: PathBuf, scale: f32, hdr: Option<bool>, cx: &mut App) {
             Ok((captured, image)) => open(captured, image, None, cx),
             Err(err) => Controller::global(cx)
                 .update(cx, |controller, cx| controller.fail(format!("{err:#}"), cx)),
-        })
+        });
     })
     .detach();
 }
@@ -374,7 +373,7 @@ fn load_disk_pin(path: &Path, scale: f32) -> Result<(Captured, Arc<ImageSource>)
 }
 
 /// Inspect only PNG metadata so ordinary history files never need to be read
-/// into memory merely to discover whether they use SnapIt's HDR cICP profile.
+/// into memory merely to discover whether they use `SnapIt`'s HDR cICP profile.
 pub(crate) fn png_has_hdr_cicp(path: &Path) -> Result<bool> {
     let mut file = File::open(path)?;
     let mut signature = [0u8; 8];
@@ -664,11 +663,10 @@ impl PinView {
         self.zoom = zoom;
         let mut next = scaled(self.natural, zoom);
         let shift = if self.scrollable {
-            let max_h = window
-                .display(cx)
-                .map(|d| d.bounds().size.height)
-                .unwrap_or_else(|| display_id_size(None, cx).height)
-                * 0.85;
+            let max_h = window.display(cx).map_or_else(
+                || display_id_size(None, cx).height,
+                |d| d.bounds().size.height,
+            ) * 0.85;
             next.height = next.height.min(max_h).max(px(MIN_SIDE));
             // A tall pin keeps its top edge and scrolls instead, so the
             // content under the anchor stays put vertically too.
@@ -873,7 +871,7 @@ impl Render for PinView {
                     };
                     viewport_geometry.set(Some((visible_top, scroll_handle.offset().y)));
                 },
-                |_, _, _, _| {},
+                |_, (), _, _| {},
             ))
         };
 
@@ -891,10 +889,10 @@ impl Render for PinView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
-                this.set_zoom(this.zoom * 1.25, None, window, cx)
+                this.set_zoom(this.zoom * 1.25, None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
-                this.set_zoom(this.zoom / 1.25, None, window, cx)
+                this.set_zoom(this.zoom / 1.25, None, window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &ResetZoom, window, cx| this.set_zoom(1.0, None, window, cx)),

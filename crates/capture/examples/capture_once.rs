@@ -1,13 +1,15 @@
 //! Capture every monitor once and save PNGs: `cargo run -p snapit-capture --example capture_once [out_dir]`
-#![expect(unused_crate_dependencies, reason = "an example links every dependency of its package")]
+#![expect(
+    unused_crate_dependencies,
+    reason = "an example links every dependency of its package"
+)]
 
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {
     let out_dir = std::env::args()
         .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+        .map_or_else(std::env::temp_dir, PathBuf::from);
     for shot in snapit_capture::capture_all(&snapit_capture::hdr_candidates(), &[])? {
         let monitor = shot.monitor();
         let path = out_dir.join(format!("snapit-monitor-{}.png", monitor.id));
@@ -26,7 +28,7 @@ fn main() -> anyhow::Result<()> {
             image.width(),
             image.height(),
             monitor.scale_factor,
-            100.0 * lit as f64 / (image.width() as f64 * image.height() as f64),
+            100.0 * lit as f64 / (f64::from(image.width()) * f64::from(image.height())),
             path.display()
         );
     }

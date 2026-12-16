@@ -241,7 +241,7 @@ mod imp {
             AXUIElementCopyAttributeValue(
                 element,
                 CFRetained::as_ptr(&key).cast().as_ptr(),
-                &mut value,
+                &raw mut value,
             )
         };
         (error == AX_ERROR_SUCCESS)
@@ -251,46 +251,29 @@ mod imp {
 
     fn string_attr(element: AXUIElementRef, attribute: &str) -> Option<String> {
         let value = copy_attr(element, attribute)?;
-        let string = unsafe { &*(value.get() as *const CFString) };
+        let string = unsafe { &*value.get().cast::<CFString>() };
         Some(string.to_string())
     }
 
     fn point_attr(element: AXUIElementRef, attribute: &str) -> Option<CGPoint> {
         let value = copy_attr(element, attribute)?;
         let mut point = CGPoint::default();
-        let ok = unsafe {
-            AXValueGetValue(
-                value.get(),
-                AX_VALUE_CG_POINT,
-                (&mut point as *mut CGPoint).cast(),
-            )
-        };
+        let ok =
+            unsafe { AXValueGetValue(value.get(), AX_VALUE_CG_POINT, (&raw mut point).cast()) };
         (ok != 0).then_some(point)
     }
 
     fn size_attr(element: AXUIElementRef, attribute: &str) -> Option<CGSize> {
         let value = copy_attr(element, attribute)?;
         let mut size = CGSize::default();
-        let ok = unsafe {
-            AXValueGetValue(
-                value.get(),
-                AX_VALUE_CG_SIZE,
-                (&mut size as *mut CGSize).cast(),
-            )
-        };
+        let ok = unsafe { AXValueGetValue(value.get(), AX_VALUE_CG_SIZE, (&raw mut size).cast()) };
         (ok != 0).then_some(size)
     }
 
     fn rect_attr(element: AXUIElementRef, attribute: &str) -> Option<CGRect> {
         let value = copy_attr(element, attribute)?;
         let mut rect = CGRect::default();
-        let ok = unsafe {
-            AXValueGetValue(
-                value.get(),
-                AX_VALUE_CG_RECT,
-                (&mut rect as *mut CGRect).cast(),
-            )
-        };
+        let ok = unsafe { AXValueGetValue(value.get(), AX_VALUE_CG_RECT, (&raw mut rect).cast()) };
         (ok != 0).then_some(rect)
     }
 
@@ -388,7 +371,7 @@ mod imp {
                 return Vec::new();
             };
             let mut hit: AXUIElementRef = ptr::null();
-            if AXUIElementCopyElementAtPosition(application.get(), x, y, &mut hit)
+            if AXUIElementCopyElementAtPosition(application.get(), x, y, &raw mut hit)
                 != AX_ERROR_SUCCESS
                 || hit.is_null()
             {
@@ -482,7 +465,7 @@ mod imp {
     impl Drop for OwnedVariant {
         fn drop(&mut self) {
             unsafe {
-                let _ = VariantClear(&mut self.0);
+                let _ = VariantClear(&raw mut self.0);
             }
         }
     }
@@ -506,10 +489,10 @@ mod imp {
             let (mut x, mut y, mut width, mut height) = (0, 0, 0, 0);
             unsafe {
                 self.accLocation(
-                    &mut x,
-                    &mut y,
-                    &mut width,
-                    &mut height,
+                    &raw mut x,
+                    &raw mut y,
+                    &raw mut width,
+                    &raw mut height,
                     &child_variant(child),
                 )
                 .ok()?;
@@ -544,7 +527,8 @@ mod imp {
         let hwnd = HWND(window.id as usize as *mut c_void);
         let mut raw: *mut c_void = ptr::null_mut();
         let root = unsafe {
-            if AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, &IAccessible::IID, &mut raw).is_err()
+            if AccessibleObjectFromWindow(hwnd, OBJID_CLIENT, &IAccessible::IID, &raw mut raw)
+                .is_err()
                 || raw.is_null()
             {
                 return Vec::new();

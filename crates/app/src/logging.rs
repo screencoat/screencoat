@@ -308,7 +308,7 @@ impl log::Log for Fanout {
 /// Initialise the global logger. Call once, before any `log::*` use.
 ///
 /// The file sink records `Debug` and above; stderr keeps `Info` and above to
-/// match the previous env_logger behaviour. `RUST_LOG` is honoured for the file
+/// match the previous `env_logger` behaviour. `RUST_LOG` is honoured for the file
 /// level too when set (falls back to `debug`).
 pub fn init(log_path: &Path) {
     let file = match FileLogger::open(log_path) {

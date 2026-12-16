@@ -100,7 +100,7 @@ impl<'a> LockedMfBuffer<'a> {
     fn lock(buffer: &'a IMFMediaBuffer, required_bytes: u32) -> Result<(Self, *mut u8)> {
         let mut raw = std::ptr::null_mut();
         let mut max_bytes = 0;
-        unsafe { buffer.Lock(&mut raw, Some(&mut max_bytes), None) }?;
+        unsafe { buffer.Lock(&raw mut raw, Some(&raw mut max_bytes), None) }?;
         let locked = Self { buffer };
         validate_locked_buffer(max_bytes, required_bytes)?;
         if raw.is_null() {
@@ -216,7 +216,7 @@ impl Mp4Sink {
             width,
             height,
             max_width: options.max_width,
-            frame_ticks: TICKS_PER_SECOND / fps as i64,
+            frame_ticks: TICKS_PER_SECOND / i64::from(fps),
             last: None,
             frames: 0,
             t_scale: Duration::ZERO,
@@ -253,7 +253,7 @@ impl Mp4Sink {
                 for y in 0..height as usize {
                     let row = raw.add((height as usize - 1 - y) * stride);
                     let (src, _) = frame.as_raw()[y * stride..(y + 1) * stride].as_chunks::<4>();
-                    let dst = std::slice::from_raw_parts_mut(row as *mut [u8; 4], width as usize);
+                    let dst = std::slice::from_raw_parts_mut(row.cast::<[u8; 4]>(), width as usize);
                     for (into, from) in dst.iter_mut().zip(src) {
                         *into = [from[2], from[1], from[0], from[3]];
                     }
@@ -461,7 +461,7 @@ impl HdrMp4Sink {
             mixed_sdr_logged: false,
             stride,
             max_width: options.max_width,
-            frame_ticks: TICKS_PER_SECOND / fps as i64,
+            frame_ticks: TICKS_PER_SECOND / i64::from(fps),
             y: vec![0u8; y_len],
             uv: vec![0u8; uv_len],
             last_at: None,
@@ -628,7 +628,7 @@ impl FrameSink for HdrMp4Sink {
 /// rejects the `.mp4.part` files that recordings are written to.
 fn mp4_writer_attributes() -> Result<IMFAttributes> {
     let mut attributes: Option<IMFAttributes> = None;
-    unsafe { MFCreateAttributes(&mut attributes, 2) }.context("failed to create attributes")?;
+    unsafe { MFCreateAttributes(&raw mut attributes, 2) }.context("failed to create attributes")?;
     let attributes = attributes.context("failed to create attributes")?;
     unsafe { attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4) }
         .context("failed to select the MP4 container")?;
@@ -638,7 +638,7 @@ fn mp4_writer_attributes() -> Result<IMFAttributes> {
 /// Media Foundation packs two 32-bit attributes (size, ratio) into one
 /// `UINT64`: high half first.
 fn pack(high: u32, low: u32) -> u64 {
-    ((high as u64) << 32) | low as u64
+    (u64::from(high) << 32) | u64::from(low)
 }
 
 fn closing_sample(at: Duration, end: Duration, frame_ticks: i64) -> Option<(Duration, i64)> {

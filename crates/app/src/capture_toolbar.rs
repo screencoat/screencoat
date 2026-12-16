@@ -347,7 +347,7 @@ pub fn render_style_section(
     h_flex()
         .gap_2()
         .items_center()
-        .when_some(color, |this, color| this.child(color))
+        .when_some(color, gpui_kit::ParentElement::child)
         .child(div().w(px(88.)).flex_none().child(Slider::new(size_slider)))
         .child(
             div()
@@ -416,7 +416,7 @@ pub fn style_card(
             card.child(
                 canvas(
                     move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, _, _, _| (),
+                    |_, (), _, _| (),
                 )
                 .absolute()
                 .inset_0()

@@ -20,16 +20,13 @@ pub(crate) fn encode(
     let mut raw_writer = ApngWriter::new(BufWriter::new(file));
     let mut pending = receiver.into_iter();
     let first = loop {
-        match pending.next() {
-            Some(frame) => {
-                if let Some(scaled) = prepared(&frame.image, max_width) {
-                    break (frame, scaled);
-                }
+        if let Some(frame) = pending.next() {
+            if let Some(scaled) = prepared(&frame.image, max_width) {
+                break (frame, scaled);
             }
-            None => {
-                raw_writer.flush().context("failed to flush APNG file")?;
-                return Ok(());
-            }
+        } else {
+            raw_writer.flush().context("failed to flush APNG file")?;
+            return Ok(());
         }
     };
     let (first, first_image) = first;
@@ -150,12 +147,15 @@ fn write_frame<W: Write>(
 
 fn delay(duration: std::time::Duration) -> (u16, u16) {
     let milliseconds = duration.as_millis().max(1);
-    if milliseconds <= u16::MAX as u128 {
+    if milliseconds <= u128::from(u16::MAX) {
         (milliseconds as u16, 1_000)
-    } else if milliseconds <= u16::MAX as u128 * 10 {
+    } else if milliseconds <= u128::from(u16::MAX) * 10 {
         ((milliseconds / 10) as u16, 100)
     } else {
-        ((milliseconds / 1_000).clamp(1, u16::MAX as u128) as u16, 1)
+        (
+            (milliseconds / 1_000).clamp(1, u128::from(u16::MAX)) as u16,
+            1,
+        )
     }
 }
 

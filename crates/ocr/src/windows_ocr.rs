@@ -1,6 +1,6 @@
 //! `Windows.Media.Ocr` backend.
 //!
-//! The WinRT engine (`OcrEngine`, `SoftwareBitmap`) is compiled only on Windows.
+//! The `WinRT` engine (`OcrEngine`, `SoftwareBitmap`) is compiled only on Windows.
 //! Line → [`TextBlock`] mapping is shared so fixtures can run on any host.
 //!
 //! # Language
@@ -23,7 +23,7 @@
 //!   normalized, lower-left boxes).
 //! - No per-line confidence is exposed; [`TextBlock::confidence`] stays `None`.
 //! - Images larger than `OcrEngine::MaxImageDimension` are rejected.
-//! - If the WinRT engine cannot be created, [`crate::engine_with`] falls back
+//! - If the `WinRT` engine cannot be created, [`crate::engine_with`] falls back
 //!   to `ocrs`.
 
 #[cfg(windows)]
@@ -32,7 +32,7 @@ use anyhow::{Result, bail};
 
 use crate::{OcrEngine, RgbaImage, TextBlock};
 
-/// Pixel-space OCR lines, independent of WinRT, so fixtures run on any host.
+/// Pixel-space OCR lines, independent of `WinRT`, so fixtures run on any host.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mapping {
     use crate::{RgbaImage, TextBlock, TextBounds};
@@ -372,7 +372,7 @@ fn software_bitmap(image: &RgbaImage) -> Result<windows::Graphics::Imaging::Soft
     .context("SoftwareBitmap::CreateCopyWithAlphaFromBuffer failed")
 }
 
-/// WinRT `RecognizeAsync` needs an apartment on this thread.
+/// `WinRT` `RecognizeAsync` needs an apartment on this thread.
 /// `S_FALSE` / already-initialized errors are ignored so a GPUI worker can
 /// call this more than once. The apartment is not uninitialized: this runs
 /// on a thread-pool thread.
@@ -487,7 +487,7 @@ mod tests {
         assert_eq!(language_tag_candidates("zh-Hans"), ["zh-Hans"]);
         assert_eq!(language_tag_candidates("zh-Hant"), ["zh-Hant"]);
         assert_eq!(language_tag_candidates("ja"), ["ja"]);
-        assert!(language_tag_candidates("  ").is_empty());
+        assert_eq!(language_tag_candidates("  "), [] as [&str; 0]);
     }
 
     #[test]
@@ -519,7 +519,7 @@ mod tests {
                     .recognize(&image)
                     .expect("constructed Windows.Media.Ocr engine should recognize a bitmap");
                 for block in blocks {
-                    assert!(!block.text.trim().is_empty());
+                    assert_ne!(block.text.trim(), "");
                     assert!(block.bounds.x.is_finite() && block.bounds.x >= 0.0);
                     assert!(block.bounds.y.is_finite() && block.bounds.y >= 0.0);
                     assert!(block.bounds.width.is_finite() && block.bounds.width >= 0.0);

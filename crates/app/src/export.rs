@@ -175,10 +175,10 @@ impl ExportComposition {
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
-        self.hdr_source
-            .as_ref()
-            .map(|image| (image.width(), image.height()))
-            .unwrap_or_else(|| self.clean_sdr.dimensions())
+        self.hdr_source.as_ref().map_or_else(
+            || self.clean_sdr.dimensions(),
+            |image| (image.width(), image.height()),
+        )
     }
 
     pub(crate) fn hdr_source(&self) -> Option<&Arc<HdrImage>> {
@@ -419,7 +419,7 @@ impl HdrExport {
         let mut cached = self
             .preview
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(preview) = cached.upgrade() {
             return preview;
         }

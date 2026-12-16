@@ -80,7 +80,7 @@ impl HistoryStore {
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &HistoryEntry> {
-        self.history.iter().flat_map(|history| history.entries())
+        self.history.iter().flat_map(History::entries)
     }
 
     pub fn generation(&self) -> u64 {
@@ -331,7 +331,7 @@ impl HistoryStore {
             None => Ok(None),
         };
         match removed {
-            Ok(Some(_)) | Ok(None) => {}
+            Ok(Some(_) | None) => {}
             Err(err) => log::error!("failed to delete history entry: {err:#}"),
         }
         self.generation = self.generation.wrapping_add(1);

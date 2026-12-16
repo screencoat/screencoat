@@ -258,10 +258,7 @@ pub fn user_intervened(anchor: (f32, f32)) -> bool {
         return false;
     };
     if (x - anchor.0).abs() > 20.0 || (y - anchor.1).abs() > 20.0 {
-        log::debug!(
-            "scroll auto-scroll intervention: cursor={x},{y} anchor={:?}",
-            anchor
-        );
+        log::debug!("scroll auto-scroll intervention: cursor={x},{y} anchor={anchor:?}");
         return true;
     }
     false
@@ -392,7 +389,7 @@ mod imp {
 
     pub fn cursor_position() -> Option<(f32, f32)> {
         let mut pt = POINT::default();
-        if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+        if unsafe { GetCursorPos(&raw mut pt) }.is_ok() {
             Some((pt.x as f32, pt.y as f32))
         } else {
             None
@@ -418,9 +415,9 @@ mod imp {
             };
             loop {
                 let mut pid = 0;
-                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                GetWindowThreadProcessId(hwnd, Some(&raw mut pid));
                 let mut rect = windows::Win32::Foundation::RECT::default();
-                let contains_point = GetWindowRect(hwnd, &mut rect).is_ok()
+                let contains_point = GetWindowRect(hwnd, &raw mut rect).is_ok()
                     && point.x >= rect.left
                     && point.x < rect.right
                     && point.y >= rect.top
@@ -453,7 +450,7 @@ mod imp {
             let _ = DwmGetWindowAttribute(
                 hwnd,
                 DWMWA_CLOAKED,
-                (&mut cloaked as *mut u32).cast(),
+                (&raw mut cloaked).cast(),
                 size_of::<u32>() as u32,
             );
             cloaked != 0 || ex_style & pass_through == pass_through
@@ -591,7 +588,7 @@ mod tests {
         let up = wheel_wparam(ScrollDirection::Up, 2) as u32;
         let down = wheel_wparam(ScrollDirection::Down, 2) as u32;
         assert_eq!(up, 240 << 16);
-        assert_eq!(down, ((-240_i32) as u16 as u32) << 16);
+        assert_eq!(down, u32::from((-240_i32) as u16) << 16);
         assert_eq!(up & 0xffff, 0);
         assert_eq!(down & 0xffff, 0);
     }

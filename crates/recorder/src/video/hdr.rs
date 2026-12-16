@@ -1,7 +1,7 @@
 //! HDR frames for the HEVC sinks: linear scRGB in, PQ BT.2020 10-bit 4:2:0 out.
 //!
 //! The chain is the one HDR10 expects: linear extended sRGB -> linear BT.2020
-//! -> absolute nits -> ST 2084 PQ -> BT.2020 non-constant-luminance Y'CbCr,
+//! -> absolute nits -> ST 2084 PQ -> BT.2020 non-constant-luminance Y'`CbCr`,
 //! quantized to 10-bit video range and stored MSB-aligned in little-endian
 //! 16-bit words. That is P010 on Windows and 'x420' on macOS — the same layout,
 //! so both sinks share this converter.
@@ -17,14 +17,14 @@ use std::sync::OnceLock;
 use anyhow::{Result, bail};
 use snapit_capture::{HdrImage, RgbaImage};
 
-/// A converted frame: the Y plane followed by interleaved CbCr, both
+/// A converted frame: the Y plane followed by interleaved `CbCr`, both
 /// little-endian u16 with the 10-bit code in the high bits (`code << 6`).
 /// Only the tests read a whole frame at once; a sink uses [`convert_into`].
 #[cfg(test)]
 pub(crate) struct P010 {
     /// `width * height * 2` bytes, row-major.
     pub y: Vec<u8>,
-    /// `(width / 2) * (height / 2) * 4` bytes, CbCr pairs in row order.
+    /// `(width / 2) * (height / 2) * 4` bytes, `CbCr` pairs in row order.
     pub uv: Vec<u8>,
 }
 
@@ -164,7 +164,7 @@ fn srgb_to_linear(value: f32) -> f32 {
 /// Byte lengths of the two planes of a frame of this size: 10-bit samples are
 /// stored one per little-endian u16, and chroma is half resolution in both
 /// directions with Cb and Cr interleaved — half the luma plane, but with the
-/// same row length, since a chroma row has `width / 2` CbCr pairs.
+/// same row length, since a chroma row has `width / 2` `CbCr` pairs.
 pub(crate) fn plane_lens(width: u32, height: u32) -> (usize, usize) {
     let luma = width as usize * height as usize * 2;
     (luma, width as usize * height as usize)
@@ -200,8 +200,7 @@ pub(crate) fn convert_into(hdr: &HdrImage, y: &mut [u8], uv: &mut [u8]) {
         write_band(hdr, y, uv, 0, white, pq, f16);
     } else {
         let threads = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(4)
+            .map_or(4, std::num::NonZeroUsize::get)
             .clamp(2, 8)
             .min(chroma_rows);
         let rows_per_band = chroma_rows.div_ceil(threads);
@@ -217,7 +216,7 @@ pub(crate) fn convert_into(hdr: &HdrImage, y: &mut [u8], uv: &mut [u8]) {
     }
 }
 
-/// One band of chroma rows: two luma rows and one CbCr row per step.
+/// One band of chroma rows: two luma rows and one `CbCr` row per step.
 fn write_band(
     hdr: &HdrImage,
     y_band: &mut [u8],
@@ -531,8 +530,8 @@ mod tests {
         values[0] = [1.0, 0.0, 0.0];
         let mixed = convert(&frame(2, 2, &values, 203.0));
         let red = convert(&solid(2, 2, [1.0, 0.0, 0.0], 203.0));
-        let cb_mix = code(&mixed.uv[0..2]) as i32;
-        let cb_red = code(&red.uv[0..2]) as i32;
+        let cb_mix = i32::from(code(&mixed.uv[0..2]));
+        let cb_red = i32::from(code(&red.uv[0..2]));
         let expected = 512 + (cb_red - 512) / 4;
         assert!(cb_mix.abs_diff(expected) <= 1, "{cb_mix} vs {expected}");
     }
@@ -554,7 +553,7 @@ mod tests {
         for y in [0usize, 130, 259, 260, 400, 519] {
             // f16 quantizes the level; decode it back for the reference.
             let level = f16_to_f32(f32_to_f16_bits(0.05 + (y as f32 / height as f32) * 3.0));
-            let want = (64.0 + 876.0 * reference_pq(level as f64 * 203.0)).round() as u16;
+            let want = (64.0 + 876.0 * reference_pq(f64::from(level) * 203.0)).round() as u16;
             let row = &p010.y[y * width as usize * 2..(y + 1) * width as usize * 2];
             for sample in row.chunks(2) {
                 let got = code(sample);

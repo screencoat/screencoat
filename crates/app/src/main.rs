@@ -173,21 +173,21 @@ fn main() {
         });
         cx.on_action(|_: &Capture, cx| {
             Controller::global(cx).update(cx, |controller, cx| {
-                controller.start_capture(CaptureIntent::Choose, cx)
-            })
+                controller.start_capture(CaptureIntent::Choose, cx);
+            });
         });
         cx.on_action(|_: &OpenSettings, cx| {
             Controller::global(cx).update(cx, |controller, cx| {
-                controller.open_panel(Panel::Settings, cx)
-            })
+                controller.open_panel(Panel::Settings, cx);
+            });
         });
         cx.on_action(|_: &OpenHistory, cx| {
             Controller::global(cx).update(cx, |controller, cx| {
-                controller.open_panel(Panel::History, cx)
-            })
+                controller.open_panel(Panel::History, cx);
+            });
         });
         cx.on_action(|_: &PinLast, cx| {
-            Controller::global(cx).update(cx, |controller, cx| controller.pin_last(cx))
+            Controller::global(cx).update(cx, Controller::pin_last);
         });
         cx.on_action(|_: &CheckUpdates, cx| updater::check(true, cx));
         install_menus(cx);
@@ -201,7 +201,7 @@ fn main() {
         instance::poll_requests(instance::request_path(&dirs), events, cx);
         controller.update(cx, |controller, cx| match launch_request {
             Some(instance::LaunchRequest::Capture) => {
-                controller.start_capture(CaptureIntent::Choose, cx)
+                controller.start_capture(CaptureIntent::Choose, cx);
             }
             Some(instance::LaunchRequest::Draw) => controller.toggle_live_annotation(cx),
             Some(instance::LaunchRequest::Settings) => controller.open_panel(Panel::Settings, cx),

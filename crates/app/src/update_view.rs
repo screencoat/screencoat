@@ -260,7 +260,7 @@ impl UpdateView {
                         .primary()
                         .label(download_label)
                         .disabled(!has_asset)
-                        .when(has_asset, |this| this.cursor_pointer())
+                        .when(has_asset, gpui_kit::Styled::cursor_pointer)
                         .on_click(|_, _, cx| updater::start_update(cx)),
                 )
         };
@@ -289,7 +289,7 @@ impl UpdateView {
                         .child(t!("update.pre_release").to_string()),
                 )
             })
-            .when_some(status, |this, status| this.child(status))
+            .when_some(status, gpui_kit::ParentElement::child)
             .when(!has_asset, |this| {
                 this.child(
                     div()

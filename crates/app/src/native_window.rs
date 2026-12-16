@@ -1,4 +1,4 @@
-//! Native window flags SnapIt sets beyond what GPUI exposes: macOS window
+//! Native window flags `SnapIt` sets beyond what GPUI exposes: macOS window
 //! levels and pre-placement, click-through, capture exclusion, the caption
 //! drag of titlebar-less windows, non-activating control windows, the display
 //! under the pointer, and handing focus back to another app.
@@ -30,7 +30,7 @@ pub mod level {
     pub const RECORDING_OUTLINE: isize = 100;
     /// Live drawing canvases stay under the recording outline, so strokes
     /// outside the recorded region are dimmed like the rest of the screen,
-    /// and under every SnapIt control.
+    /// and under every `SnapIt` control.
     pub const LIVE_CANVAS: isize = 99;
 }
 
@@ -65,7 +65,7 @@ pub(crate) struct Popup {
     reveal: PopupReveal,
 }
 
-/// When a PopUp, DWM-cloaked from its creation on, is uncloaked.
+/// When a `PopUp`, DWM-cloaked from its creation on, is uncloaked.
 #[derive(Clone, Copy, Debug)]
 enum PopupReveal {
     /// Once a frame drawn at the corrected place is presented.
@@ -119,7 +119,7 @@ impl<V> OpenedWindow for (AnyWindowHandle, Entity<V>) {
 }
 
 /// Open a `WindowKind::PopUp` window through `open` (`cx.open_window` or
-/// `gpui_kit::open_window`). Every PopUp opens through here.
+/// `gpui_kit::open_window`). Every `PopUp` opens through here.
 ///
 /// On Windows, for a window opened with `show: true`:
 /// - GPUI splits the frame height evenly above and below the client area, but
@@ -178,8 +178,8 @@ pub(crate) fn open_popup<R: OpenedWindow>(
     }
 }
 
-/// The number ScreenCaptureKit knows this window by, for the keep-lists of
-/// SnapIt's own recordings and HDR screenshots. Only macOS needs one: Windows
+/// The number `ScreenCaptureKit` knows this window by, for the keep-lists of
+/// `SnapIt`'s own recordings and HDR screenshots. Only macOS needs one: Windows
 /// capture includes every window that is not excluded with
 /// `WDA_EXCLUDEFROMCAPTURE`.
 pub(crate) fn capture_window_number(window: &Window) -> Option<u32> {
@@ -195,7 +195,7 @@ pub(crate) fn capture_window_number(window: &Window) -> Option<u32> {
 /// Keep a control window out of the recording.
 ///
 /// Windows honours `WDA_EXCLUDEFROMCAPTURE` for Desktop Duplication. The macOS
-/// recorder drops the process's own windows through ScreenCaptureKit, so it
+/// recorder drops the process's own windows through `ScreenCaptureKit`, so it
 /// needs no per-window call.
 pub(crate) fn exclude_from_capture(window: &mut Window) {
     #[cfg(target_os = "windows")]
@@ -479,7 +479,7 @@ pub(crate) fn display_under_cursor() -> Option<DisplayId> {
         use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
         let mut point = POINT { x: 0, y: 0 };
-        if unsafe { GetCursorPos(&mut point) } == 0 {
+        if unsafe { GetCursorPos(&raw mut point) } == 0 {
             return None;
         }
         // GPUI's Windows display ids are the HMONITOR values.
@@ -493,7 +493,7 @@ pub(crate) fn display_under_cursor() -> Option<DisplayId> {
 }
 
 /// Whatever had keyboard focus in another app, so it can get it back after
-/// SnapIt took focus for a while (live drawing).
+/// `SnapIt` took focus for a while (live drawing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FocusTarget {
     #[cfg(target_os = "windows")]
@@ -503,7 +503,7 @@ pub(crate) struct FocusTarget {
 }
 
 impl FocusTarget {
-    /// The foreground window or app, unless it is SnapIt itself.
+    /// The foreground window or app, unless it is `SnapIt` itself.
     pub(crate) fn current() -> Option<Self> {
         #[cfg(target_os = "windows")]
         {
@@ -517,7 +517,7 @@ impl FocusTarget {
                 return None;
             }
             let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
             (pid != unsafe { GetCurrentProcessId() }).then_some(Self {
                 hwnd: hwnd as isize,
             })
@@ -541,7 +541,7 @@ impl FocusTarget {
         }
     }
 
-    /// Hand focus back. Only works while SnapIt is in the foreground, which it
+    /// Hand focus back. Only works while `SnapIt` is in the foreground, which it
     /// is whenever it took the focus in the first place.
     pub(crate) fn restore(self) {
         #[cfg(target_os = "windows")]
@@ -559,7 +559,7 @@ impl FocusTarget {
 }
 
 /// Give up keyboard focus when there is no app to hand it back to: macOS
-/// deactivates SnapIt so the next app in line becomes active. On Windows the
+/// deactivates `SnapIt` so the next app in line becomes active. On Windows the
 /// activation simply stays until the user clicks elsewhere.
 pub(crate) fn resign_focus() {
     #[cfg(target_os = "macos")]
@@ -585,7 +585,7 @@ pub(crate) fn begin_drag(window: &mut Window) {
     win::caption_drag(window);
 }
 
-/// PID of the frontmost other application (when SnapIt itself is not frontmost).
+/// PID of the frontmost other application (when `SnapIt` itself is not frontmost).
 pub fn frontmost_other_app() -> Option<i32> {
     #[cfg(target_os = "macos")]
     {
@@ -597,7 +597,7 @@ pub fn frontmost_other_app() -> Option<i32> {
     }
 }
 
-/// Activates SnapIt alone (on macOS, without NSApplicationActivateAllWindows) so
+/// Activates `SnapIt` alone (on macOS, without `NSApplicationActivateAllWindows`) so
 /// settings/history/editor windows already open in the background are not pulled
 /// to the front along with it.
 #[cfg(target_os = "macos")]
@@ -606,7 +606,7 @@ pub fn activate_app_single_window() {
 }
 
 /// After a capture/recording ends, hands focus back to the previously frontmost
-/// app, so AppKit does not automatically promote another open SnapIt window to
+/// app, so `AppKit` does not automatically promote another open `SnapIt` window to
 /// key window on top of the window the user was working in.
 pub fn restore_frontmost_app(pid: i32) {
     #[cfg(target_os = "macos")]
@@ -628,7 +628,7 @@ pub fn hide(window: &mut Window) {
 }
 
 /// Closes and destroys the window. On macOS `Window::remove_window()` defers the
-/// native `[NSWindow close]` to the next foreground task; meanwhile AppKit can
+/// native `[NSWindow close]` to the next foreground task; meanwhile `AppKit` can
 /// still send mouse-tracking or resign-key callbacks to a `WindowId` GPUI has
 /// already removed (logging `window not found` errors). So first synchronously
 /// detach the delegate/firstResponder/trackingAreas and `orderOut:`, then call
@@ -663,7 +663,7 @@ pub(crate) mod win {
 
     /// Toggle hit-test pass-through. Only layered windows honour
     /// `WS_EX_TRANSPARENT` for hit-testing, so pass-through adds
-    /// `WS_EX_LAYERED` with a fully opaque layer alpha (DirectComposition
+    /// `WS_EX_LAYERED` with a fully opaque layer alpha (`DirectComposition`
     /// content shows unchanged). Taking the pointer back drops the layered
     /// style as well: a plain window takes every click, while a layered one
     /// may let clicks on its transparent pixels fall through. `activate` keeps
@@ -725,7 +725,9 @@ pub(crate) mod win {
                 return MA_NOACTIVATE as LRESULT;
             }
             let original = {
-                let mut map = originals().lock().unwrap_or_else(|err| err.into_inner());
+                let mut map = originals()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if msg == WM_NCDESTROY {
                     map.remove(&(hwnd as isize))
                 } else {
@@ -742,7 +744,9 @@ pub(crate) mod win {
         let Some(hwnd) = hwnd(window) else {
             return;
         };
-        let mut map = originals().lock().unwrap_or_else(|err| err.into_inner());
+        let mut map = originals()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if map.contains_key(&(hwnd as isize)) {
             return;
         }
@@ -883,9 +887,9 @@ pub(crate) mod win {
             let (mut window, mut client) = (empty, empty);
             let mut origin = POINT { x: 0, y: 0 };
             let measured = unsafe {
-                GetWindowRect(hwnd, &mut window) != 0
-                    && GetClientRect(hwnd, &mut client) != 0
-                    && ClientToScreen(hwnd, &mut origin) != 0
+                GetWindowRect(hwnd, &raw mut window) != 0
+                    && GetClientRect(hwnd, &raw mut client) != 0
+                    && ClientToScreen(hwnd, &raw mut origin) != 0
             };
             measured.then_some(Self {
                 client: DeviceRect {
@@ -913,7 +917,7 @@ pub(crate) mod win {
         }
     }
 
-    /// Where GPUI was asked to put a PopUp's client area on `display`, in
+    /// Where GPUI was asked to put a `PopUp`'s client area on `display`, in
     /// device pixels, or `None` when GPUI will not use these bounds.
     ///
     /// Mirrors gpui-pre-windows: the display's effective DPI
@@ -935,7 +939,7 @@ pub(crate) mod win {
         let monitor = u64::from(display) as usize as HMONITOR;
         let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
         let status =
-            unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+            unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi_x, &raw mut dpi_y) };
         if status < 0 || dpi_x == 0 {
             log::info!(
                 "popup {label}: no DPI for {display:?} (HRESULT {status:#x}); its placement is not checked"
@@ -995,7 +999,7 @@ pub(crate) mod win {
 
     /// While installed, cloaks every GPUI window this thread creates at its
     /// `WM_CREATE`, which is before GPUI's `SetWindowPlacement` shows it. No
-    /// SnapIt code runs between `CreateWindowExW` and that show, so a
+    /// `SnapIt` code runs between `CreateWindowExW` and that show, so a
     /// creation hook is the only deterministic place to cloak.
     pub struct CloakNewWindows {
         hook: windows_sys::Win32::UI::WindowsAndMessaging::HHOOK,
@@ -1096,7 +1100,7 @@ pub(crate) mod win {
             .is_some_and(|name| name.iter().copied().eq(GPUI_WINDOW_CLASS.encode_utf16()))
     }
 
-    /// After a PopUp opened: move its client area onto `target` from a task
+    /// After a `PopUp` opened: move its client area onto `target` from a task
     /// (moving it inside an update would make GPUI skip its own move and
     /// resize handling), then, if the creation hook cloaked it, uncloak it as
     /// its [`super::PopupReveal`] says, or after `REVEAL_FALLBACK`.
@@ -1142,13 +1146,13 @@ pub(crate) mod win {
                         // is drawn at the corrected place.
                         super::PopupReveal::AfterFirstFrame => {
                             super::after_presented_frame(window, cx, move |window, _| {
-                                reveal(window, label, &revealed, opened_at, false)
-                            })
+                                reveal(window, label, &revealed, opened_at, false);
+                            });
                         }
                         // A frame GPUI presented before the move moved with
                         // the window.
                         super::PopupReveal::AfterCorrection => {
-                            reveal(window, label, &revealed, opened_at, false)
+                            reveal(window, label, &revealed, opened_at, false);
                         }
                     })
                     .ok();
@@ -1160,7 +1164,7 @@ pub(crate) mod win {
                 cx.background_executor().timer(REVEAL_FALLBACK).await;
                 handle
                     .update(cx, |_, window, _| {
-                        reveal(window, label, &revealed, opened_at, true)
+                        reveal(window, label, &revealed, opened_at, true);
                     })
                     .ok();
             })
@@ -1294,7 +1298,7 @@ pub(crate) mod macos {
 
     static ORIGINAL: OnceLock<Imp> = OnceLock::new();
 
-    /// Display-sized frames are returned unchanged so AppKit does not push them
+    /// Display-sized frames are returned unchanged so `AppKit` does not push them
     /// below the menu bar; small windows (pins/recording bar) still go through the
     /// original constraint. While the window is being created it is not on screen
     /// yet and `screen` is nil, so the frame must also be matched against the full
@@ -1415,7 +1419,7 @@ pub(crate) mod macos {
 
     /// Pre-placed windows are ordered front at zero alpha: GPUI can build the
     /// surface and draw the transparent first frame during the freeze, while
-    /// AppKit's opaque default background never shows. When GPUI creates a window
+    /// `AppKit`'s opaque default background never shows. When GPUI creates a window
     /// it calls `orderFront` before applying `window_background`, so a plain
     /// `show: true` flashes the whole screen white. A zero-alpha window also takes
     /// no part in screenshot compositing, so the frozen frame still contains only
@@ -1473,7 +1477,7 @@ pub(crate) mod macos {
         }
     }
 
-    /// Show a pre-placed window without making it key or activating SnapIt
+    /// Show a pre-placed window without making it key or activating `SnapIt`
     /// (live drawing canvases in pass-through).
     pub fn reveal_passive(window: &mut Window, level: isize) {
         let Some(native_window) = native_window(window) else {
@@ -1507,11 +1511,11 @@ pub(crate) mod macos {
         };
         let frame: NSRect = unsafe { msg_send![&*native_window, frame] };
         let content: NSRect = unsafe { msg_send![&*native_window, contentRectForFrameRect: frame] };
-        let width = size.width.as_f32() as f64;
-        let height = size.height.as_f32() as f64;
-        let top = content.origin.y + content.size.height - shift.y.as_f32() as f64;
+        let width = f64::from(size.width.as_f32());
+        let height = f64::from(size.height.as_f32());
+        let top = content.origin.y + content.size.height - f64::from(shift.y.as_f32());
         let content = NSRect::new(
-            NSPoint::new(content.origin.x + shift.x.as_f32() as f64, top - height),
+            NSPoint::new(content.origin.x + f64::from(shift.x.as_f32()), top - height),
             NSSize::new(width, height),
         );
         cx.spawn(async move |_: &mut gpui_kit::AsyncApp| unsafe {
@@ -1552,7 +1556,7 @@ pub(crate) mod macos {
         }
     }
 
-    /// A panel that takes clicks without activating SnapIt
+    /// A panel that takes clicks without activating `SnapIt`
     /// (`NSWindowStyleMaskNonactivatingPanel`) and only becomes key when a
     /// control needs the keyboard.
     pub fn make_non_activating(window: &mut Window) {
@@ -1574,7 +1578,7 @@ pub(crate) mod macos {
         }
     }
 
-    /// The window server number, which ScreenCaptureKit reports as `windowID`.
+    /// The window server number, which `ScreenCaptureKit` reports as `windowID`.
     pub fn window_number(window: &Window) -> Option<u32> {
         let native_window = native_window(window)?;
         let number: isize = unsafe { msg_send![native_window, windowNumber] };
@@ -1626,7 +1630,7 @@ pub(crate) mod macos {
             CFRelease(event);
             let mut display = 0u32;
             let mut count = 0u32;
-            let status = CGGetDisplaysWithPoint(point, 1, &mut display, &mut count);
+            let status = CGGetDisplaysWithPoint(point, 1, &raw mut display, &raw mut count);
             // GPUI's macOS display ids are the CGDirectDisplayIDs.
             (status == 0 && count > 0).then(|| gpui_kit::DisplayId::new(u64::from(display)))
         }
@@ -1743,9 +1747,9 @@ pub(crate) mod macos {
         }
     }
 
-    /// GPUI creates overlays as titled panels, which AppKit pushes below the menu
+    /// GPUI creates overlays as titled panels, which `AppKit` pushes below the menu
     /// bar by default; switching them to borderless asynchronously and moving them
-    /// back to fullscreen then flickers. Replacing GPUIPanel's
+    /// back to fullscreen then flickers. Replacing `GPUIPanel`'s
     /// constrainFrameRect:toScreen: keeps the fullscreen frame from being pushed
     /// down from creation onward (the titled panel has no chrome left, and level
     /// 101 covers the menu bar), so no asynchronous style change is needed.
@@ -1765,7 +1769,7 @@ pub(crate) mod macos {
             let types = ffi::method_getTypeEncoding(method);
             let imp = std::mem::transmute::<ConstrainFn, Imp>(constrain_frame_rect as ConstrainFn);
             ffi::class_replaceMethod(
-                class as *const AnyClass as *mut AnyClass,
+                std::ptr::from_ref::<AnyClass>(class).cast_mut(),
                 selector,
                 imp,
                 types,

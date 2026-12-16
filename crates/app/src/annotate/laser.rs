@@ -125,7 +125,7 @@ pub fn opacity(age: Duration) -> f32 {
     } else if age >= LASER_LIFETIME {
         0.0
     } else {
-        1.0 - (age - LASER_HOLD).as_secs_f32() / LASER_FADE.as_secs_f32()
+        1.0 - age.checked_sub(LASER_HOLD).unwrap().as_secs_f32() / LASER_FADE.as_secs_f32()
     }
 }
 
@@ -251,7 +251,7 @@ mod tests {
         trails.end();
         assert_eq!(
             trails.next_change(start + ms(500)),
-            Some(LASER_HOLD - ms(500))
+            Some(LASER_HOLD.checked_sub(ms(500)).unwrap())
         );
         assert_eq!(trails.next_change(start + ms(1700)), Some(Duration::ZERO));
         trails.prune(start + LASER_LIFETIME);

@@ -1,4 +1,4 @@
-//! Screen capture for SnapIt, built on `xcap`.
+//! Screen capture for `SnapIt`, built on `xcap`.
 //!
 //! Geometry is expressed in *monitor units*: the coordinate space `xcap` reports
 //! for a monitor (points on macOS, physical pixels on Windows). Captured
@@ -80,7 +80,7 @@ impl Region {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct MonitorInfo {
-    /// Platform display id (CGDirectDisplayID on macOS, HMONITOR on Windows).
+    /// Platform display id (`CGDirectDisplayID` on macOS, HMONITOR on Windows).
     pub id: u32,
     pub name: String,
     pub x: i32,
@@ -211,10 +211,10 @@ pub fn monitor_refresh_rate(monitor_id: u32) -> Option<f32> {
 /// Use the display's *potential* EDR headroom, not the current one.
 /// `maximumExtendedDynamicRangeColorComponentValue` is process-scoped: it is
 /// 1.0 unless the process opts into EDR via `NSHighDynamicRangeEnabled`, which
-/// SnapIt does not, even on a fully HDR desktop. ScreenCaptureKit's HDR
+/// `SnapIt` does not, even on a fully HDR desktop. `ScreenCaptureKit`'s HDR
 /// capture reads the display directly and needs no such opt-in, so the screen
 /// capability (`maximumPotentialExtendedDynamicRangeColorComponentValue`) is
-/// the right predicate. Call on the main thread (AppKit requirement). Displays
+/// the right predicate. Call on the main thread (`AppKit` requirement). Displays
 /// left out keep the ordinary 8-bit freeze; the list is empty on Intel Macs
 /// and below macOS 15, where the system has no public HDR capture API.
 #[cfg(target_os = "macos")]
@@ -654,13 +654,16 @@ impl LiveRecorder {
             Ok(frame) => {
                 let data = match frame.hdr {
                     Some(hdr) => LiveFrameData::Hdr(hdr),
-                    None => match RgbaImage::from_raw(frame.width, frame.height, frame.raw) {
-                        Some(image) => LiveFrameData::Sdr(image),
-                        None => {
+                    None => {
+                        if let Some(image) =
+                            RgbaImage::from_raw(frame.width, frame.height, frame.raw)
+                        {
+                            LiveFrameData::Sdr(image)
+                        } else {
                             log::warn!("recorder delivered a frame with mismatched dimensions");
                             return LiveFrameWait::Timeout;
                         }
-                    },
+                    }
                 };
                 LiveFrameWait::Frame(LiveFrame {
                     data,
@@ -824,8 +827,7 @@ fn pq_bt2020_samples(hdr: &HdrImage) -> Vec<u8> {
         return out;
     }
     let threads = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
+        .map_or(4, std::num::NonZeroUsize::get)
         .clamp(2, 8);
     let row_bytes = width * 6;
     let rows_per_band = height.div_ceil(threads).max(1);

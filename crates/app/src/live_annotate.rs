@@ -11,7 +11,7 @@
 //!   on their own and never become shapes.
 //!
 //! The canvases are ordinary on-screen content: they are never excluded from
-//! capture, so OBS and SnapIt's own recordings and screenshots include them.
+//! capture, so OBS and `SnapIt`'s own recordings and screenshots include them.
 //! Only the toolbar is kept out of captures.
 //!
 //! Re-entrancy: the session pushes changes into canvases with `update`, so a
@@ -136,7 +136,7 @@ impl LiveSession {
                 let this = cx.weak_entity();
                 move |event, cx| {
                     log::info!("live annotation: display event {event:?}");
-                    this.update(cx, |this, cx| this.schedule_reconcile(cx)).ok();
+                    this.update(cx, LiveSession::schedule_reconcile).ok();
                 }
             }),
             cx.on_system_wake({
@@ -200,7 +200,7 @@ impl LiveSession {
         });
     }
 
-    /// The canvases' capture window numbers: SnapIt's own recordings and HDR
+    /// The canvases' capture window numbers: `SnapIt`'s own recordings and HDR
     /// screenshots leave the process's windows out, except these. Always empty
     /// on Windows, where the canvases are captured like any other window.
     pub fn kept_window_numbers(&self, cx: &mut Context<Self>) -> Vec<u32> {
@@ -225,7 +225,7 @@ impl LiveSession {
         Style::from_config(self.defaults.get(self.tool.key()))
     }
 
-    /// The hotkey and the tray: Drawing ↔ PassThrough. Never closes.
+    /// The hotkey and the tray: Drawing ↔ `PassThrough`. Never closes.
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         self.set_mode(self.mode.toggled(), cx);
     }
@@ -266,7 +266,7 @@ impl LiveSession {
 
     /// Scroll capture forces pass-through and refuses Drawing until it ends.
     /// The strokes would otherwise be stitched into the long image: macOS
-    /// already leaves SnapIt's windows out of scroll frames, Windows needs the
+    /// already leaves `SnapIt`'s windows out of scroll frames, Windows needs the
     /// canvases excluded from capture for the duration (which also hides them
     /// from OBS meanwhile).
     pub fn set_scroll_capture(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -339,7 +339,7 @@ impl LiveSession {
             toolbar
                 .window
                 .update(cx, |_, window, _| {
-                    native_window::macos::set_alpha(window, if hidden { 0.0 } else { 1.0 })
+                    native_window::macos::set_alpha(window, if hidden { 0.0 } else { 1.0 });
                 })
                 .ok();
         }
@@ -480,7 +480,7 @@ impl LiveSession {
         }
         for slot in &self.canvases {
             if targets.contains(&slot.display_id) {
-                slot.view.update(cx, |canvas, cx| canvas.undo(cx));
+                slot.view.update(cx, LiveCanvas::undo);
             }
         }
         cx.notify();
@@ -490,7 +490,7 @@ impl LiveSession {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         let mut cleared = Vec::new();
         for slot in &self.canvases {
-            if slot.view.update(cx, |canvas, cx| canvas.clear(cx)) {
+            if slot.view.update(cx, LiveCanvas::clear) {
                 cleared.push(slot.display_id);
             }
         }
@@ -854,8 +854,7 @@ impl Global for ToolbarPlacements {}
 fn display_key(display: &dyn gpui_kit::PlatformDisplay) -> String {
     display
         .uuid()
-        .map(|uuid| uuid.to_string())
-        .unwrap_or_else(|_| format!("{:?}", display.id()))
+        .map_or_else(|_| format!("{:?}", display.id()), |uuid| uuid.to_string())
 }
 
 /// The card's offset inside the toolbar window.
@@ -988,9 +987,7 @@ impl LiveCanvas {
             if window.is_window_active() && this.drawing {
                 let session = this.session.clone();
                 cx.defer(move |cx| {
-                    session
-                        .update(cx, |session, cx| session.raise_controls(cx))
-                        .ok();
+                    session.update(cx, LiveSession::raise_controls).ok();
                 });
             }
         })];
@@ -1190,12 +1187,12 @@ impl LiveCanvas {
             return;
         }
         if input::is_undo_key(stroke) {
-            self.with_session(cx, |session, cx| session.undo(cx));
+            self.with_session(cx, LiveSession::undo);
             cx.stop_propagation();
         } else if input::is_plain(stroke) && stroke.key == "escape" {
             // Esc never clears or closes: it hands the screen back.
             self.with_session(cx, |session, cx| {
-                session.set_mode(LiveMode::PassThrough, cx)
+                session.set_mode(LiveMode::PassThrough, cx);
             });
             cx.stop_propagation();
         }
@@ -1260,7 +1257,7 @@ impl Render for LiveCanvas {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |bounds, _, window, cx| {
+                    move |bounds, (), window, cx| {
                         let mut mosaics = annotate::MosaicCache::default();
                         annotate::paint_layer(
                             &layer,
@@ -1411,7 +1408,7 @@ impl LiveToolbar {
                 },
             ),
             cx.observe_window_bounds(window, |_, window, cx| {
-                remember_toolbar_position(window, cx)
+                remember_toolbar_position(window, cx);
             }),
         ];
         Self {
@@ -1539,7 +1536,7 @@ impl Render for LiveToolbar {
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.session.update(cx, |session, cx| {
-                    session.set_mode(LiveMode::PassThrough, cx)
+                    session.set_mode(LiveMode::PassThrough, cx);
                 });
             })),
         );
@@ -1565,8 +1562,8 @@ impl Render for LiveToolbar {
             move |tool, _, _, cx| {
                 select_session.update(cx, |session, cx| session.set_tool(tool, cx));
             },
-            move |_, _, cx| undo_session.update(cx, |session, cx| session.undo(cx)),
-            move |_, _, cx| clear_session.update(cx, |session, cx| session.clear(cx)),
+            move |_, _, cx| undo_session.update(cx, LiveSession::undo),
+            move |_, _, cx| clear_session.update(cx, LiveSession::clear),
         )
         .content(capture_toolbar::toolbar_divider(&theme))
         .child(
@@ -1578,7 +1575,7 @@ impl Render for LiveToolbar {
                 false,
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.session.update(cx, |session, cx| session.close(cx));
+                this.session.update(cx, LiveSession::close);
             })),
         );
 
@@ -1599,7 +1596,7 @@ impl Render for LiveToolbar {
                 div().relative().flex_none().child(toolbar).child(
                     canvas(
                         move |bounds, _, _| measured.set(Some(bounds)),
-                        |_, _, _, _| (),
+                        |_, (), _, _| (),
                     )
                     .absolute()
                     .inset_0()
@@ -1637,7 +1634,7 @@ mod tests {
         assert_eq!(pop_undo_group(&mut log, |_| true), [id(1)]);
         assert_eq!(pop_undo_group(&mut log, |_| true), [id(2)]);
         assert_eq!(pop_undo_group(&mut log, |_| true), [id(1)]);
-        assert!(pop_undo_group(&mut log, |_| true).is_empty());
+        assert_eq!(pop_undo_group(&mut log, |_| true), [] as [DisplayId; 0]);
     }
 
     #[test]
@@ -1648,7 +1645,7 @@ mod tests {
             pop_undo_group(&mut log, |display| display == id(1)),
             [id(1)]
         );
-        assert!(log.is_empty());
+        assert_eq!(log, [] as [Vec<DisplayId>; 0]);
     }
 
     #[test]

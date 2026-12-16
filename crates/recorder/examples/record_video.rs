@@ -1,6 +1,9 @@
 //! Record the top-left 400x300 (monitor units) of the primary monitor to MP4:
 //! `cargo run -p snapit-recorder --example record_video -- out.mp4 3`
-#![expect(unused_crate_dependencies, reason = "an example links every dependency of its package")]
+#![expect(
+    unused_crate_dependencies,
+    reason = "an example links every dependency of its package"
+)]
 
 use std::time::Duration;
 
