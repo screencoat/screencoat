@@ -3056,6 +3056,10 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     #[ignore = "needs a Windows desktop; shows two windows at the primary monitor's top-left"]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )]
     fn a_change_made_while_paused_is_recorded_at_resume() {
         use windows::{
             Win32::{

@@ -15,6 +15,13 @@
 //! atomically splice metadata in place. Publication therefore uses a sibling
 //! copy followed by `ReplaceFileW`. `CopyFileExW` performs the large immutable
 //! prefix copy in the OS; only the small metadata tail passes through Rust.
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
 
 use std::{
     fs::{File, OpenOptions},

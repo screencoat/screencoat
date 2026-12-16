@@ -8,6 +8,13 @@
 //! Windows installs the `-setup.exe` over the running app and restarts, macOS
 //! saves the disk image and leaves the installation to them. Pre-releases are
 //! checked too, so a beta build can see the next beta.
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
 
 use std::collections::HashMap;
 use std::fmt;

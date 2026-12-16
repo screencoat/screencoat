@@ -1,3 +1,11 @@
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
+
 use std::{
     fs::{File, OpenOptions},
     io::{BufWriter, Write},

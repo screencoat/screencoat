@@ -4,6 +4,10 @@
 //! Extended-range frames go to HEVC instead, as HDR10: 10-bit PQ BT.2020 in
 //! `kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange` buffers, with the colour
 //! signalling the container needs to tell a player to switch the display.
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+)]
 
 use std::{
     path::Path,

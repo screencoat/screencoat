@@ -2,6 +2,10 @@
 //!
 //! [`all`] returns windows in *global* monitor units (the same space as
 //! `MonitorInfo::{x,y}`), ordered front-to-back.
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+)]
 
 use crate::{MonitorInfo, Region};
 

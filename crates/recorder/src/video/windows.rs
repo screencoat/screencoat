@@ -7,6 +7,10 @@
 //! capture thread. Objects created in the MTA are agile, so no marshalling is
 //! needed; both threads just have to have joined the MTA, which `ComSession`
 //! does for the duration of each operation.
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+)]
 
 use std::{
     path::{Path, PathBuf},

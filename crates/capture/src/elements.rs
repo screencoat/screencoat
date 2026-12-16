@@ -3,6 +3,10 @@
 //! [`at`] returns the element rectangles under a global point, smallest first,
 //! in global monitor units. macOS uses the Accessibility API on the owning
 //! process; Windows uses MSAA.
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+)]
 
 use crate::{Region, WindowInfo};
 

@@ -1,4 +1,11 @@
 //! Browse past captures: re-copy, pin, reveal, delete, clear.
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
 
 use std::{
     path::{Path, PathBuf},

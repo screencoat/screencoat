@@ -11,6 +11,10 @@
 //!
 //! Every helper takes a GPUI `Window` and reaches the platform handle through
 //! `raw-window-handle`; all of them are no-ops when the handle is unavailable.
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+)]
 
 use std::{cell::RefCell, rc::Rc};
 

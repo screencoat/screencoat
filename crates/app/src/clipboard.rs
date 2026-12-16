@@ -1,4 +1,8 @@
 //! Clipboard helpers shared by the history panel and finished recordings.
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+)]
 
 use std::path::Path;
 

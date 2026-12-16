@@ -1,5 +1,9 @@
 //! Platform mouse-wheel injection and user-intervention detection for
 //! automatic scrolling.
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+)]
 
 use std::time::Duration;
 
