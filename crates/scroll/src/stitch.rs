@@ -168,6 +168,10 @@ pub(crate) struct FrameProfile {
 }
 
 impl FrameProfile {
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the per-cell sum nests in the grid loops; move it into a function"
+    )]
     pub(crate) fn from_image_with_grid(image: &RgbaImage, scale: f32, grid: [u32; 64]) -> Self {
         let (width, height) = image.dimensions();
         let w = width as usize;
@@ -1579,6 +1583,10 @@ impl Stitcher {
         clippy::cognitive_complexity,
         reason = "lint baseline: column sampling and sidebar voting in one function; split them"
     )]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the per-column counts nest in the scan loops; move them into a function"
+    )]
     fn update_fixed_sidebars(
         &mut self,
         prev: &FrameProfile,
@@ -2479,6 +2487,10 @@ impl Stitcher {
         Ok(())
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the row reuse check nests in the copy loops; move it into a function"
+    )]
     fn render_preview_slice_with_reuse(
         &mut self,
         prev_w: u32,
@@ -2908,6 +2920,10 @@ fn copy_sidebar_row_slice(
     }
 }
 
+#[expect(
+    clippy::excessive_nesting,
+    reason = "lint baseline: the divider search nests in the column loop; move it into a function"
+)]
 fn snap_sidebar_to_divider(
     image: &RgbaImage,
     search_top: u32,
@@ -3707,6 +3723,10 @@ fn estimate_shift(
 #[expect(
     clippy::cognitive_complexity,
     reason = "lint baseline: row sampling and band scoring in one function; split the sampling out"
+)]
+#[expect(
+    clippy::excessive_nesting,
+    reason = "lint baseline: the per-band edge counts nest in the row loops; move them into a function"
 )]
 fn score_fine_shift(
     prev: &FrameProfile,
@@ -4855,6 +4875,10 @@ mod tests {
         clippy::cognitive_complexity,
         reason = "lint baseline: one long scenario; move the synthetic page setup into helpers"
     )]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the synthetic page rules nest in the pixel loops; move them into a function"
+    )]
     fn fixed_sidebars_keep_top_once_and_extend_background_below() {
         let width = 800u32;
         let view_h = 480u32;
@@ -5461,6 +5485,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the synthetic page rules nest in the pixel loops; move them into a function"
+    )]
     fn right_sidebar_recovers_after_pre_scroll_change_and_cursor_hover() {
         let width = 960u32;
         let view_h = 480u32;
@@ -5611,6 +5639,10 @@ mod tests {
         assert!(stitcher.total_height() > view_h);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the synthetic page rules nest in the pixel loops; move them into a function"
+    )]
     fn make_vertical_graph_doc(width: u32, height: u32, unique_amplitude: u8) -> RgbaImage {
         let mut doc = RgbaImage::new(width, height);
         for y in 0..height {

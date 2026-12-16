@@ -291,6 +291,10 @@ impl DiskImage {
         Ok(cropped)
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the per-pixel box sum nests in the row loops; move it into a function"
+    )]
     pub fn thumbnail(&self, max_width: u32, max_height: u32) -> Result<RgbaImage> {
         ensure!(
             max_width > 0 && max_height > 0,

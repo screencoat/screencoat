@@ -798,6 +798,10 @@ impl ImageEditorView {
         )
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the tile result handler nests in the worker task; move it into a method"
+    )]
     fn start_tile_worker(&mut self, cx: &mut Context<Self>) {
         if self.tile_worker_active
             || !self.tiles[self.tile_range.clone()].iter().any(|tile| {
@@ -1443,6 +1447,10 @@ impl EntityInputHandler for ImageEditorView {
 }
 
 impl Render for ImageEditorView {
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: click handlers inline in the element tree; move them into methods"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_style_controls(window, cx);
         let theme = cx.theme().clone();

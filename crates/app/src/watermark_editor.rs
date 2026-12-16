@@ -2800,6 +2800,10 @@ impl WatermarkEditor {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: snap guides are painted inside the canvas closure; move that paint into a function"
+    )]
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let stamp = self.preview.clone();
         let error = self.preview_error.clone();

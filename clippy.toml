@@ -4,6 +4,9 @@
 allow-unwrap-in-tests = true
 allow-print-in-tests = true
 
+# excessive_nesting does nothing without a threshold.
+excessive-nesting-threshold = 6
+
 disallowed-methods = [
     { path = "gif::Frame::from_rgba_speed", reason = "AGENTS.md: GIF encoding is palette + LUT + dirty rectangles" },
     { path = "gif::Frame::from_rgba", reason = "AGENTS.md: GIF encoding is palette + LUT + dirty rectangles" },

@@ -557,6 +557,10 @@ impl PinView {
         });
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the tile result handler nests in the worker task; move it into a method"
+    )]
     fn start_tile_worker(&mut self, cx: &mut Context<Self>) {
         if self.tile_worker_active
             || !self.tiles[self.tile_range.clone()].iter().any(|tile| {

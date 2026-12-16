@@ -362,6 +362,10 @@ struct GlobalController(Entity<Controller>);
 impl Global for GlobalController {}
 
 impl Controller {
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the window-closed handler nests in the init closures; move it into a method"
+    )]
     pub fn init(cx: &mut App) -> Entity<Self> {
         let controller = cx.new(|_| Self {
             busy: None,
@@ -700,6 +704,10 @@ impl Controller {
         self.leave_scroll_annotation(true, true, cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the auto-scroll resume nests in the session update; move it into a method"
+    )]
     fn leave_scroll_annotation(&mut self, resume: bool, reopen_bar: bool, cx: &mut Context<Self>) {
         let Some((id, frame, bar, mode)) = self.scroll.as_mut().and_then(|active| {
             let mode = active.annotation_mode.take()?;
@@ -2025,6 +2033,10 @@ impl Controller {
         self.recognize(captured, cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the deferred open nests in the task closures; move it into a method"
+    )]
     fn open_pin_async(
         &mut self,
         captured: Captured,
@@ -2088,6 +2100,10 @@ impl Controller {
         self.copy_image_inner(captured, None, cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the clipboard-file swap nests in the completion closures; move it into a method"
+    )]
     fn copy_image_inner(
         &mut self,
         captured: Captured,
@@ -2825,6 +2841,10 @@ impl Controller {
         cx.notify();
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the history add nests in the completion closures; move it into a method"
+    )]
     pub fn stop_recording(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.recording.as_mut() else {
             return;
@@ -3212,6 +3232,10 @@ impl Controller {
         .detach();
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the tick body nests in the timer task and update closures; move it into a method"
+    )]
     fn tick_scroll(scroll_id: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
@@ -3585,6 +3609,10 @@ impl Controller {
         self.resume_queued_capture(cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the finish action nests in the completion closures; move it into a method"
+    )]
     pub fn finish_scroll(&mut self, action: ScrollFinishAction, cx: &mut Context<Self>) {
         let Some(active) = self.scroll.as_mut() else {
             return;

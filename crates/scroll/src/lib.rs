@@ -765,6 +765,10 @@ impl AutoScrollState {
     clippy::cognitive_complexity,
     reason = "lint baseline: the whole scrolling capture thread; split the capture, auto-scroll and preview steps"
 )]
+#[expect(
+    clippy::excessive_nesting,
+    reason = "lint baseline: worker threads and capture steps inline in one loop; move each into a function"
+)]
 fn capture_loop(
     monitor_id: u32,
     region: Region,
