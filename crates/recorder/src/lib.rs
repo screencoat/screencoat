@@ -1752,6 +1752,10 @@ fn rasterize_recording_watermark(
     Ok(Some(layer))
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "lint baseline: the whole recording loop; move the pause, timeout and sink steps into helpers"
+)]
 fn capture_loop(
     job: CaptureJob,
     mut ready: Option<SyncSender<StartReady>>,

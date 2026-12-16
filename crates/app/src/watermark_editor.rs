@@ -3196,6 +3196,10 @@ impl WatermarkEditor {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: one inspector form per element kind; move each form into a method"
+    )]
     fn render_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected_element().cloned();
         let editor = cx.entity();

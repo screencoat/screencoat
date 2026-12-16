@@ -1162,6 +1162,10 @@ fn watermark_template_select(
         .into_any_element()
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "lint baseline: each t! expansion counts as branches; map a key list through t! instead"
+)]
 fn watermark_editor_keywords() -> Vec<SharedString> {
     let mut keywords = vec![
         SharedString::from("watermark"),

@@ -863,6 +863,10 @@ impl Stitcher {
         self.feed_profile(image, curr, refresh_preview)
     }
 
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: shift estimate and canvas commit in one function; split them"
+    )]
     pub(crate) fn feed_profile(
         &mut self,
         image: Arc<PooledImage>,
@@ -1343,6 +1347,10 @@ impl Stitcher {
     /// bands qualify so plain whitespace is never misclassified.
     /// Returns temporary `(search_top, search_bottom)` margins to shield shift
     /// estimation even on the very first moving frame.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: the top and bottom scans mirror each other; share one scan"
+    )]
     fn update_fixed_margins(
         &mut self,
         prev: &FrameProfile,
@@ -1567,6 +1575,10 @@ impl Stitcher {
     /// Detect fixed vertical sidebars (left navigation / right outline) that stay
     /// static while the center active band scrolls vertically. Only textured
     /// static sidebars qualify so uniform page margins are left untouched.
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: column sampling and sidebar voting in one function; split them"
+    )]
     fn update_fixed_sidebars(
         &mut self,
         prev: &FrameProfile,
@@ -2620,6 +2632,10 @@ fn extract_sidebar_rows(
 #[expect(
     clippy::large_stack_arrays,
     reason = "48 KiB of per-column scratch fits a thread stack and saves a heap allocation per call"
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "lint baseline: background, row classes and the split in one function; split it into steps"
 )]
 fn build_sidebar_layout(
     frame: &RgbaImage,
@@ -3687,6 +3703,10 @@ fn estimate_shift(
 #[expect(
     clippy::float_cmp,
     reason = "exact tie-break: only an equal match weight falls through to the gradient"
+)]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "lint baseline: row sampling and band scoring in one function; split the sampling out"
 )]
 fn score_fine_shift(
     prev: &FrameProfile,
@@ -4831,6 +4851,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: one long scenario; move the synthetic page setup into helpers"
+    )]
     fn fixed_sidebars_keep_top_once_and_extend_background_below() {
         let width = 800u32;
         let view_h = 480u32;
@@ -5260,6 +5284,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: one long scenario; move the synthetic page setup into helpers"
+    )]
     fn fixed_sidebars_place_bottom_chrome_at_bottom_and_fill_middle() {
         let width = 840u32;
         let view_h = 480u32;

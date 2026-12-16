@@ -1761,6 +1761,10 @@ impl Controller {
         cx.notify();
     }
 
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: shared export setup plus one arm per command; move the setup into a helper"
+    )]
     fn handle_command(&mut self, command: SessionCommand, cx: &mut Context<Self>) {
         let started = Instant::now();
         let Some(active) = self.selection.as_ref() else {

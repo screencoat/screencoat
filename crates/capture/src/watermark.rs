@@ -790,6 +790,10 @@ fn rounded_rect_coverage(px: f32, py: f32, width: f32, height: f32, radius: f32)
     (0.5 - dist).clamp(0.0, 1.0)
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "lint baseline: layout, masks and compositing in one function; split them into steps"
+)]
 fn render_text(text: &TextWatermark, scale: f32, opacity: f32) -> Result<RgbaImage> {
     ensure!(
         scale.is_finite() && scale > 0.0,

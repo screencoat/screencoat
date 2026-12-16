@@ -761,6 +761,10 @@ impl AutoScrollState {
     clippy::needless_pass_by_value,
     reason = "scroll-thread entry point: the thread owns its options, channel ends and snapshot slot"
 )]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "lint baseline: the whole scrolling capture thread; split the capture, auto-scroll and preview steps"
+)]
 fn capture_loop(
     monitor_id: u32,
     region: Region,
