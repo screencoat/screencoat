@@ -187,38 +187,38 @@ pub(crate) fn dispatch_menu(id: &str, cx: &mut App) {
 fn handle(command: TrayCommand, cx: &mut App) {
     match command {
         TrayCommand::Screenshot => Controller::global(cx).update(cx, |controller, cx| {
-            controller.start_capture(CaptureIntent::Choose, cx)
+            controller.start_capture(CaptureIntent::Choose, cx);
         }),
         TrayCommand::Scroll => Controller::global(cx).update(cx, |controller, cx| {
-            controller.start_capture(CaptureIntent::Scroll, cx)
+            controller.start_capture(CaptureIntent::Scroll, cx);
         }),
         TrayCommand::Animation => Controller::global(cx).update(cx, |controller, cx| {
             controller.start_capture(
                 CaptureIntent::Record(crate::controller::last_animation_format(cx)),
                 cx,
-            )
+            );
         }),
         TrayCommand::Video => Controller::global(cx).update(cx, |controller, cx| {
-            controller.start_capture(CaptureIntent::Record(RecordFormat::Mp4), cx)
+            controller.start_capture(CaptureIntent::Record(RecordFormat::Mp4), cx);
         }),
         TrayCommand::Ocr => Controller::global(cx).update(cx, |controller, cx| {
-            controller.start_capture(CaptureIntent::Recognize, cx)
+            controller.start_capture(CaptureIntent::Recognize, cx);
         }),
         TrayCommand::LiveAnnotation => Controller::global(cx).update(cx, |controller, cx| {
             if controller.is_live_annotating() {
-                controller.stop_live_annotation(cx)
+                controller.stop_live_annotation(cx);
             } else {
-                controller.toggle_live_annotation(cx)
+                controller.toggle_live_annotation(cx);
             }
         }),
         TrayCommand::Pin => {
-            Controller::global(cx).update(cx, |controller, cx| controller.pin_last(cx))
+            Controller::global(cx).update(cx, Controller::pin_last);
         }
         TrayCommand::History => Controller::global(cx).update(cx, |controller, cx| {
-            controller.open_panel(Panel::History, cx)
+            controller.open_panel(Panel::History, cx);
         }),
         TrayCommand::Settings => Controller::global(cx).update(cx, |controller, cx| {
-            controller.open_panel(Panel::Settings, cx)
+            controller.open_panel(Panel::Settings, cx);
         }),
         TrayCommand::Update => crate::updater::check(true, cx),
         TrayCommand::Quit => cx.quit(),
@@ -265,6 +265,10 @@ fn with_platform_icon(builder: TrayIconBuilder, icon: Icon) -> TrayIconBuilder {
 }
 
 fn tray_icon_rgba() -> (Vec<u8>, u32, u32) {
+    const T: u32 = 4;
+    const ARM: u32 = 10;
+    const INSET: u32 = 3;
+
     // macOS only reads the alpha channel of a template icon; Windows draws the
     // pixels as-is, where white disappears on a light taskbar.
     let ink: [u8; 4] = if cfg!(target_os = "macos") {
@@ -281,9 +285,6 @@ fn tray_icon_rgba() -> (Vec<u8>, u32, u32) {
             }
         }
     };
-    const T: u32 = 4;
-    const ARM: u32 = 10;
-    const INSET: u32 = 3;
     let far = ICON_SIZE - INSET - T;
     let far_arm = ICON_SIZE - INSET - ARM;
     paint(&mut rgba, INSET, INSET, ARM, T);

@@ -15,6 +15,13 @@
 //! atomically splice metadata in place. Publication therefore uses a sibling
 //! copy followed by `ReplaceFileW`. `CopyFileExW` performs the large immutable
 //! prefix copy in the OS; only the small metadata tail passes through Rust.
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
 
 use std::{
     fs::{File, OpenOptions},
@@ -92,6 +99,8 @@ const VISUAL_ENTRY_BASE: usize = 78;
 /// are already encoded by the time this runs, so the caller logs a failure and
 /// keeps the recording rather than discarding it over metadata.
 pub(crate) fn insert(path: &Path, colour: &Nclx) -> Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
     let mut file =
         File::open(path).with_context(|| format!("failed to reopen {}", path.display()))?;
     let length = usize::try_from(file.metadata()?.len()).context("file size")?;
@@ -167,7 +176,6 @@ pub(crate) fn insert(path: &Path, colour: &Nclx) -> Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let temporary_path = loop {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let candidate = parent.unwrap_or(Path::new(".")).join(format!(
@@ -179,9 +187,8 @@ pub(crate) fn insert(path: &Path, colour: &Nclx) -> Result<()> {
         // probing with create_new and deleting first would introduce a race.
         match copy_file(path, &candidate) {
             Ok(()) => break candidate,
-            Err(err) if already_exists(&err) => {
-                continue;
-            }
+            // The name is taken: the loop tries the next number.
+            Err(err) if already_exists(&err) => {}
             Err(err) => {
                 let _ = std::fs::remove_file(&candidate);
                 return Err(err).with_context(|| "failed to copy the recording for colour tagging");
@@ -416,6 +423,10 @@ fn video_sample_entry(bytes: &[u8], moov_header: usize, moov_end: usize) -> Resu
 /// The first box of this type in `[start, end)`. A malformed preceding box is
 /// rejected rather than clamped or skipped, so a broken size cannot make the
 /// walk accept bytes outside their parent.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "callers pass byte-string literals such as b\"colr\", which are &[u8; 4]"
+)]
 fn child(bytes: &[u8], start: usize, end: usize, fourcc: &[u8; 4]) -> Option<Found> {
     if start > end || start > bytes.len() || end > bytes.len() {
         return None;
@@ -537,6 +548,10 @@ mod tests {
         file
     }
 
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "callers pass byte-string literals such as b\"moov\", which are &[u8; 4]"
+    )]
     fn box_of(fourcc: &[u8; 4], payload: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(8 + payload.len());
         bytes.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
@@ -553,18 +568,18 @@ mod tests {
         bytes
     }
 
-    fn patch_file(before: Vec<u8>, colour: &Nclx) -> Vec<u8> {
+    fn patch_file(before: &[u8], colour: &Nclx) -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("case.mp4");
-        std::fs::write(&path, &before).unwrap();
+        std::fs::write(&path, before).unwrap();
         insert(&path, colour).unwrap();
         std::fs::read(&path).unwrap()
     }
 
     /// Patch a synthetic file and read the result back.
-    fn roundtrip(colr: Option<Vec<u8>>, colour: &Nclx) -> (Vec<u8>, Vec<u8>) {
-        let before = sample_file(colr.as_deref());
-        let after = patch_file(before.clone(), colour);
+    fn roundtrip(colr: Option<&[u8]>, colour: &Nclx) -> (Vec<u8>, Vec<u8>) {
+        let before = sample_file(colr);
+        let after = patch_file(&before, colour);
         (before, after)
     }
 
@@ -581,12 +596,16 @@ mod tests {
         ))
     }
 
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "callers pass byte-string literals such as b\"colr\", which are &[u8; 4]"
+    )]
     fn position(bytes: &[u8], fourcc: &[u8; 4]) -> usize {
         bytes.windows(4).position(|w| w == fourcc).unwrap()
     }
 
-    fn moov_with_stsd(stsd_payload: Vec<u8>) -> Vec<u8> {
-        let stsd = box_of(b"stsd", &stsd_payload);
+    fn moov_with_stsd(stsd_payload: &[u8]) -> Vec<u8> {
+        let stsd = box_of(b"stsd", stsd_payload);
         let stbl = box_of(b"stbl", &stsd);
         let minf = box_of(b"minf", &stbl);
         let mdia = box_of(b"mdia", &minf);
@@ -618,7 +637,7 @@ mod tests {
 
     #[test]
     fn stsd_requires_a_complete_full_box_header() {
-        let moov = moov_with_stsd(vec![0; 4]);
+        let moov = moov_with_stsd(&[0; 4]);
         let error = video_sample_entry(&moov, 8, moov.len()).unwrap_err();
         assert!(error.to_string().contains("full-box"));
     }
@@ -628,7 +647,7 @@ mod tests {
         let mut payload = vec![0; 8];
         payload[4..8].copy_from_slice(&1u32.to_be_bytes());
         payload.extend_from_slice(&box_of(b"hvc1", &[0; 76]));
-        let moov = moov_with_stsd(payload);
+        let moov = moov_with_stsd(&payload);
         let error = video_sample_entry(&moov, 8, moov.len()).unwrap_err();
         assert!(error.to_string().contains("78-byte base"));
     }
@@ -731,7 +750,7 @@ mod tests {
         let (_, once) = roundtrip(None, &Nclx::HDR10);
         let at = position(&once, b"colr") - 4;
         let existing = once[at..at + 19].to_vec();
-        let (twice_source, twice) = roundtrip(Some(existing), &Nclx::HDR10);
+        let (twice_source, twice) = roundtrip(Some(&existing), &Nclx::HDR10);
         assert_eq!(
             twice, twice_source,
             "a tagged file is byte-identical after a second pass"
@@ -752,7 +771,7 @@ mod tests {
             full_range: true,
         }
         .box_bytes();
-        let (before, after) = roundtrip(Some(wrong), &Nclx::HDR10);
+        let (before, after) = roundtrip(Some(&wrong), &Nclx::HDR10);
         assert_eq!(nclx_in(&after), Some((9, 16, 9, 0)));
         assert_eq!(after.len(), before.len(), "an equal swap moves nothing");
         assert_eq!(position(&after, b"colr"), position(&before, b"colr"));
@@ -783,7 +802,7 @@ mod tests {
             let at = position(&before, fourcc) - 4;
             let mut source = before.clone();
             source[at..at + 4].fill(0);
-            let after = patch_file(source, &Nclx::HDR10);
+            let after = patch_file(&source, &Nclx::HDR10);
             assert_eq!(after[at..at + 4], [0; 4]);
             assert_eq!(nclx_in(&after), Some((9, 16, 9, 0)));
             assert_fills(&after, 0, after.len());
@@ -799,7 +818,7 @@ mod tests {
             let before = sample_file(None);
             let mut source = before.clone();
             source.extend_from_slice(&tail);
-            let after = patch_file(source, &Nclx::HDR10);
+            let after = patch_file(&source, &Nclx::HDR10);
             assert_eq!(nclx_in(&after), Some((9, 16, 9, 0)));
             assert_fills(&after, 0, after.len());
         }

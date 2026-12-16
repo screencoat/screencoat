@@ -1,3 +1,11 @@
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
+
 use std::{sync::Arc, time::Duration};
 
 use snapit_capture::{HdrImage, MonitorInfo, Region, RgbaImage};
@@ -17,6 +25,10 @@ pub const CLICK_PALETTE: [[u8; 3]; 7] = [
 ];
 const CLICK_PREVIEW_SIZE: u32 = 64;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent recording options and dirty flags, not the states of one machine"
+)]
 pub(crate) struct PointerState {
     monitor: Option<MonitorInfo>,
     region: Region,
@@ -169,7 +181,7 @@ impl PointerState {
     }
 
     pub(crate) fn sample(&mut self, at: Duration) {
-        let Some(sample) = self.poll() else {
+        let Some(sample) = Self::poll() else {
             return;
         };
         let pressed = sample.buttons & !self.buttons;
@@ -231,7 +243,7 @@ impl PointerState {
     }
 
     pub(crate) fn sample_paused(&mut self) {
-        let Some(sample) = self.poll() else {
+        let Some(sample) = Self::poll() else {
             return;
         };
         self.buttons = sample.buttons;
@@ -365,8 +377,8 @@ impl PointerState {
         let Some(monitor) = &self.monitor else {
             return;
         };
-        let scale_x = image.width() as f64 / f64::from(self.region.width.max(0.001));
-        let scale_y = image.height() as f64 / f64::from(self.region.height.max(0.001));
+        let scale_x = f64::from(image.width()) / f64::from(self.region.width.max(0.001));
+        let scale_y = f64::from(image.height()) / f64::from(self.region.height.max(0.001));
         let scale = scale_x.max(scale_y).max(1.0);
         for click in &self.clicks {
             let progress = click_progress(click, at);
@@ -398,8 +410,8 @@ impl PointerState {
             return;
         };
         let height = (raw.len() / 6) as u32 / width.max(1);
-        let scale_x = width as f64 / f64::from(self.region.width.max(0.001));
-        let scale_y = height as f64 / f64::from(self.region.height.max(0.001));
+        let scale_x = f64::from(width) / f64::from(self.region.width.max(0.001));
+        let scale_y = f64::from(height) / f64::from(self.region.height.max(0.001));
         let scale = scale_x.max(scale_y).max(1.0);
         for click in &self.clicks {
             let progress = click_progress(click, at);
@@ -448,12 +460,14 @@ impl PointerState {
         let Some(cursor_image) = cursor.image.as_ref() else {
             return false;
         };
-        let scale_x = image.width() as f64 / f64::from(self.region.width.max(0.001));
-        let scale_y = image.height() as f64 / f64::from(self.region.height.max(0.001));
-        let left = ((position.0 as f64 - monitor.x as f64 - self.region.x as f64) * scale_x
+        let scale_x = f64::from(image.width()) / f64::from(self.region.width.max(0.001));
+        let scale_y = f64::from(image.height()) / f64::from(self.region.height.max(0.001));
+        let left = ((f64::from(position.0) - f64::from(monitor.x) - f64::from(self.region.x))
+            * scale_x
             - cursor.hotspot.0 * scale_x)
             .round() as i64;
-        let top = ((position.1 as f64 - monitor.y as f64 - self.region.y as f64) * scale_y
+        let top = ((f64::from(position.1) - f64::from(monitor.y) - f64::from(self.region.y))
+            * scale_y
             - cursor.hotspot.1 * scale_y)
             .round() as i64;
         blend_cursor(image, cursor_image, left, top)
@@ -485,19 +499,21 @@ impl PointerState {
         let Some(cursor_image) = cursor.image.as_ref() else {
             return false;
         };
-        let scale_x = width as f64 / f64::from(self.region.width.max(0.001));
-        let scale_y = height as f64 / f64::from(self.region.height.max(0.001));
-        let left = ((position.0 as f64 - monitor.x as f64 - self.region.x as f64) * scale_x
+        let scale_x = f64::from(width) / f64::from(self.region.width.max(0.001));
+        let scale_y = f64::from(height) / f64::from(self.region.height.max(0.001));
+        let left = ((f64::from(position.0) - f64::from(monitor.x) - f64::from(self.region.x))
+            * scale_x
             - cursor.hotspot.0 * scale_x)
             .round() as i64;
-        let top = ((position.1 as f64 - monitor.y as f64 - self.region.y as f64) * scale_y
+        let top = ((f64::from(position.1) - f64::from(monitor.y) - f64::from(self.region.y))
+            * scale_y
             - cursor.hotspot.1 * scale_y)
             .round() as i64;
         blend_cursor_hdr(width, height, raw, cursor_image, left, top, white_scale)
     }
 
     #[cfg(target_os = "macos")]
-    fn poll(&self) -> Option<PointerSample> {
+    fn poll() -> Option<PointerSample> {
         use objc2_app_kit::NSEvent;
         use objc2_core_graphics::{CGEvent, CGEventSource, CGEventSourceStateID, CGMouseButton};
         let event = CGEvent::new(None)?;
@@ -520,7 +536,7 @@ impl PointerState {
     }
 
     #[cfg(target_os = "windows")]
-    fn poll(&self) -> Option<PointerSample> {
+    fn poll() -> Option<PointerSample> {
         use windows::Win32::{
             Foundation::POINT,
             UI::{
@@ -530,16 +546,16 @@ impl PointerState {
         };
         unsafe {
             let mut info = CURSORINFO {
-                cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+                cbSize: size_of::<CURSORINFO>() as u32,
                 ..Default::default()
             };
-            GetCursorInfo(&mut info).ok()?;
+            GetCursorInfo(&raw mut info).ok()?;
             let mut point = POINT::default();
-            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).ok()?;
+            windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut point).ok()?;
             let buttons = [
-                VK_LBUTTON.0 as i32,
-                VK_RBUTTON.0 as i32,
-                VK_MBUTTON.0 as i32,
+                i32::from(VK_LBUTTON.0),
+                i32::from(VK_RBUTTON.0),
+                i32::from(VK_MBUTTON.0),
             ]
             .into_iter()
             .enumerate()
@@ -555,7 +571,7 @@ impl PointerState {
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn poll(&self) -> Option<PointerSample> {
+    fn poll() -> Option<PointerSample> {
         None
     }
 }
@@ -613,30 +629,30 @@ fn visit_click_effect(
             let radius = (12.0 + progress * 16.0) * scale;
             let thickness = (2.0 * scale).max(1.5);
             visit_ring(canvas, radius, thickness, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Dot => {
             let radius = (7.0 + progress * 2.0) * scale;
             visit_disc(canvas, radius, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Outline => {
             let radius = (11.0 + progress * 9.0) * scale;
             let thickness = (2.0 * scale).max(1.5);
             visit_ring(canvas, radius, thickness, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
             visit_disc(canvas, 2.8 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Cross => {
             let half_length = (7.0 + progress * 12.0) * scale;
             let thickness = (2.5 * scale).max(1.5);
             visit_cross(canvas, half_length, thickness, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Diamond => {
@@ -648,10 +664,10 @@ fn visit_click_effect(
                 (canvas.center_x - radius, canvas.center_y),
             ];
             visit_polygon_outline(canvas, &points, (2.0 * scale).max(1.5), |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
             visit_disc(canvas, 1.8 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Corners => {
@@ -686,7 +702,7 @@ fn visit_click_effect(
             let outer = (15.0 + progress * 17.0) * scale;
             let thickness = (2.0 * scale).max(1.5);
             visit_burst(canvas, inner, outer, thickness, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha)
+                visit(x, y, CLICK_COLOR, coverage * alpha);
             });
         }
         ClickEffect::Ripple => {
@@ -710,7 +726,7 @@ fn visit_click_effect(
         ClickEffect::Pulse => {
             let radius = (8.5 + (progress * std::f64::consts::PI).sin() * 3.0) * scale;
             visit_disc(canvas, radius, |x, y, coverage| {
-                visit(x, y, CLICK_COLOR, coverage * alpha * 0.28)
+                visit(x, y, CLICK_COLOR, coverage * alpha * 0.28);
             });
             visit_ring(
                 canvas,
@@ -724,24 +740,24 @@ fn visit_click_effect(
             visit_sparkle(canvas, radius, |x, y, coverage| {
                 let horizontal = (f64::from(x) + 0.5 - canvas.center_x) / radius.max(0.001);
                 let color = mix_color(CLICK_PALETTE[2], CLICK_PALETTE[4], horizontal * 0.5 + 0.5);
-                visit(x, y, color, coverage * alpha)
+                visit(x, y, color, coverage * alpha);
             });
             visit_disc(canvas, 2.2 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Orbit => {
             let radius = (9.0 + progress * 16.0) * scale;
             let angle = -std::f64::consts::FRAC_PI_2 + progress * std::f64::consts::TAU * 1.35;
             visit_ring(canvas, radius, (0.9 * scale).max(0.8), |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[4], coverage * alpha * 0.24)
+                visit(x, y, CLICK_PALETTE[4], coverage * alpha * 0.24);
             });
             for (index, offset, color) in [
                 (0usize, 0.0, CLICK_COLOR),
                 (1usize, std::f64::consts::PI, CLICK_PALETTE[3]),
             ] {
                 for trail in 0..3 {
-                    let trail_angle = angle + offset - trail as f64 * 0.18;
+                    let trail_angle = angle + offset - f64::from(trail) * 0.18;
                     let particle = ClickCanvas {
                         center_x: canvas.center_x + trail_angle.cos() * radius,
                         center_y: canvas.center_y + trail_angle.sin() * radius,
@@ -749,27 +765,28 @@ fn visit_click_effect(
                     };
                     visit_disc(
                         particle,
-                        (2.2 - trail as f64 * 0.45).max(0.8) * scale,
+                        (2.2 - f64::from(trail) * 0.45).max(0.8) * scale,
                         |x, y, coverage| {
                             visit(
                                 x,
                                 y,
                                 color,
-                                coverage * alpha * (1.0 - trail as f64 * 0.28) / (index + 1) as f64,
-                            )
+                                coverage * alpha * (1.0 - f64::from(trail) * 0.28)
+                                    / (index + 1) as f64,
+                            );
                         },
                     );
                 }
             }
             visit_disc(canvas, 1.7 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Radar => {
             let radius = (8.0 + progress * 25.0) * scale;
             let sweep = -std::f64::consts::FRAC_PI_2 + progress * std::f64::consts::TAU * 1.2;
             visit_ring(canvas, radius, (1.0 * scale).max(0.8), |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[3], coverage * alpha * 0.35)
+                visit(x, y, CLICK_PALETTE[3], coverage * alpha * 0.35);
             });
             visit_disc(canvas, radius, |x, y, coverage| {
                 let dx = f64::from(x) + 0.5 - canvas.center_x;
@@ -781,7 +798,7 @@ fn visit_click_effect(
                 let difference = difference.abs();
                 let wedge = (0.42 - difference).clamp(0.0, 1.0);
                 let color = mix_color(CLICK_COLOR, CLICK_PALETTE[3], progress);
-                visit(x, y, color, coverage * wedge * alpha * 0.48)
+                visit(x, y, color, coverage * wedge * alpha * 0.48);
             });
             visit_segment(
                 canvas,
@@ -798,7 +815,7 @@ fn visit_click_effect(
                 ..canvas
             };
             visit_disc(head, 2.0 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Firework => visit_firework(canvas, progress, scale, alpha, &mut visit),
@@ -821,7 +838,7 @@ fn visit_click_effect(
                 (4.5 * scale).max(2.0),
                 |x, y, coverage| {
                     let color = angular_color(canvas, x, y, &colors);
-                    visit(x, y, color, coverage * alpha * 0.72)
+                    visit(x, y, color, coverage * alpha * 0.72);
                 },
             );
         }
@@ -829,10 +846,10 @@ fn visit_click_effect(
             let colors = [CLICK_PALETTE[2], CLICK_PALETTE[1], CLICK_PALETTE[3]];
             visit_disc(canvas, (7.0 + progress * 5.0) * scale, |x, y, coverage| {
                 let color = angular_color(canvas, x, y, &colors);
-                visit(x, y, color, coverage * alpha * 0.46)
+                visit(x, y, color, coverage * alpha * 0.46);
             });
             visit_disc(canvas, 2.2 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Nebula => {
@@ -863,7 +880,7 @@ fn visit_click_effect(
                 );
             }
             visit_disc(canvas, 1.8 * scale, |x, y, coverage| {
-                visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+                visit(x, y, CLICK_PALETTE[6], coverage * alpha);
             });
         }
         ClickEffect::Rainbow => {
@@ -881,7 +898,7 @@ fn visit_click_effect(
                 (4.0 * scale).max(2.2),
                 |x, y, coverage| {
                     let color = angular_color(canvas, x, y, &colors);
-                    visit(x, y, color, coverage * alpha * 0.78)
+                    visit(x, y, color, coverage * alpha * 0.78);
                 },
             );
             visit_glow(
@@ -932,10 +949,10 @@ fn visit_firework(
     let top = (canvas.center_y - outer - thickness).floor().max(0.0) as u32;
     let right = (canvas.center_x + outer + thickness)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + outer + thickness)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     let colors = [
         CLICK_PALETTE[0],
         CLICK_PALETTE[1],
@@ -971,7 +988,7 @@ fn visit_firework(
         }
     }
     visit_disc(canvas, 2.8 * scale, |x, y, coverage| {
-        visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+        visit(x, y, CLICK_PALETTE[6], coverage * alpha);
     });
 }
 
@@ -1000,7 +1017,7 @@ fn visit_comet(
                 y,
                 colors[index % colors.len()],
                 coverage * particle_alpha,
-            )
+            );
         });
     }
 }
@@ -1034,7 +1051,7 @@ fn visit_confetti(
                 y,
                 colors[index % colors.len()],
                 coverage * alpha * (1.0 - progress * 0.35),
-            )
+            );
         });
     }
 }
@@ -1070,7 +1087,7 @@ fn visit_stardust(
                 y,
                 colors[index % colors.len()],
                 coverage * alpha * twinkle,
-            )
+            );
         });
     }
 }
@@ -1117,11 +1134,11 @@ fn visit_rocket(
                 y,
                 colors[index % colors.len()],
                 coverage * alpha * (1.0 - index as f64 / 11.0),
-            )
+            );
         });
     }
     visit_disc(head, 2.3 * scale, |x, y, coverage| {
-        visit(x, y, CLICK_PALETTE[6], coverage * alpha)
+        visit(x, y, CLICK_PALETTE[6], coverage * alpha);
     });
 }
 
@@ -1143,8 +1160,8 @@ fn visit_polygon_outline(
         .fold(f64::NEG_INFINITY, f64::max);
     let left = (left - thickness).floor().max(0.0) as u32;
     let top = (top - thickness).floor().max(0.0) as u32;
-    let right = (right + thickness).ceil().min(canvas.width as f64) as u32;
-    let bottom = (bottom + thickness).ceil().min(canvas.height as f64) as u32;
+    let right = (right + thickness).ceil().min(f64::from(canvas.width)) as u32;
+    let bottom = (bottom + thickness).ceil().min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
             let px = f64::from(x) + 0.5;
@@ -1174,8 +1191,10 @@ fn visit_segment(
 ) {
     let left = (ax.min(bx) - thickness).floor().max(0.0) as u32;
     let top = (ay.min(by) - thickness).floor().max(0.0) as u32;
-    let right = (ax.max(bx) + thickness).ceil().min(canvas.width as f64) as u32;
-    let bottom = (ay.max(by) + thickness).ceil().min(canvas.height as f64) as u32;
+    let right = (ax.max(bx) + thickness).ceil().min(f64::from(canvas.width)) as u32;
+    let bottom = (ay.max(by) + thickness)
+        .ceil()
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
             let distance =
@@ -1193,10 +1212,10 @@ fn visit_sparkle(canvas: ClickCanvas, radius: f64, mut visit: impl FnMut(u32, u3
     let top = (canvas.center_y - radius - 1.0).floor().max(0.0) as u32;
     let right = (canvas.center_x + radius + 1.0)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + radius + 1.0)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     let points: [(f64, f64); 8] = std::array::from_fn(|index| {
         let angle = -std::f64::consts::FRAC_PI_2 + index as f64 * std::f64::consts::FRAC_PI_4;
         let length = if index % 2 == 0 {
@@ -1253,8 +1272,12 @@ fn visit_glow(
 ) {
     let left = (canvas.center_x - radius).floor().max(0.0) as u32;
     let top = (canvas.center_y - radius).floor().max(0.0) as u32;
-    let right = (canvas.center_x + radius).ceil().min(canvas.width as f64) as u32;
-    let bottom = (canvas.center_y + radius).ceil().min(canvas.height as f64) as u32;
+    let right = (canvas.center_x + radius)
+        .ceil()
+        .min(f64::from(canvas.width)) as u32;
+    let bottom = (canvas.center_y + radius)
+        .ceil()
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
             let distance = ((f64::from(x) + 0.5 - canvas.center_x).powi(2)
@@ -1285,14 +1308,14 @@ fn visit_ring(
     let top = (canvas.center_y - radius - thickness).floor().max(0.0) as u32;
     let right = (canvas.center_x + radius + thickness)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + radius + thickness)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
-            let distance = ((x as f64 + 0.5 - canvas.center_x).powi(2)
-                + (y as f64 + 0.5 - canvas.center_y).powi(2))
+            let distance = ((f64::from(x) + 0.5 - canvas.center_x).powi(2)
+                + (f64::from(y) + 0.5 - canvas.center_y).powi(2))
             .sqrt();
             let coverage = (thickness / 2.0 + 0.5 - (distance - radius).abs()).clamp(0.0, 1.0);
             if coverage > 0.0 {
@@ -1307,14 +1330,14 @@ fn visit_disc(canvas: ClickCanvas, radius: f64, mut visit: impl FnMut(u32, u32, 
     let top = (canvas.center_y - radius - 1.0).floor().max(0.0) as u32;
     let right = (canvas.center_x + radius + 1.0)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + radius + 1.0)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
-            let distance = ((x as f64 + 0.5 - canvas.center_x).powi(2)
-                + (y as f64 + 0.5 - canvas.center_y).powi(2))
+            let distance = ((f64::from(x) + 0.5 - canvas.center_x).powi(2)
+                + (f64::from(y) + 0.5 - canvas.center_y).powi(2))
             .sqrt();
             let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
             if coverage > 0.0 {
@@ -1334,14 +1357,14 @@ fn visit_cross(
     let top = (canvas.center_y - half_length - thickness).floor().max(0.0) as u32;
     let right = (canvas.center_x + half_length + thickness)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + half_length + thickness)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     for y in top..bottom {
         for x in left..right {
-            let dx = (x as f64 + 0.5 - canvas.center_x).abs();
-            let dy = (y as f64 + 0.5 - canvas.center_y).abs();
+            let dx = (f64::from(x) + 0.5 - canvas.center_x).abs();
+            let dy = (f64::from(y) + 0.5 - canvas.center_y).abs();
             let horizontal = if dx <= half_length {
                 dy
             } else {
@@ -1371,10 +1394,10 @@ fn visit_burst(
     let top = (canvas.center_y - outer - thickness).floor().max(0.0) as u32;
     let right = (canvas.center_x + outer + thickness)
         .ceil()
-        .min(canvas.width as f64) as u32;
+        .min(f64::from(canvas.width)) as u32;
     let bottom = (canvas.center_y + outer + thickness)
         .ceil()
-        .min(canvas.height as f64) as u32;
+        .min(f64::from(canvas.height)) as u32;
     let directions: [(f64, f64); 8] = std::array::from_fn(|ray| {
         let angle = ray as f64 * std::f64::consts::FRAC_PI_4;
         let (sin, cos) = angle.sin_cos();
@@ -1382,8 +1405,8 @@ fn visit_burst(
     });
     for y in top..bottom {
         for x in left..right {
-            let px = x as f64 + 0.5;
-            let py = y as f64 + 0.5;
+            let px = f64::from(x) + 0.5;
+            let py = f64::from(y) + 0.5;
             let mut distance = f64::INFINITY;
             for (sin, cos) in directions {
                 distance = distance.min(distance_to_segment(
@@ -1461,7 +1484,7 @@ fn blend_hdr_pixel(width: u32, raw: &mut [u8], x: u32, y: u32, color: [f32; 3], 
 
 fn f16_to_f32(bits: u16) -> f32 {
     let sign = u32::from(bits & 0x8000) << 16;
-    let exponent = ((bits >> 10) & 0x1f) as i32;
+    let exponent = i32::from((bits >> 10) & 0x1f);
     let mantissa = u32::from(bits & 0x03ff);
     match exponent {
         0 => f32::from_bits(sign) * (mantissa as f32) / 16_777_216.0,
@@ -1487,14 +1510,14 @@ fn f32_to_f16_bits(value: f32) -> u16 {
 #[cfg(any(target_os = "windows", test))]
 fn blend_cursor(image: &mut RgbaImage, cursor: &RgbaImage, left: i64, top: i64) -> bool {
     let mut drawn = false;
-    for y in 0..cursor.height() as i64 {
+    for y in 0..i64::from(cursor.height()) {
         let target_y = top + y;
-        if !(0..image.height() as i64).contains(&target_y) {
+        if !(0..i64::from(image.height())).contains(&target_y) {
             continue;
         }
-        for x in 0..cursor.width() as i64 {
+        for x in 0..i64::from(cursor.width()) {
             let target_x = left + x;
-            if !(0..image.width() as i64).contains(&target_x) {
+            if !(0..i64::from(image.width())).contains(&target_x) {
                 continue;
             }
             let source = cursor.get_pixel(x as u32, y as u32);
@@ -1523,14 +1546,14 @@ fn blend_cursor_hdr(
     white_scale: f32,
 ) -> bool {
     let mut drawn = false;
-    for y in 0..cursor.height() as i64 {
+    for y in 0..i64::from(cursor.height()) {
         let target_y = top + y;
-        if !(0..height as i64).contains(&target_y) {
+        if !(0..i64::from(height)).contains(&target_y) {
             continue;
         }
-        for x in 0..cursor.width() as i64 {
+        for x in 0..i64::from(cursor.width()) {
             let target_x = left + x;
-            if !(0..width as i64).contains(&target_x) {
+            if !(0..i64::from(width)).contains(&target_x) {
                 continue;
             }
             let source = cursor.get_pixel(x as u32, y as u32);
@@ -1566,6 +1589,47 @@ fn checked_dib_size(width: i32, height: i32) -> Option<usize> {
     u32::try_from(bytes).ok().map(|bytes| bytes as usize)
 }
 
+/// Row length in bytes of a 1-bpp DIB: rows are padded to 32-bit words.
+#[cfg(target_os = "windows")]
+fn mask_stride(width: u32) -> usize {
+    (width as usize).div_ceil(32) * 4
+}
+
+/// One bit of a top-down 1-bpp DIB, most significant bit first.
+#[cfg(target_os = "windows")]
+fn mask_bit(bits: &[u8], width: u32, x: u32, y: u32) -> bool {
+    bits.get(y as usize * mask_stride(width) + x as usize / 8)
+        .is_some_and(|byte| byte & (0x80 >> (x % 8)) != 0)
+}
+
+/// Builds a monochrome cursor from its mask: the AND mask in the top `height`
+/// rows, the XOR mask below. AND 0 paints black, or white with XOR 1. AND 1
+/// keeps the screen, or inverts it with XOR 1. Blending cannot invert, so an
+/// inverting pixel is black with a white edge, visible on any content.
+#[cfg(target_os = "windows")]
+fn monochrome_cursor_image(bits: &[u8], width: u32, height: u32) -> RgbaImage {
+    let masks = |x: u32, y: u32| {
+        (
+            mask_bit(bits, width, x, y),
+            mask_bit(bits, width, x, y + height),
+        )
+    };
+    let inverts = |x: u32, y: u32| x < width && y < height && masks(x, y) == (true, true);
+    RgbaImage::from_fn(width, height, |x, y| match masks(x, y) {
+        (false, false) | (true, true) => image::Rgba([0, 0, 0, 255]),
+        (false, true) => image::Rgba([255, 255, 255, 255]),
+        (true, false) => {
+            let edge = (y.saturating_sub(1)..=y + 1)
+                .any(|y| (x.saturating_sub(1)..=x + 1).any(|x| inverts(x, y)));
+            if edge {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        }
+    })
+}
+
 #[cfg(target_os = "windows")]
 fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
     use std::mem::{size_of, zeroed};
@@ -1573,11 +1637,46 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
         Foundation::HANDLE,
         Graphics::Gdi::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
-            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetObjectW, HBITMAP, HDC, HGDIOBJ,
-            SelectObject,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+            RGBQUAD, SelectObject,
         },
         UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, GetIconInfo, HICON, ICONINFO},
     };
+
+    /// Reads the cursor mask as a top-down 1-bpp DIB of `rows` rows.
+    fn read_mask(dc: HDC, mask: HBITMAP, width: i32, rows: i32) -> Option<Vec<u8>> {
+        // A 1-bpp DIB header is followed by two palette entries.
+        #[repr(C)]
+        struct MaskInfo {
+            header: BITMAPINFOHEADER,
+            colors: [RGBQUAD; 2],
+        }
+        let mut info = MaskInfo {
+            header: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -rows,
+                biPlanes: 1,
+                biBitCount: 1,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            colors: [RGBQUAD::default(); 2],
+        };
+        let mut bits = vec![0; mask_stride(width as u32) * rows as usize];
+        let copied = unsafe {
+            GetDIBits(
+                dc,
+                mask,
+                0,
+                rows as u32,
+                Some(bits.as_mut_ptr().cast()),
+                (&raw mut info).cast(),
+                DIB_RGB_COLORS,
+            )
+        };
+        (copied == rows).then_some(bits)
+    }
 
     // Every GDI allocation in this function has one owner. In particular, an
     // invalid DIB pointer or an early SelectObject failure cannot leak the icon
@@ -1614,7 +1713,7 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
 
     unsafe {
         let mut icon = ICONINFO::default();
-        GetIconInfo(HICON(handle as *mut _), &mut icon).ok()?;
+        GetIconInfo(HICON(handle as *mut _), &raw mut icon).ok()?;
         let mut resources = CursorGdiResources {
             color: Some(icon.hbmColor),
             mask: Some(icon.hbmMask),
@@ -1626,19 +1725,29 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
         if GetObjectW(
             resources.mask?.into(),
             size_of::<BITMAP>() as i32,
-            Some((&mut mask as *mut BITMAP).cast()),
+            Some((&raw mut mask).cast()),
         ) == 0
         {
             return None;
         }
+        // A monochrome cursor has no colour bitmap: its mask holds the AND mask
+        // above the XOR mask, so the cursor is half as tall as the mask.
+        let monochrome = icon.hbmColor.is_invalid();
         let width = mask.bmWidth.max(1);
-        let height = mask.bmHeight.max(1);
+        let mask_rows = mask.bmHeight.max(1);
+        let height = if monochrome { mask_rows / 2 } else { mask_rows }.max(1);
+        let hotspot = (f64::from(icon.xHotspot), f64::from(icon.yHotspot));
         let byte_len = checked_dib_size(width, height)?;
         let dc = CreateCompatibleDC(None);
         if dc.is_invalid() {
             return None;
         }
         resources.dc = Some(dc);
+        if monochrome {
+            let bits = read_mask(dc, resources.mask?, width, mask_rows)?;
+            let image = monochrome_cursor_image(&bits, width as u32, height as u32);
+            return Some((image, hotspot));
+        }
         let mut bits = std::ptr::null_mut();
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -1652,16 +1761,15 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
             },
             bmiColors: [zeroed()],
         };
-        let bitmap = match CreateDIBSection(
+        let Ok(bitmap) = CreateDIBSection(
             Some(dc),
-            &info,
+            &raw const info,
             DIB_RGB_COLORS,
-            &mut bits,
+            &raw mut bits,
             Some(HANDLE::default()),
             0,
-        ) {
-            Ok(bitmap) => bitmap,
-            Err(_) => return None,
+        ) else {
+            return None;
         };
         resources.bitmap = Some(bitmap);
         if bits.is_null() {
@@ -1688,7 +1796,7 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
             None,
             DI_NORMAL,
         );
-        let image = RgbaImage::from_fn(width as u32, height as u32, |x, y| {
+        let mut image = RgbaImage::from_fn(width as u32, height as u32, |x, y| {
             let pixel = &bgra[(y as usize * width as usize + x as usize) * 4..][..4];
             if result.is_ok() {
                 image::Rgba([pixel[2], pixel[1], pixel[0], pixel[3]])
@@ -1696,9 +1804,21 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
                 image::Rgba([0, 0, 0, 0])
             }
         });
-        result
-            .is_ok()
-            .then_some((image, (f64::from(icon.xHotspot), f64::from(icon.yHotspot))))
+        // GDI leaves alpha 0 for a colour cursor without an alpha channel: its
+        // shape is the AND mask, where 0 is opaque.
+        if result.is_ok()
+            && image.pixels().all(|pixel| pixel.0[3] == 0)
+            && let Some(bits) = read_mask(dc, resources.mask?, width, height)
+        {
+            for (x, y, pixel) in image.enumerate_pixels_mut() {
+                pixel.0[3] = if mask_bit(&bits, width as u32, x, y) {
+                    0
+                } else {
+                    255
+                };
+            }
+        }
+        result.is_ok().then_some((image, hotspot))
     }
 }
 
@@ -1712,6 +1832,99 @@ mod tests {
         assert_eq!(checked_dib_size(0, 32), Some(0));
         assert!(checked_dib_size(-1, 32).is_none());
         assert!(checked_dib_size(i32::MAX, i32::MAX).is_none());
+    }
+
+    /// Sets one bit of a 32-pixel-wide monochrome plane (four bytes per row).
+    #[cfg(target_os = "windows")]
+    fn set_mask_bit(plane: &mut [u8], x: usize, y: usize, on: bool) {
+        let bit = 0x80 >> (x % 8);
+        let byte = &mut plane[y * 4 + x / 8];
+        if on {
+            *byte |= bit;
+        } else {
+            *byte &= !bit;
+        }
+    }
+
+    /// The text cursor (I-beam) and the cross are monochrome cursors made of
+    /// inverting pixels.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_monochrome_windows_cursor_is_drawn_opaque_at_its_own_height() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateCursor, DestroyCursor};
+
+        let mut and = [0xff; 32 * 4];
+        let mut xor = [0; 32 * 4];
+        set_mask_bit(&mut and, 2, 2, false);
+        set_mask_bit(&mut and, 4, 2, false);
+        set_mask_bit(&mut xor, 4, 2, true);
+        for y in 10..=20 {
+            set_mask_bit(&mut xor, 10, y, true);
+        }
+        let cursor = unsafe {
+            CreateCursor(
+                None,
+                10,
+                15,
+                32,
+                32,
+                and.as_ptr().cast(),
+                xor.as_ptr().cast(),
+            )
+        }
+        .unwrap();
+        let drawn = windows_cursor_image(cursor.0 as isize);
+        unsafe { DestroyCursor(cursor) }.unwrap();
+
+        let (image, hotspot) = drawn.expect("the cursor has an image");
+        assert_eq!(image.dimensions(), (32, 32));
+        assert_eq!(hotspot, (10.0, 15.0));
+        assert_eq!(image.get_pixel(2, 2).0, [0, 0, 0, 255]);
+        assert_eq!(image.get_pixel(4, 2).0, [255, 255, 255, 255]);
+        // An inverting pixel is black with a white edge.
+        assert_eq!(image.get_pixel(10, 15).0, [0, 0, 0, 255]);
+        assert_eq!(image.get_pixel(9, 15).0, [255, 255, 255, 255]);
+        assert_eq!(image.get_pixel(10, 21).0, [255, 255, 255, 255]);
+        assert_eq!(image.get_pixel(20, 25).0[3], 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_windows_colour_cursor_without_alpha_takes_its_shape_from_the_mask() {
+        use windows::Win32::{
+            Graphics::Gdi::{CreateBitmap, DeleteObject},
+            UI::WindowsAndMessaging::{CreateIconIndirect, DestroyCursor, HCURSOR, ICONINFO},
+        };
+
+        let mut and = [0xff; 32 * 4];
+        set_mask_bit(&mut and, 3, 4, false);
+        // Red in BGRA, with the alpha byte 0 like a cursor from before alpha.
+        let colour = [0u8, 0, 255, 0].repeat(32 * 32);
+        let (mask, color) = unsafe {
+            (
+                CreateBitmap(32, 32, 1, 1, Some(and.as_ptr().cast())),
+                CreateBitmap(32, 32, 1, 32, Some(colour.as_ptr().cast())),
+            )
+        };
+        let info = ICONINFO {
+            fIcon: false.into(),
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        let cursor = unsafe { CreateIconIndirect(&raw const info) };
+        unsafe {
+            let _ = DeleteObject(mask.into());
+            let _ = DeleteObject(color.into());
+        }
+        let cursor = cursor.unwrap();
+        let drawn = windows_cursor_image(cursor.0 as isize);
+        unsafe { DestroyCursor(HCURSOR(cursor.0)) }.unwrap();
+
+        let (image, _) = drawn.expect("the cursor has an image");
+        assert_eq!(image.get_pixel(3, 4).0, [255, 0, 0, 255]);
+        assert_eq!(image.get_pixel(5, 5).0[3], 0);
     }
 
     #[test]

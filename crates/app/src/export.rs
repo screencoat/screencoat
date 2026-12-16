@@ -53,7 +53,7 @@ pub fn watermark_spec(config: &WatermarkPreset, image_dir: &Path) -> Result<Wate
             }),
             ConfigKind::Image => {
                 let source_name = element.image.source.as_str();
-                let source = std::path::Path::new(source_name);
+                let source = Path::new(source_name);
                 ensure!(
                     !source_name.is_empty()
                         && source.file_name().and_then(|name| name.to_str()) == Some(source_name),
@@ -175,10 +175,10 @@ impl ExportComposition {
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
-        self.hdr_source
-            .as_ref()
-            .map(|image| (image.width(), image.height()))
-            .unwrap_or_else(|| self.clean_sdr.dimensions())
+        self.hdr_source.as_ref().map_or_else(
+            || self.clean_sdr.dimensions(),
+            |image| (image.width(), image.height()),
+        )
     }
 
     pub(crate) fn hdr_source(&self) -> Option<&Arc<HdrImage>> {
@@ -310,7 +310,7 @@ impl ExportComposition {
         })
     }
 
-    pub fn write_png(&self, path: &std::path::Path) -> std::result::Result<(), String> {
+    pub fn write_png(&self, path: &Path) -> std::result::Result<(), String> {
         if let Some(png) = &self.frozen_png {
             return std::fs::write(path, png.as_slice()).map_err(|error| format!("{error:#}"));
         }
@@ -419,7 +419,7 @@ impl HdrExport {
         let mut cached = self
             .preview
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(preview) = cached.upgrade() {
             return preview;
         }
@@ -754,7 +754,7 @@ mod tests {
 
     #[test]
     fn hdr_sdr_preview_is_shared_while_held_and_cached_again_after_release() {
-        let hdr = snapit_capture::HdrImage::new(2, 2, vec![0; 2 * 2 * 6], 203.0);
+        let hdr = HdrImage::new(2, 2, vec![0; 2 * 2 * 6], 203.0);
         let export = HdrExport {
             image: Arc::new(hdr),
             preview: Mutex::new(Weak::new()),

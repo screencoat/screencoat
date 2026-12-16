@@ -10,7 +10,7 @@ inputs:
     default: ""
   cache-key:
     description: >
-      Names what the job builds (e.g. "test" or "release-aarch64"), so jobs
+      Names what the job builds (e.g. "checks" or "release-aarch64"), so jobs
       that build different things on the same OS keep separate caches.
       rust-cache does not save a cache whose key exists already: change the
       name when the job builds something else, or when its CARGO_*
@@ -45,7 +45,7 @@ runs:
     # Caches the registry, git deps and the dependencies' build output; the
     # workspace's own crates are rebuilt every time, since they are what
     # changed.
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       id: cache
       with:
         shared-key: ${{ inputs.cache-key }}

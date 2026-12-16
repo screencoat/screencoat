@@ -1,9 +1,13 @@
 //! MP4 writing through `AVAssetWriter`, which drives the system H.264 encoder
-//! (VideoToolbox) and muxes the container. Frames are handed over as BGRA
+//! (`VideoToolbox`) and muxes the container. Frames are handed over as BGRA
 //! `CVPixelBuffer`s, the format the encoder converts most cheaply.
 //! Extended-range frames go to HEVC instead, as HDR10: 10-bit PQ BT.2020 in
 //! `kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange` buffers, with the colour
 //! signalling the container needs to tell a player to switch the display.
+#![expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+)]
 
 use std::{
     path::Path,
@@ -43,7 +47,7 @@ use super::{bitrate, hdr, prepare_video};
 use crate::{FrameData, FrameSink, RecordOptions};
 
 /// The timescale presentation timestamps are expressed in; 600 is what
-/// AVFoundation uses for the movie itself.
+/// `AVFoundation` uses for the movie itself.
 const TIMESCALE: i32 = 600;
 
 #[derive(Default)]
@@ -212,7 +216,7 @@ impl Mp4Sink {
         let copy_started = Instant::now();
         {
             let _lock = lock_pixel_buffer(&buffer)?;
-            let base = CVPixelBufferGetBaseAddress(&buffer) as *mut u8;
+            let base = CVPixelBufferGetBaseAddress(&buffer).cast::<u8>();
             if base.is_null() {
                 bail!("the BGRA pixel buffer has a null base address");
             }
@@ -228,7 +232,7 @@ impl Mp4Sink {
                         [y * width as usize * 4..(y + 1) * width as usize * 4]
                         .as_chunks::<4>();
                     let dst = std::slice::from_raw_parts_mut(
-                        base.add(y * stride) as *mut [u8; 4],
+                        base.add(y * stride).cast::<[u8; 4]>(),
                         width as usize,
                     );
                     for (into, from) in dst.iter_mut().zip(src) {
@@ -273,7 +277,7 @@ impl Mp4Sink {
     }
 }
 
-/// AVFoundation access is serialized: capture-thread pushes stop before
+/// `AVFoundation` access is serialized: capture-thread pushes stop before
 /// `finish` runs on the scoped finisher thread. No callback retains Rust state.
 unsafe impl Send for Mp4Sink {}
 
@@ -324,7 +328,10 @@ impl FrameSink for Mp4Sink {
         // The completion-handler variant needs a block and a semaphore for the
         // same result; this thread has nothing else to do anyway.
         let finish_started = Instant::now();
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "the completion-handler variant needs a block and a semaphore for the same result"
+        )]
         let finished = unsafe { self.writer.finishWriting() };
         let finished_in = finish_started.elapsed();
         if !finished {
@@ -395,7 +402,7 @@ pub(crate) struct HdrMp4Sink {
     presentation: PresentationTimes,
 }
 
-/// Same serialized AVFoundation ownership as `Mp4Sink`.
+/// Same serialized `AVFoundation` ownership as `Mp4Sink`.
 unsafe impl Send for HdrMp4Sink {}
 
 impl HdrMp4Sink {
@@ -553,7 +560,7 @@ impl HdrMp4Sink {
                     bail!("the 10-bit pixel buffer has no luma plane");
                 }
                 for (plane, source) in [(0usize, &self.y[..]), (1, &self.uv[..])] {
-                    let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, plane) as *mut u8;
+                    let base = CVPixelBufferGetBaseAddressOfPlane(&buffer, plane).cast::<u8>();
                     if base.is_null() {
                         bail!("the 10-bit pixel buffer has no plane {plane}");
                     }
@@ -679,7 +686,10 @@ impl FrameSink for HdrMp4Sink {
         }
         unsafe { self.input.markAsFinished() };
         let finish_started = Instant::now();
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "the completion-handler variant needs a block and a semaphore for the same result"
+        )]
         let finished = unsafe { self.writer.finishWriting() };
         let finished_in = finish_started.elapsed();
         if !finished {
@@ -842,7 +852,7 @@ fn error_description(error: &NSError) -> String {
 /// Borrow any object as `AnyObject` for the dictionary APIs. Every Objective-C
 /// object shares the layout of an opaque pointer, so the cast is a no-op.
 fn any<T: Message>(object: &T) -> &AnyObject {
-    unsafe { &*(object as *const T as *const AnyObject) }
+    unsafe { &*std::ptr::from_ref::<T>(object).cast::<AnyObject>() }
 }
 
 #[cfg(test)]
@@ -984,7 +994,7 @@ mod hdr_sink_tests {
         );
     }
 
-    /// Encode synthetic extended-range frames through the real AVAssetWriter
+    /// Encode synthetic extended-range frames through the real `AVAssetWriter`
     /// pipeline and read the container back. The frames are built by hand, so
     /// this checks the HEVC Main10 path on a machine whose display need not be
     /// in HDR mode. Run it with

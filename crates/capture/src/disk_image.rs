@@ -30,7 +30,7 @@ impl DiskImage {
             .checked_mul(height as usize)
             .context("disk image is too large")?;
         let seq = NEXT_DISK_IMAGE.fetch_add(1, Ordering::Relaxed);
-        let nonce = std::time::SystemTime::now()
+        let nonce = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
@@ -89,7 +89,7 @@ impl DiskImage {
     pub fn from_png(path: &Path) -> Result<Self> {
         let file =
             File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-        let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+        let mut decoder = png::Decoder::new(BufReader::new(file));
         decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
         let mut reader = decoder
             .read_info()
@@ -159,7 +159,7 @@ impl DiskImage {
                         .write_all(&rgba_row)
                         .context("failed to write decoded PNG row")?;
                 }
-                _ => unreachable!(),
+                png::ColorType::Indexed => unreachable!(),
             }
         }
         output
@@ -201,7 +201,7 @@ impl DiskImage {
         let mut bytes = vec![0u8; len];
         let mut file = File::open(self.path.as_path())
             .with_context(|| format!("failed to open {}", self.path.display()))?;
-        file.seek(SeekFrom::Start(start as u64 * row_bytes as u64))
+        file.seek(SeekFrom::Start(u64::from(start) * row_bytes as u64))
             .context("failed to seek disk image")?;
         file.read_exact(&mut bytes)
             .context("failed to read disk image")?;
@@ -233,8 +233,10 @@ impl DiskImage {
             .write(true)
             .open(self.path.as_path())
             .with_context(|| format!("failed to open {}", self.path.display()))?;
-        file.seek(SeekFrom::Start(start as u64 * self.width as u64 * 4))
-            .context("failed to seek disk image")?;
+        file.seek(SeekFrom::Start(
+            u64::from(start) * u64::from(self.width) * 4,
+        ))
+        .context("failed to seek disk image")?;
         file.write_all(raw).context("failed to write disk image")?;
         Ok(())
     }
@@ -289,24 +291,28 @@ impl DiskImage {
         Ok(cropped)
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the per-pixel box sum nests in the row loops; move it into a function"
+    )]
     pub fn thumbnail(&self, max_width: u32, max_height: u32) -> Result<RgbaImage> {
         ensure!(
             max_width > 0 && max_height > 0,
             "thumbnail bounds are empty"
         );
-        let scale = (max_width as f64 / self.width as f64)
-            .min(max_height as f64 / self.height as f64)
+        let scale = (f64::from(max_width) / f64::from(self.width))
+            .min(f64::from(max_height) / f64::from(self.height))
             .min(1.0);
-        let width = ((self.width as f64 * scale).round() as u32).max(1);
-        let height = ((self.height as f64 * scale).round() as u32).max(1);
+        let width = ((f64::from(self.width) * scale).round() as u32).max(1);
+        let height = ((f64::from(self.height) * scale).round() as u32).max(1);
         let mut output = vec![0u8; width as usize * height as usize * 4];
         let mut sums = vec![[0u64; 4]; width as usize];
         let row_bytes = self.width as usize * 4;
         let mut row = vec![0u8; row_bytes];
         let x_ranges: Vec<(usize, usize)> = (0..width)
             .map(|x| {
-                let x0 = (x as u64 * self.width as u64 / width as u64) as usize;
-                let x1 = (((x as u64 + 1) * self.width as u64 / width as u64) as usize)
+                let x0 = (u64::from(x) * u64::from(self.width) / u64::from(width)) as usize;
+                let x1 = (((u64::from(x) + 1) * u64::from(self.width) / u64::from(width)) as usize)
                     .max(x0 + 1)
                     .min(self.width as usize);
                 (x0, x1)
@@ -318,13 +324,14 @@ impl DiskImage {
         let mut next_row = 0u32;
         for dy in 0..height {
             sums.fill([0; 4]);
-            let source_y0 = (dy as u64 * self.height as u64 / height as u64) as u32;
-            let source_y1 = (((dy as u64 + 1) * self.height as u64 / height as u64) as u32)
+            let source_y0 = (u64::from(dy) * u64::from(self.height) / u64::from(height)) as u32;
+            let source_y1 = (((u64::from(dy) + 1) * u64::from(self.height) / u64::from(height))
+                as u32)
                 .max(source_y0 + 1)
                 .min(self.height);
             if source_y0 != next_row {
                 reader
-                    .seek(SeekFrom::Start(source_y0 as u64 * row_bytes as u64))
+                    .seek(SeekFrom::Start(u64::from(source_y0) * row_bytes as u64))
                     .context("failed to seek disk image")?;
                 next_row = source_y0;
             }
@@ -337,12 +344,12 @@ impl DiskImage {
                     for source_x in source_x0..source_x1 {
                         let src = source_x * 4;
                         for channel in 0..4 {
-                            sum[channel] += row[src + channel] as u64;
+                            sum[channel] += u64::from(row[src + channel]);
                         }
                     }
                 }
             }
-            let row_count = (source_y1 - source_y0) as u64;
+            let row_count = u64::from(source_y1 - source_y0);
             for (x, (&sum, &(source_x0, source_x1))) in sums.iter().zip(&x_ranges).enumerate() {
                 let count = (source_x1 - source_x0) as u64 * row_count;
                 let dst = (dy as usize * width as usize + x) * 4;
@@ -410,9 +417,13 @@ impl Drop for DiskImage {
 }
 
 pub fn cleanup_stale_disk_images() {
-    cleanup_stale_in(&std::env::temp_dir(), Duration::from_secs(24 * 60 * 60));
+    cleanup_stale_in(&std::env::temp_dir(), Duration::from_hours(24));
 }
 
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "matches only the lowercase names that DiskImage itself writes"
+)]
 fn cleanup_stale_in(dir: &Path, max_age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -630,7 +641,7 @@ mod tests {
         std::fs::write(&stale, b"stale").unwrap();
         std::fs::write(&recent, b"recent").unwrap();
         std::fs::write(&unmanaged, b"keep").unwrap();
-        let old = SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+        let old = SystemTime::now() - Duration::from_hours(48);
         File::options()
             .write(true)
             .open(&stale)
@@ -638,7 +649,7 @@ mod tests {
             .set_times(FileTimes::new().set_modified(old))
             .unwrap();
 
-        cleanup_stale_in(dir.path(), Duration::from_secs(24 * 60 * 60));
+        cleanup_stale_in(dir.path(), Duration::from_hours(24));
 
         assert!(!stale.exists());
         assert!(recent.exists());

@@ -88,7 +88,8 @@ impl PagedRows {
         ensure!(bytes <= 64 * 1024 * 1024, "paged row read exceeds 64 MiB");
         let mut output = vec![0u8; bytes];
         self.copy_to(start, rows, &mut output)?;
-        Ok(image::RgbaImage::from_raw(self.width, rows, output).unwrap())
+        Ok(image::RgbaImage::from_raw(self.width, rows, output)
+            .expect("the buffer holds width * rows RGBA pixels"))
     }
 
     pub fn write_row(&mut self, y: i32, pixels: &[u8]) -> Result<()> {
@@ -129,7 +130,8 @@ impl PagedRows {
                 SegmentData::Disk(image) => Some(image.clone()),
             };
             if let Some(image) = disk {
-                let source = image::RgbaImage::from_raw(self.width, take, chunk.to_vec()).unwrap();
+                let source = image::RgbaImage::from_raw(self.width, take, chunk.to_vec())
+                    .expect("the chunk holds width * take RGBA pixels");
                 image
                     .write_rows_at(local, &source)
                     .context("failed to overwrite stitched rows")?;
@@ -320,7 +322,7 @@ impl PagedRows {
                         let rows = disk.read_rows(take, segment.rows - take)?.into_raw();
                         let image =
                             image::RgbaImage::from_raw(self.width, segment.rows - take, rows)
-                                .unwrap();
+                                .expect("read_rows returns width * rows RGBA pixels");
                         replacement.write_rows_at(0, &image)?;
                         invalidated.push(segment.id);
                         replacements.push(Segment {
@@ -401,7 +403,7 @@ impl PagedRows {
                         let rows = disk.read_rows(0, segment.rows - take)?.into_raw();
                         let image =
                             image::RgbaImage::from_raw(self.width, segment.rows - take, rows)
-                                .unwrap();
+                                .expect("read_rows returns width * rows RGBA pixels");
                         replacement.write_rows_at(0, &image)?;
                         invalidated.push(segment.id);
                         replacements.push(Segment {
@@ -472,7 +474,7 @@ impl PagedRows {
         Ok(())
     }
 
-    pub fn assemble(&mut self) -> Result<Option<snapit_capture::DiskImage>> {
+    pub fn assemble(&mut self) -> Result<Option<DiskImage>> {
         if self.is_empty() {
             return Ok(None);
         }
@@ -505,8 +507,7 @@ impl PagedRows {
         let segment = self.segments.get(index).context("missing canvas segment")?;
         ensure!(
             y >= segment.start && y < segment.start + i64::from(segment.rows),
-            "row {y} missing from segment {}",
-            index
+            "row {y} missing from segment {index}"
         );
         Ok(index)
     }
@@ -520,7 +521,7 @@ impl PagedRows {
             .iter()
             .position(|entry| entry.segment == segment_id && entry.start == chunk_start)
         {
-            let entry = self.cache.remove(index).unwrap();
+            let entry = self.cache.remove(index).expect("position found this index");
             self.cache.push_back(entry.clone());
             return Ok(entry);
         }
@@ -537,7 +538,10 @@ impl PagedRows {
         };
         self.cache.push_back(entry.clone());
         while self.cache_bytes + self.memory_bytes > CACHE_BYTES && self.cache.len() > 1 {
-            let old = self.cache.pop_front().unwrap();
+            let old = self
+                .cache
+                .pop_front()
+                .expect("the loop runs only while the cache has entries");
             self.cache_bytes -= old.bytes.len();
         }
         Ok(entry)

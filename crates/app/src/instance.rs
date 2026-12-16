@@ -185,15 +185,16 @@ pub(crate) fn poll_requests(dir: PathBuf, events: Events, cx: &mut App) {
 pub(crate) fn dispatch(request: LaunchRequest, cx: &mut App) {
     match request {
         LaunchRequest::Capture => Controller::global(cx).update(cx, |controller, cx| {
-            controller.start_capture(CaptureIntent::Choose, cx)
+            controller.start_capture(CaptureIntent::Choose, cx);
         }),
-        LaunchRequest::Draw => Controller::global(cx)
-            .update(cx, |controller, cx| controller.toggle_live_annotation(cx)),
+        LaunchRequest::Draw => {
+            Controller::global(cx).update(cx, Controller::toggle_live_annotation);
+        }
         LaunchRequest::Settings => Controller::global(cx).update(cx, |controller, cx| {
-            controller.open_panel(Panel::Settings, cx)
+            controller.open_panel(Panel::Settings, cx);
         }),
         LaunchRequest::History => Controller::global(cx).update(cx, |controller, cx| {
-            controller.open_panel(Panel::History, cx)
+            controller.open_panel(Panel::History, cx);
         }),
     }
 }
@@ -219,8 +220,8 @@ mod tests {
 
     fn temp_dirs() -> (AppDirs, PathBuf) {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .expect("clock is after the epoch")
             .as_nanos();
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -308,7 +309,7 @@ mod tests {
     fn sending_without_an_owner_does_not_leave_a_stale_request() {
         let (dirs, root) = temp_dirs();
         assert!(send(&dirs, LaunchRequest::Capture).is_err());
-        assert!(request_files(&request_path(&dirs)).is_empty());
+        assert_eq!(request_files(&request_path(&dirs)), [] as [PathBuf; 0]);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -318,7 +319,7 @@ mod tests {
         fs::create_dir_all(request_path(&dirs)).unwrap();
         fs::write(request_path(&dirs).join("stale.request"), "capture").unwrap();
         let owner = acquire(&dirs).unwrap().expect("first owner");
-        assert!(request_files(&request_path(&dirs)).is_empty());
+        assert_eq!(request_files(&request_path(&dirs)), [] as [PathBuf; 0]);
         send(&dirs, LaunchRequest::History).expect("new request");
         assert_eq!(request_files(&request_path(&dirs)).len(), 1);
         drop(owner);

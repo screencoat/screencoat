@@ -384,7 +384,7 @@ struct PendingWatermarkAssets {
 }
 
 impl PendingWatermarkAssets {
-    fn new(watermark: &snapit_store::WatermarkConfig) -> Self {
+    fn new(watermark: &WatermarkConfig) -> Self {
         Self {
             directory: PathBuf::new(),
             names: Vec::new(),
@@ -454,6 +454,10 @@ fn watermark_retained_references(
     retained
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent view and worker flags, not the states of one machine"
+)]
 pub(crate) struct WatermarkEditor {
     window_handle: AnyWindowHandle,
     target: WatermarkTarget,
@@ -728,10 +732,10 @@ impl WatermarkEditor {
             0.0,
             0.0,
             0.0,
-            preset.margin_x as f64,
-            preset.margin_y as f64,
-            preset.tile_spacing_x as f64,
-            preset.tile_spacing_y as f64,
+            f64::from(preset.margin_x),
+            f64::from(preset.margin_y),
+            f64::from(preset.tile_spacing_x),
+            f64::from(preset.tile_spacing_y),
         ];
         let number_inputs = std::array::from_fn(|index| {
             let field = NUMBER_FIELDS[index];
@@ -1101,11 +1105,11 @@ impl WatermarkEditor {
             }
 
             let numbers = [
-                element.text.font_size as f64,
-                element.image.width as f64,
-                element.x as f64,
-                element.y as f64,
-                element.text.stroke_width as f64,
+                f64::from(element.text.font_size),
+                f64::from(element.image.width),
+                f64::from(element.x),
+                f64::from(element.y),
+                f64::from(element.text.stroke_width),
             ];
             for (index, value) in numbers.into_iter().enumerate() {
                 if (self.shown_numbers[index] - value).abs() > 0.001 {
@@ -1126,10 +1130,10 @@ impl WatermarkEditor {
             }
         }
         let layout_numbers = [
-            (5, self.preset.margin_x as f64),
-            (6, self.preset.margin_y as f64),
-            (7, self.preset.tile_spacing_x as f64),
-            (8, self.preset.tile_spacing_y as f64),
+            (5, f64::from(self.preset.margin_x)),
+            (6, f64::from(self.preset.margin_y)),
+            (7, f64::from(self.preset.tile_spacing_x)),
+            (8, f64::from(self.preset.tile_spacing_y)),
         ];
         for (index, value) in layout_numbers {
             if (self.shown_numbers[index] - value).abs() > 0.001 {
@@ -1330,7 +1334,7 @@ impl WatermarkEditor {
                 SliderField::Scale => self.preset.scale = value.clamp(0.1, 8.0),
                 SliderField::Opacity => element.opacity = value.clamp(0.0, 1.0),
                 SliderField::BackgroundOpacity => {
-                    element.text.background_opacity = value.clamp(0.0, 1.0)
+                    element.text.background_opacity = value.clamp(0.0, 1.0);
                 }
                 SliderField::CornerRadius => element.image.corner_radius = value.clamp(0.0, 50.0),
             }
@@ -1520,7 +1524,7 @@ impl WatermarkEditor {
         self.refresh_preview(cx);
     }
 
-    fn import_image_paths(&mut self, paths: &[std::path::PathBuf], dir: &Path) {
+    fn import_image_paths(&mut self, paths: &[PathBuf], dir: &Path) {
         let mut last_id = None;
         for path in paths {
             if self.preset.elements.len() >= WatermarkPreset::MAX_ELEMENTS {
@@ -1678,15 +1682,15 @@ impl WatermarkEditor {
         let mut saved_id = template_id.clone();
         AppSettings::update(cx, |config| {
             if let Some(id) = template_id.as_deref() {
-                config.watermark.rename_template(id, name.clone());
+                config.watermark.rename_template(id, &name);
             }
             saved_id = Some(
                 config
                     .watermark
-                    .save_template_design(template_id, name, design),
+                    .save_template_design(template_id, &name, design),
             );
         });
-        self.template_id = saved_id.clone();
+        self.template_id.clone_from(&saved_id);
         if let Some(id) = saved_id.as_deref()
             && let Some(saved) = AppSettings::get(cx).watermark.templates.get(id).cloned()
         {
@@ -1729,7 +1733,7 @@ impl WatermarkEditor {
         ))
     }
 
-    fn hit_test_handles(&self, pos: Point<Pixels>, rect: Bounds<Pixels>) -> HandleHit {
+    fn hit_test_handles(pos: Point<Pixels>, rect: Bounds<Pixels>) -> HandleHit {
         let rot_pt = point(
             rect.origin.x + rect.size.width * 0.5,
             rect.origin.y - px(ROTATE_STEM_PX),
@@ -1776,7 +1780,7 @@ impl WatermarkEditor {
                 rect.origin.x + rect.size.width * 0.5,
                 rect.origin.y + rect.size.height * 0.5,
             );
-            match self.hit_test_handles(event.position, rect) {
+            match Self::hit_test_handles(event.position, rect) {
                 HandleHit::Rotate => {
                     let start_angle = (event.position.y - center.y)
                         .as_f32()
@@ -2021,7 +2025,7 @@ impl WatermarkEditor {
         let mut next = CursorStyle::Arrow;
         if let (Some(layout), Some(preview)) = (self.preview_layout.get(), &self.preview) {
             if let Some(rect) = self.selected_screen_rect(&layout, preview) {
-                match self.hit_test_handles(pos, rect) {
+                match Self::hit_test_handles(pos, rect) {
                     HandleHit::Rotate => next = CursorStyle::OpenHand,
                     HandleHit::Corner(true) => next = CursorStyle::ResizeUpLeftDownRight,
                     HandleHit::Corner(false) => next = CursorStyle::ResizeUpRightDownLeft,
@@ -2067,7 +2071,7 @@ impl WatermarkEditor {
         cx.stop_propagation();
     }
 
-    /// Trackpad pinch (macOS `magnifyWithEvent:`, Windows DirectManipulation).
+    /// Trackpad pinch (macOS `magnifyWithEvent:`, Windows `DirectManipulation`).
     /// `delta` is a relative step: 0.1 means 10 % larger.
     fn on_canvas_pinch(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
         // The camera is locked while an element is being dragged.
@@ -2796,12 +2800,16 @@ impl WatermarkEditor {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: snap guides are painted inside the canvas closure; move that paint into a function"
+    )]
     fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let stamp = self.preview.clone();
         let error = self.preview_error.clone();
         let preview_layout = self.preview_layout.clone();
         let selected_id = self.selected_id.clone();
-        let drag_camera = self.gesture.as_ref().map(|g| g.locked_camera());
+        let drag_camera = self.gesture.as_ref().map(CanvasGesture::locked_camera);
         let zoom_override = self.zoom_override;
         let stamp_scale = self.preset.scale;
         let show_stamp_outline =
@@ -2874,7 +2882,7 @@ impl WatermarkEditor {
             .child(
                 canvas(
                     |_, _, _| (),
-                    move |bounds, _, window, cx| {
+                    move |bounds, (), window, cx| {
                         let (light, dark) =
                             checkerboard_colors(cx.theme().background, cx.theme().foreground);
                         window.paint_quad(fill(bounds, light));
@@ -2963,7 +2971,7 @@ impl WatermarkEditor {
                             .child(
                                 canvas(
                                     |_, _, _| (),
-                                    move |canvas_bounds, _, window, _| {
+                                    move |canvas_bounds, (), window, _| {
                                         let stamp_origin = point(
                                             canvas_bounds.origin.x + px(rel_x),
                                             canvas_bounds.origin.y + px(rel_y),
@@ -3192,6 +3200,10 @@ impl WatermarkEditor {
             .into_any_element()
     }
 
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: one inspector form per element kind; move each form into a method"
+    )]
     fn render_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected_element().cloned();
         let editor = cx.entity();
@@ -3444,11 +3456,7 @@ impl WatermarkEditor {
                                             let editor = editor.clone();
                                             let element_id = element.id.clone();
                                             move |_, _, cx| {
-                                                replace_image(
-                                                    editor.clone(),
-                                                    element_id.clone(),
-                                                    cx,
-                                                );
+                                                replace_image(&editor, element_id.clone(), cx);
                                             }
                                         }),
                                 ),
@@ -3613,7 +3621,7 @@ impl Render for WatermarkEditor {
         let selected_value = self.template_id.clone().unwrap_or_default();
         self.template_select.update(cx, |state, cx| {
             if choices != self.last_template_choices {
-                self.last_template_choices = choices.clone();
+                self.last_template_choices.clone_from(&choices);
                 state.set_items(choices.into(), window, cx);
             }
             if state.selected_value() != Some(&selected_value) {
@@ -3794,14 +3802,15 @@ pub(crate) fn open_window(
     let preset = template_id
         .as_ref()
         .and_then(|id| watermark.templates.get(id))
-        .map(|template| template.preset.clone())
-        .unwrap_or(initial_preset);
+        .map_or(initial_preset, |template| template.preset.clone());
 
     let fallback_name = template_id
         .as_deref()
         .and_then(|id| watermark.templates.get(id))
-        .map(|template| template.name.clone())
-        .unwrap_or_else(|| watermark.unique_template_name("Watermark"));
+        .map_or_else(
+            || watermark.unique_template_name("Watermark"),
+            |template| template.name.clone(),
+        );
 
     let window_size = size(px(1080.), px(700.));
     let min_size = size(px(860.), px(580.));
@@ -3855,7 +3864,7 @@ fn add_images(editor: Entity<WatermarkEditor>, cx: &mut App) {
     .detach();
 }
 
-fn replace_image(editor: Entity<WatermarkEditor>, element_id: String, cx: &mut App) {
+fn replace_image(editor: &Entity<WatermarkEditor>, element_id: String, cx: &mut App) {
     let editor = editor.downgrade();
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: true,
@@ -3958,10 +3967,7 @@ fn initial_image_width(natural_width: u32) -> f32 {
     }
 }
 
-fn build_stamp_preview(
-    preset: &WatermarkPreset,
-    image_dir: &Path,
-) -> std::result::Result<StampPreview, String> {
+fn build_stamp_preview(preset: &WatermarkPreset, image_dir: &Path) -> Result<StampPreview, String> {
     if preset.elements.is_empty() {
         return Err(t!("settings.watermark.elements.required").to_string());
     }
@@ -4142,19 +4148,19 @@ fn apply_align_op(elements: &mut [WatermarkElement], sizes: &[(f32, f32)], op: A
             }
         }
         AlignOp::CenterH => {
-            let cx = (min_x + max_right) * 0.5;
+            let cx = f32::midpoint(min_x, max_right);
             for (el, (w, _)) in elements.iter_mut().zip(sizes) {
                 el.x = (cx - w * 0.5).round();
             }
         }
         AlignOp::CenterV => {
-            let cy = (min_y + max_bottom) * 0.5;
+            let cy = f32::midpoint(min_y, max_bottom);
             for (el, (_, h)) in elements.iter_mut().zip(sizes) {
                 el.y = (cy - h * 0.5).round();
             }
         }
         AlignOp::Row => {
-            let cy = (min_y + max_bottom) * 0.5;
+            let cy = f32::midpoint(min_y, max_bottom);
             let mut order: Vec<usize> = (0..elements.len()).collect();
             order.sort_by(|&a, &b| elements[a].x.total_cmp(&elements[b].x));
             let mut cursor_x = min_x;
@@ -4166,7 +4172,7 @@ fn apply_align_op(elements: &mut [WatermarkElement], sizes: &[(f32, f32)], op: A
             }
         }
         AlignOp::Column => {
-            let cx = (min_x + max_right) * 0.5;
+            let cx = f32::midpoint(min_x, max_right);
             let mut order: Vec<usize> = (0..elements.len()).collect();
             order.sort_by(|&a, &b| elements[a].y.total_cmp(&elements[b].y));
             let mut cursor_y = min_y;
@@ -4391,9 +4397,9 @@ mod tests {
         std::fs::write(&pending, b"pending").unwrap();
         std::fs::write(&existing, b"existing").unwrap();
 
-        let mut watermark = snapit_store::WatermarkConfig::default();
+        let mut watermark = WatermarkConfig::default();
         let mut preset = WatermarkPreset::default();
-        preset.elements = vec![snapit_store::WatermarkElement::new_image(
+        preset.elements = vec![WatermarkElement::new_image(
             "saved-image",
             "existing.png",
             120.0,
@@ -4425,13 +4431,13 @@ mod tests {
         for name in ["used.png", "unused.png"] {
             std::fs::write(directory.join(name), b"image").unwrap();
         }
-        let mut assets = PendingWatermarkAssets::new(&snapit_store::WatermarkConfig::default());
+        let mut assets = PendingWatermarkAssets::new(&WatermarkConfig::default());
         assets.track(&directory, "used.png".into());
         assets.track(&directory, "unused.png".into());
         assets.cleanup(&BTreeSet::from(["used.png".into()]));
         assert!(directory.join("used.png").exists());
         assert!(!directory.join("unused.png").exists());
-        assert!(assets.names.is_empty());
+        assert_eq!(assets.names, [] as [String; 0]);
         drop(assets);
         assert!(directory.join("used.png").exists());
         let _ = std::fs::remove_dir_all(&directory);
@@ -4451,15 +4457,13 @@ mod tests {
         for name in ["replacement.png", "undo.png", "redo.png", "slider.png"] {
             std::fs::write(directory.join(name), b"image").unwrap();
         }
-        let mut assets = PendingWatermarkAssets::new(&snapit_store::WatermarkConfig::default());
+        let mut assets = PendingWatermarkAssets::new(&WatermarkConfig::default());
         for name in ["replacement.png", "undo.png", "redo.png", "slider.png"] {
             assets.track(&directory, name.into());
         }
         let image_preset = |name: &str| {
             let mut preset = WatermarkPreset::default();
-            preset.elements = vec![snapit_store::WatermarkElement::new_image(
-                "image", name, 120.0,
-            )];
+            preset.elements = vec![WatermarkElement::new_image("image", name, 120.0)];
             preset
         };
         let preset = image_preset("replacement.png");

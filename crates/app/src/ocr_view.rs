@@ -119,7 +119,7 @@ impl OcrView {
                                     .label(t!("ocr.copy").to_string())
                                     .disabled(is_empty)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.copy_ocr_text(window, cx)
+                                        this.copy_ocr_text(window, cx);
                                     })),
                             ),
                     )

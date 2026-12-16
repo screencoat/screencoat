@@ -1,4 +1,11 @@
 //! Browse past captures: re-copy, pin, reveal, delete, clear.
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
 
 use std::{
     path::{Path, PathBuf},
@@ -98,7 +105,7 @@ impl HistoryView {
                 .ok_variant(ButtonVariant::Danger)
                 .cancel_text(t!("history.cancel").to_string())
                 .on_ok(move |_, _, cx| {
-                    store.update(cx, |store, cx| store.clear(cx));
+                    store.update(cx, HistoryStore::clear);
                     true
                 })
         });
@@ -169,8 +176,8 @@ impl HistoryView {
                             .accessibility_label(t!("history.settings").to_string())
                             .on_click(|_, _, cx| {
                                 Controller::global(cx).update(cx, |controller, cx| {
-                                    controller.open_settings_page(SettingsPage::History, cx)
-                                })
+                                    controller.open_settings_page(SettingsPage::History, cx);
+                                });
                             }),
                     )
                     .child(
@@ -228,13 +235,13 @@ impl HistoryView {
                 }
                 match result {
                     Ok(image) => {
-                        clipboard::write_image(image, cx);
+                        clipboard::write_image(&image, cx);
                         Controller::global(cx).update(cx, |controller, cx| {
-                            controller.inform(t!("history.copied").to_string(), cx)
+                            controller.inform(&t!("history.copied"), cx);
                         });
                     }
                     Err(err) => Controller::global(cx).update(cx, |controller, cx| {
-                        controller.inform(t!("history.copy_failed", error = err).to_string(), cx)
+                        controller.inform(&t!("history.copy_failed", error = err), cx);
                     }),
                 }
             });
@@ -372,7 +379,7 @@ impl HistoryView {
                                 .on_click({
                                     let file = file.clone();
                                     cx.listener(move |this, _, _, cx| {
-                                        this.copy_image(file.clone(), kind, cx)
+                                        this.copy_image(file.clone(), kind, cx);
                                     })
                                 }),
                         )
@@ -397,7 +404,7 @@ impl HistoryView {
                             .icon(LucideIcon::Pin)
                             .tooltip(t!("history.pin").to_string())
                             .on_click(move |_, _, cx| {
-                                pin::open_file(pin_path.clone(), pin_scale, cx)
+                                pin::open_file(pin_path.clone(), pin_scale, cx);
                             }),
                     )
                     .child(
@@ -415,7 +422,7 @@ impl HistoryView {
                             .icon(IconName::Delete)
                             .tooltip(t!("history.delete").to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |store, cx| store.remove(&id, cx))
+                                this.store.update(cx, |store, cx| store.remove(&id, cx));
                             })),
                     ),
             )

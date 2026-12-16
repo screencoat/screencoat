@@ -576,6 +576,7 @@ fn blend_hdr_pixel(
     alpha: u32,
 ) {
     let start = (y as usize * image_width as usize + x as usize) * 6;
+    let opaque = alpha == 255;
     let alpha = alpha as f32 / 255.0;
     let inverse = 1.0 - alpha;
     let linear = srgb_to_linear_table();
@@ -583,7 +584,7 @@ fn blend_hdr_pixel(
         let at = start + channel * 2;
         let old = f16_bits_to_f32(u16::from_le_bytes([raw[at], raw[at + 1]]));
         let source = linear[src[channel] as usize] * white_scale;
-        let mixed = if alpha == 1.0 {
+        let mixed = if opaque {
             source
         } else {
             source * alpha + old * inverse
@@ -704,7 +705,7 @@ fn fit_image_dimensions(
         scale.is_finite() && scale > 0.0,
         "watermark image scale must be finite and positive"
     );
-    let natural_width = requested_width as f64 * f64::from(scale);
+    let natural_width = f64::from(requested_width) * f64::from(scale);
     ensure!(
         requested_width.is_finite() && requested_width > 0.0 && natural_width.is_finite(),
         "watermark image width must be finite and positive"
@@ -716,8 +717,8 @@ fn fit_image_dimensions(
         "watermark image height must be finite and positive"
     );
     let fit = 1.0_f64
-        .min(MAX_IMAGE_SIDE as f64 / natural_width)
-        .min(MAX_IMAGE_SIDE as f64 / natural_height)
+        .min(f64::from(MAX_IMAGE_SIDE) / natural_width)
+        .min(f64::from(MAX_IMAGE_SIDE) / natural_height)
         .min((MAX_IMAGE_PIXELS as f64 / natural_width / natural_height).sqrt());
     let fitted_width = natural_width * fit;
     let fitted_height = natural_height * fit;
@@ -789,6 +790,10 @@ fn rounded_rect_coverage(px: f32, py: f32, width: f32, height: f32, radius: f32)
     (0.5 - dist).clamp(0.0, 1.0)
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "lint baseline: layout, masks and compositing in one function; split them into steps"
+)]
 fn render_text(text: &TextWatermark, scale: f32, opacity: f32) -> Result<RgbaImage> {
     ensure!(
         scale.is_finite() && scale > 0.0,
@@ -1300,7 +1305,10 @@ fn rotate_rgba_with_offset(image: &RgbaImage, degrees: f32) -> Result<(RgbaImage
     Ok((image, min_x, min_y))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the resolved layout values of one watermark element"
+)]
 fn layout_tiles(
     base: &RgbaImage,
     canvas_width: u32,
@@ -1439,17 +1447,19 @@ fn clip_tile(
     range_rows: u32,
 ) -> Option<RasterTile> {
     let range_end = range_start.saturating_add(range_rows).min(canvas_height);
-    let left = x.max(0).min(canvas_width as i64) as u32;
-    let top = y.max(range_start as i64).min(range_end as i64) as u32;
-    let right = (x + base.width() as i64).max(0).min(canvas_width as i64) as u32;
-    let bottom = (y + base.height() as i64)
-        .max(range_start as i64)
-        .min(range_end as i64) as u32;
+    let left = x.max(0).min(i64::from(canvas_width)) as u32;
+    let top = y.max(i64::from(range_start)).min(i64::from(range_end)) as u32;
+    let right = (x + i64::from(base.width()))
+        .max(0)
+        .min(i64::from(canvas_width)) as u32;
+    let bottom = (y + i64::from(base.height()))
+        .max(i64::from(range_start))
+        .min(i64::from(range_end)) as u32;
     if right <= left || bottom <= top {
         return None;
     }
-    let source_x = (left as i64 - x) as u32;
-    let source_y = (top as i64 - y) as u32;
+    let source_x = (i64::from(left) - x) as u32;
+    let source_y = (i64::from(top) - y) as u32;
     let width = right - left;
     let height = bottom - top;
     let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
@@ -1682,7 +1692,7 @@ mod tests {
                     }
                 }
             }
-            let expected = image::imageops::crop_imm(&full, 0, start, width, rows).to_image();
+            let expected = imageops::crop_imm(&full, 0, start, width, rows).to_image();
             if strip != expected {
                 let mismatch = strip
                     .pixels()

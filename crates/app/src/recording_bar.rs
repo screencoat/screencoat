@@ -58,23 +58,16 @@ impl RecordingBar {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
-        self.controller
-            .update(cx, |controller, cx| controller.stop_recording(cx));
+        self.controller.update(cx, Controller::stop_recording);
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.controller
-            .update(cx, |controller, cx| controller.cancel_recording(cx));
+        self.controller.update(cx, Controller::cancel_recording);
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         self.controller
-            .update(cx, |controller, cx| controller.toggle_recording_pause(cx));
-    }
-
-    /// Move the window with the system drag loop.
-    fn drag(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        crate::native_window::begin_drag(window);
+            .update(cx, Controller::toggle_recording_pause);
     }
 }
 
@@ -97,10 +90,10 @@ impl Render for RecordingBar {
         let paused = controller.is_recording_paused();
         let progress = controller.recording_progress();
         let label = if encoding {
-            let format = controller
-                .recording_format()
-                .map(crate::controller::format_label)
-                .unwrap_or_else(|| t!("format.gif").to_string());
+            let format = controller.recording_format().map_or_else(
+                || t!("format.gif").to_string(),
+                crate::controller::format_label,
+            );
             t!("recording.encoding", format = format).to_string()
         } else if starting {
             t!("recording.starting").to_string()
@@ -108,8 +101,9 @@ impl Render for RecordingBar {
             let elapsed = format_duration(progress.map(|(elapsed, _)| elapsed).unwrap_or_default());
             t!("recording.paused", elapsed = elapsed).to_string()
         } else {
-            progress
-                .map(|(elapsed, max)| {
+            progress.map_or_else(
+                || t!("recording.finishing").to_string(),
+                |(elapsed, max)| {
                     let elapsed = format_duration(elapsed);
                     if max.is_zero() {
                         t!("recording.elapsed", elapsed = elapsed).to_string()
@@ -121,8 +115,8 @@ impl Render for RecordingBar {
                         )
                         .to_string()
                     }
-                })
-                .unwrap_or_else(|| t!("recording.finishing").to_string())
+                },
+            )
         };
         let theme = cx.theme();
         // Stopping/cancelling while the recorder warms up cancels the start;
@@ -174,7 +168,7 @@ impl Render for RecordingBar {
                     .text_sm()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.drag(window, cx)),
+                        cx.listener(|_, _, window, _| crate::native_window::begin_drag(window)),
                     )
                     .child(
                         h_flex()

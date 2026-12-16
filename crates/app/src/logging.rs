@@ -3,9 +3,9 @@
 //! The app is a tray resident with no console on macOS/Windows, so stderr logs
 //! vanish for real users. This module registers the single global `log::Log`
 //! implementation and fans every record out to **both** stderr and a rotating
-//! file under [`AppDirs::log_file`]. Because it hooks the `log` facade, logs
-//! from every crate — including the vendored `xcap` — land in the file without
-//! those crates needing to depend on anything new.
+//! file under [`snapit_store::AppDirs::log_file`]. Because it hooks the `log`
+//! facade, logs from every crate — including the vendored `xcap` — land in the
+//! file without those crates needing to depend on anything new.
 //!
 //! # Correlation IDs
 //!
@@ -51,7 +51,6 @@ fn decode_operation(encoded: u64) -> Option<(u64, u64)> {
 
 /// The CAS result for retiring `id`: `None` means a newer operation owns the
 /// slot, while `Some(0)` means this operation was retired.
-#[allow(dead_code)] // Used by the retirement API and its lifecycle tests.
 fn retire_matching(encoded: u64, id: u64) -> Option<u64> {
     decode_operation(encoded)
         .is_some_and(|(current, _)| current == id)
@@ -86,7 +85,6 @@ fn begin(kind: u64) -> u64 {
 
 /// Retire the active operation only if `id` still owns the correlation slot.
 /// Returns `false` when a later capture/record/scroll has replaced it.
-#[allow(dead_code)] // Controller/scroll lifecycle integration calls this next.
 pub fn retire_operation(id: u64) -> bool {
     let mut current = ACTIVE_OPERATION.load(Ordering::Acquire);
     loop {
@@ -222,7 +220,7 @@ impl log::Log for FileLogger {
 }
 
 impl FileLogger {
-    fn open(path: &std::path::Path) -> std::io::Result<Self> {
+    fn open(path: &Path) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -245,6 +243,10 @@ fn rotate_if_needed(path: &Path) {
     }
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "the file logger cannot log its own rotation failure"
+)]
 fn rotate(path: &Path) {
     let old = path.with_extension("log.old");
     let _ = std::fs::remove_file(&old);
@@ -262,6 +264,7 @@ impl log::Log for StderrLogger {
         metadata.level() <= log::LevelFilter::Info
     }
 
+    #[expect(clippy::print_stderr, reason = "this is the stderr sink")]
     fn log(&self, record: &log::Record<'_>) {
         if !self.enabled(record.metadata()) {
             return;
@@ -308,8 +311,12 @@ impl log::Log for Fanout {
 /// Initialise the global logger. Call once, before any `log::*` use.
 ///
 /// The file sink records `Debug` and above; stderr keeps `Info` and above to
-/// match the previous env_logger behaviour. `RUST_LOG` is honoured for the file
+/// match the previous `env_logger` behaviour. `RUST_LOG` is honoured for the file
 /// level too when set (falls back to `debug`).
+#[expect(
+    clippy::print_stderr,
+    reason = "the logger is not installed until this function returns"
+)]
 pub fn init(log_path: &Path) {
     let file = match FileLogger::open(log_path) {
         Ok(file) => Some(file),

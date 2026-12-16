@@ -19,20 +19,11 @@ pub(crate) fn encode(
     let started = std::time::Instant::now();
     let mut raw_writer = ApngWriter::new(BufWriter::new(file));
     let mut pending = receiver.into_iter();
-    let first = loop {
-        match pending.next() {
-            Some(frame) => {
-                if let Some(scaled) = prepared(&frame.image, max_width) {
-                    break (frame, scaled);
-                }
-            }
-            None => {
-                raw_writer.flush().context("failed to flush APNG file")?;
-                return Ok(());
-            }
-        }
+    let Some(first) = pending.next() else {
+        raw_writer.flush().context("failed to flush APNG file")?;
+        return Ok(());
     };
-    let (first, first_image) = first;
+    let first_image = prepared(&first.image, max_width);
     let (width, height) = first_image.dimensions();
     let mut encoder = Encoder::new(&mut raw_writer, width, height);
     encoder.set_depth(BitDepth::Eight);
@@ -57,9 +48,7 @@ pub(crate) fn encode(
     let mut write_time = std::time::Duration::ZERO;
 
     for frame in pending {
-        let Some(image) = prepared(&frame.image, max_width) else {
-            continue;
-        };
+        let image = prepared(&frame.image, max_width);
         if image.dimensions() != (width, height) {
             continue;
         }
@@ -98,10 +87,10 @@ pub(crate) fn encode(
     Ok(())
 }
 
-fn prepared(image: &Arc<RgbaImage>, max_width: Option<u32>) -> Option<Arc<RgbaImage>> {
+fn prepared(image: &Arc<RgbaImage>, max_width: Option<u32>) -> Arc<RgbaImage> {
     match video::prepare(image, max_width) {
-        Cow::Borrowed(_) => Some(Arc::clone(image)),
-        Cow::Owned(image) => Some(Arc::new(image)),
+        Cow::Borrowed(_) => Arc::clone(image),
+        Cow::Owned(image) => Arc::new(image),
     }
 }
 
@@ -150,12 +139,15 @@ fn write_frame<W: Write>(
 
 fn delay(duration: std::time::Duration) -> (u16, u16) {
     let milliseconds = duration.as_millis().max(1);
-    if milliseconds <= u16::MAX as u128 {
+    if milliseconds <= u128::from(u16::MAX) {
         (milliseconds as u16, 1_000)
-    } else if milliseconds <= u16::MAX as u128 * 10 {
-        ((milliseconds / 10) as u16, 10)
+    } else if milliseconds <= u128::from(u16::MAX) * 10 {
+        ((milliseconds / 10) as u16, 100)
     } else {
-        ((milliseconds / 1_000).clamp(1, u16::MAX as u128) as u16, 1)
+        (
+            (milliseconds / 1_000).clamp(1, u128::from(u16::MAX)) as u16,
+            1,
+        )
     }
 }
 
@@ -262,6 +254,15 @@ mod tests {
     fn delays_are_nonzero_and_millisecond_precise() {
         assert_eq!(delay(std::time::Duration::ZERO), (1, 1_000));
         assert_eq!(delay(std::time::Duration::from_millis(83)), (83, 1_000));
+    }
+
+    #[test]
+    fn long_delays_keep_their_length_in_seconds() {
+        let seconds =
+            |(numerator, denominator): (u16, u16)| f64::from(numerator) / f64::from(denominator);
+        assert_eq!(seconds(delay(std::time::Duration::from_secs(70))), 70.0);
+        assert_eq!(seconds(delay(std::time::Duration::from_secs(655))), 655.0);
+        assert_eq!(seconds(delay(std::time::Duration::from_secs(700))), 700.0);
     }
 
     #[test]

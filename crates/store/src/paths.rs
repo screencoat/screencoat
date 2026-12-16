@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, anyhow};
 use directories::ProjectDirs;
 
-/// Where SnapIt keeps its files. `SNAPIT_HOME` overrides both roots.
+/// Where `SnapIt` keeps its files. `SNAPIT_HOME` overrides both roots.
 #[derive(Clone, Debug)]
 pub struct AppDirs {
     config_dir: PathBuf,

@@ -348,7 +348,10 @@ struct Reservation {
 
 impl Reservation {
     fn path(&self) -> PathBuf {
-        self.original_path.as_ref().unwrap().clone()
+        self.original_path
+            .as_ref()
+            .expect("reserve_with_base sets the original path")
+            .clone()
     }
 }
 
@@ -487,7 +490,7 @@ fn reserve_file_name(dir: &Path, name: &str) -> Result<String> {
 }
 
 fn file_size(path: &Path) -> u64 {
-    std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+    std::fs::metadata(path).map_or(0, |meta| meta.len())
 }
 
 fn validate_entry(entry: &HistoryEntry) -> Result<()> {
@@ -1188,7 +1191,7 @@ mod tests {
         assert!(history.is_empty());
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
-            .filter_map(|entry| entry.ok())
+            .filter_map(std::result::Result::ok)
             .filter(|entry| entry.file_name() != INDEX_FILE)
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
@@ -1345,7 +1348,13 @@ mod tests {
         assert!(!dir.path().join(format!("{pending_id}.thumb.png")).exists());
     }
 
-    #[cfg_attr(windows, allow(clippy::permissions_set_readonly_false))]
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::permissions_set_readonly_false,
+            reason = "Windows has no Unix mode bits to make world-writable"
+        )
+    )]
     #[test]
     fn permission_failure_cleans_the_candidate_and_preserves_indexed_files() {
         let dir = tempfile::tempdir().unwrap();

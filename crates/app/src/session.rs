@@ -24,7 +24,7 @@ const MIN_SELECTION: f32 = 4.0;
 const MIN_ELEMENT_SIZE: f32 = 16.0;
 /// Accessibility queries are throttled while the pointer sweeps across
 /// elements, so a fast drag does not issue an IPC round-trip per pixel.
-const ELEMENT_QUERY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+const ELEMENT_QUERY_INTERVAL: Duration = Duration::from_millis(50);
 
 /// One monitor's frozen frame, with a BGRA image ready for the overlay.
 pub struct CapturedFrame {
@@ -44,7 +44,7 @@ impl CapturedFrame {
 
 /// Freeze every monitor. BGRA conversion happens before overlay windows map.
 /// `hdr` comes from [`snapit_capture::hdr_candidates`], which needs the main
-/// thread (AppKit). `keep` are the live drawing canvases' window numbers.
+/// thread (`AppKit`). `keep` are the live drawing canvases' window numbers.
 pub fn capture_shots(hdr: &[u32], keep: &[u32]) -> Result<Vec<Screenshot>> {
     snapit_capture::capture_all(hdr, keep)
 }
@@ -76,8 +76,7 @@ fn rgba_to_bgra(src: &[u8], dst: &mut [u8]) {
         return;
     }
     let threads = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
+        .map_or(4, std::num::NonZeroUsize::get)
         .clamp(2, 8);
     let chunk_bytes = src.len().div_ceil(threads * 4) * 4;
     std::thread::scope(|scope| {
@@ -292,17 +291,19 @@ impl SessionFrame {
 fn sample_block(image: &RgbaImage, x: i64, y: i64, side: u32) -> ColorSample {
     let (width, height) = image.dimensions();
     let raw = image.as_raw();
-    let half = (side / 2) as i64;
+    let half = i64::from(side / 2);
     let mut cells = Vec::with_capacity((side * side) as usize);
-    for row in 0..side as i64 {
-        for col in 0..side as i64 {
-            let px = (x - half + col).clamp(0, width as i64 - 1) as usize;
-            let py = (y - half + row).clamp(0, height as i64 - 1) as usize;
+    for row in 0..i64::from(side) {
+        for col in 0..i64::from(side) {
+            let px = (x - half + col).clamp(0, i64::from(width) - 1) as usize;
+            let py = (y - half + row).clamp(0, i64::from(height) - 1) as usize;
             let at = (py * width as usize + px) * 4;
-            cells.push(((raw[at] as u32) << 16) | ((raw[at + 1] as u32) << 8) | raw[at + 2] as u32);
+            cells.push(
+                (u32::from(raw[at]) << 16) | (u32::from(raw[at + 1]) << 8) | u32::from(raw[at + 2]),
+            );
         }
     }
-    let center = cells[(half * side as i64 + half) as usize];
+    let center = cells[(half * i64::from(side) + half) as usize];
     ColorSample { cells, center }
 }
 
@@ -682,6 +683,10 @@ impl CaptureIntent {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent options and hover flags of one capture, not the states of one machine"
+)]
 pub struct CaptureSession {
     /// One entry per overlay window; `frames` is filled after the freeze.
     slots: Vec<SessionSlot>,
@@ -747,7 +752,7 @@ pub struct CropKey {
 }
 
 impl CropKey {
-    fn new(frame_ix: Option<usize>, bounds: Bounds<Pixels>) -> Self {
+    pub(crate) fn new(frame_ix: Option<usize>, bounds: Bounds<Pixels>) -> Self {
         let quantise = |value: Pixels| (f64::from(value.as_f32()) * 1000.0).round() as i64;
         Self {
             frame_ix,
@@ -1554,7 +1559,7 @@ impl CaptureSession {
                     .await;
                 session
                     .update(cx, |session, cx| {
-                        session.finish_element_query(pending, elements, cx)
+                        session.finish_element_query(pending, elements, cx);
                     })
                     .ok();
             })
@@ -1602,14 +1607,14 @@ impl CaptureSession {
         if !self.element_snap || !still_here {
             return;
         }
+        let (levels, preferred) = element_levels(&elements, pending.window);
         self.element_cache = Some(ElementCache {
             frame_ix: pending.frame_ix,
             window_id: pending.window_id,
             window: pending.window,
             queried_at: Instant::now(),
-            elements: elements.clone(),
+            elements,
         });
-        let (levels, preferred) = element_levels(&elements, pending.window);
         self.apply_hover(
             pending.frame_ix,
             pending.window_id,
@@ -1643,10 +1648,10 @@ impl CaptureSession {
         });
         // A new window starts a fresh dial, so the next scroll widens the
         // preview whichever way it turns.
-        if !self
+        if self
             .hover
             .as_ref()
-            .is_some_and(|hover| hover.window_id == window_id)
+            .is_none_or(|hover| hover.window_id != window_id)
         {
             self.hover_scroll = None;
             self.hover_wheel_at = None;
@@ -1687,10 +1692,10 @@ impl CaptureSession {
     /// level changes are paced so trackpad momentum cannot skip the chain;
     /// reversals stay immediate. Returns true when the hover handled the scroll.
     pub fn cycle_hover(&mut self, frame_ix: usize, delta: f32, cx: &mut Context<Self>) -> bool {
-        if !self
+        if self
             .hover
             .as_ref()
-            .is_some_and(|hover| hover.frame_ix == frame_ix)
+            .is_none_or(|hover| hover.frame_ix != frame_ix)
         {
             return false;
         }
@@ -1923,6 +1928,10 @@ impl CaptureSession {
         cx.notify();
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "an entity action called through `update`; it emits through `cx`"
+    )]
     pub fn request(&mut self, command: SessionCommand, cx: &mut Context<Self>) {
         cx.emit(command);
     }
@@ -2070,7 +2079,7 @@ impl CaptureSession {
             scale = scale.max(frame.physical_scale());
         }
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
-        Some((stitch_vertical(images), bounds, scale))
+        Some((stitch_vertical(&images), bounds, scale))
     }
 
     /// HDR pixels for Save, when they represent one uncombined source region.
@@ -2087,17 +2096,17 @@ impl CaptureSession {
         let result = frame.frame.shot.crop_hdr(region);
         log::info!(
             "HDR export: crop region={region:?} -> {}",
-            result
-                .as_ref()
-                .map(|hdr| format!("{}x{}", hdr.width(), hdr.height()))
-                .unwrap_or_else(|| "no HDR frame in this shot".into())
+            result.as_ref().map_or_else(
+                || "no HDR frame in this shot".into(),
+                |hdr| format!("{}x{}", hdr.width(), hdr.height())
+            )
         );
         result
     }
 }
 
 /// Stack crops top to bottom on a transparent canvas wide enough for the widest.
-fn stitch_vertical(images: Vec<RgbaImage>) -> RgbaImage {
+fn stitch_vertical(images: &[RgbaImage]) -> RgbaImage {
     let width = images
         .iter()
         .map(RgbaImage::width)
@@ -2107,7 +2116,7 @@ fn stitch_vertical(images: Vec<RgbaImage>) -> RgbaImage {
     let height = images.iter().map(RgbaImage::height).sum::<u32>().max(1);
     let mut out = RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 0]));
     let mut y = 0;
-    for image in &images {
+    for image in images {
         image::imageops::replace(&mut out, image, 0, i64::from(y));
         y += image.height();
     }
@@ -2342,7 +2351,7 @@ mod tests {
     fn stitched_regions_stack_without_overlap() {
         let red = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
         let green = RgbaImage::from_pixel(1, 1, image::Rgba([0, 255, 0, 255]));
-        let stitched = stitch_vertical(vec![red, green]);
+        let stitched = stitch_vertical(&[red, green]);
         assert_eq!(stitched.dimensions(), (2, 3));
         assert_eq!(stitched.get_pixel(0, 0), &image::Rgba([255, 0, 0, 255]));
         assert_eq!(stitched.get_pixel(1, 1), &image::Rgba([255, 0, 0, 255]));

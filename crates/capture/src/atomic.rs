@@ -1,3 +1,11 @@
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
+
 use std::{
     fs::{File, OpenOptions},
     io::{BufWriter, Write},
@@ -22,9 +30,9 @@ pub fn atomic_write(path: &Path, write: impl FnOnce(&mut dyn Write) -> Result<()
     {
         let mut buffered = BufWriter::new(temporary.file());
         let result = write(&mut buffered)
-            .and_then(|_| buffered.flush().context("failed to flush temporary file"));
+            .and_then(|()| buffered.flush().context("failed to flush temporary file"));
         drop(buffered);
-        let result = result.and_then(|_| {
+        let result = result.and_then(|()| {
             temporary
                 .file()
                 .sync_all()
@@ -64,7 +72,8 @@ fn create_sibling(path: &Path) -> Result<(PathBuf, File)> {
             .open(&temporary)
         {
             Ok(file) => return Ok((temporary, file)),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // The name is taken: the loop tries the next sequence number.
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => {
                 return Err(err)
                     .with_context(|| format!("failed to create {}", temporary.display()));
@@ -276,6 +285,6 @@ mod tests {
         assert_eq!(first.parent(), Some(dir.path()));
         std::fs::remove_file(first).unwrap();
         std::fs::remove_file(second).unwrap();
-        assert!(entries(dir.path()).is_empty());
+        assert_eq!(entries(dir.path()), [] as [PathBuf; 0]);
     }
 }

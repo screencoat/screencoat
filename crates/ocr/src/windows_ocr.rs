@@ -1,6 +1,6 @@
 //! `Windows.Media.Ocr` backend.
 //!
-//! The WinRT engine (`OcrEngine`, `SoftwareBitmap`) is compiled only on Windows.
+//! The `WinRT` engine (`OcrEngine`, `SoftwareBitmap`) is compiled only on Windows.
 //! Line → [`TextBlock`] mapping is shared so fixtures can run on any host.
 //!
 //! # Language
@@ -23,7 +23,7 @@
 //!   normalized, lower-left boxes).
 //! - No per-line confidence is exposed; [`TextBlock::confidence`] stays `None`.
 //! - Images larger than `OcrEngine::MaxImageDimension` are rejected.
-//! - If the WinRT engine cannot be created, [`crate::engine_with`] falls back
+//! - If the `WinRT` engine cannot be created, [`crate::engine_with`] falls back
 //!   to `ocrs`.
 
 #[cfg(windows)]
@@ -32,8 +32,14 @@ use anyhow::{Result, bail};
 
 use crate::{OcrEngine, RgbaImage, TextBlock};
 
-/// Pixel-space OCR lines, independent of WinRT, so fixtures run on any host.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Pixel-space OCR lines, independent of `WinRT`, so fixtures run on any host.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Windows engine uses the mapping outside tests"
+    )
+)]
 mod mapping {
     use crate::{RgbaImage, TextBlock, TextBounds};
 
@@ -190,7 +196,7 @@ pub struct WindowsOcrEngine {
 impl WindowsOcrEngine {
     /// `languages` are BCP-47 tags in priority order; empty uses the user
     /// profile languages.
-    pub fn with_languages(languages: Vec<String>) -> Result<Self> {
+    pub fn with_languages(languages: &[String]) -> Result<Self> {
         #[cfg(not(windows))]
         {
             let _ = languages;
@@ -199,7 +205,7 @@ impl WindowsOcrEngine {
         #[cfg(windows)]
         {
             Ok(Self {
-                engine: create_media_engine(&languages)?,
+                engine: create_media_engine(languages)?,
             })
         }
     }
@@ -287,12 +293,12 @@ fn recognize_with_engine(
     engine: &windows::Media::Ocr::OcrEngine,
     image: &RgbaImage,
 ) -> Result<Vec<TextBlock>> {
-    ensure_winrt();
-    let bitmap = software_bitmap(image)?;
     // `windows` 0.62 dropped the blocking `IAsyncOperation::get`; the operation
     // is `IntoFuture`, and the completion handler only wakes this thread.
     use std::future::IntoFuture;
 
+    ensure_winrt();
+    let bitmap = software_bitmap(image)?;
     let operation = engine
         .RecognizeAsync(&bitmap)
         .context("Windows.Media.Ocr RecognizeAsync failed to start")?;
@@ -372,7 +378,7 @@ fn software_bitmap(image: &RgbaImage) -> Result<windows::Graphics::Imaging::Soft
     .context("SoftwareBitmap::CreateCopyWithAlphaFromBuffer failed")
 }
 
-/// WinRT `RecognizeAsync` needs an apartment on this thread.
+/// `WinRT` `RecognizeAsync` needs an apartment on this thread.
 /// `S_FALSE` / already-initialized errors are ignored so a GPUI worker can
 /// call this more than once. The apartment is not uninitialized: this runs
 /// on a thread-pool thread.
@@ -487,7 +493,7 @@ mod tests {
         assert_eq!(language_tag_candidates("zh-Hans"), ["zh-Hans"]);
         assert_eq!(language_tag_candidates("zh-Hant"), ["zh-Hant"]);
         assert_eq!(language_tag_candidates("ja"), ["ja"]);
-        assert!(language_tag_candidates("  ").is_empty());
+        assert_eq!(language_tag_candidates("  "), [] as [&str; 0]);
     }
 
     #[test]
@@ -511,7 +517,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_media_ocr_constructs_or_explains() {
-        match WindowsOcrEngine::with_languages(Vec::new()) {
+        match WindowsOcrEngine::with_languages(&[]) {
             Ok(engine) => {
                 assert_eq!(engine.name(), "Windows.Media.Ocr");
                 let image = RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]));
@@ -519,7 +525,7 @@ mod tests {
                     .recognize(&image)
                     .expect("constructed Windows.Media.Ocr engine should recognize a bitmap");
                 for block in blocks {
-                    assert!(!block.text.trim().is_empty());
+                    assert_ne!(block.text.trim(), "");
                     assert!(block.bounds.x.is_finite() && block.bounds.x >= 0.0);
                     assert!(block.bounds.y.is_finite() && block.bounds.y >= 0.0);
                     assert!(block.bounds.width.is_finite() && block.bounds.width >= 0.0);

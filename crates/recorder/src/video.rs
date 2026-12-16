@@ -15,9 +15,10 @@ use crate::RecordOptions;
 
 mod hdr;
 
-/// Media Foundation may omit the `colr` box, so the finished file needs its HDR
-/// tagging inspected and added by hand when necessary. AVFoundation writes it
-/// from `AVVideoColorPropertiesKey`.
+// Media Foundation may omit the `colr` box, so the finished file needs its HDR
+// tagging inspected and added by hand when necessary. AVFoundation writes it
+// from `AVVideoColorPropertiesKey`. (A `///` doc here would make rustdoc
+// resolve the module's own `//!` links in this scope.)
 #[cfg(any(target_os = "windows", test))]
 mod mp4_colour;
 #[cfg(target_os = "windows")]
@@ -71,9 +72,9 @@ pub(crate) fn bitrate(width: u32, height: u32, options: &RecordOptions) -> u32 {
         return bits;
     }
 
-    let pixels = width as f64 * height as f64;
-    let quality = (options.quality.max(1) as f64) / 90.0;
-    let bits = pixels * options.fps.max(1) as f64 * 0.1 * quality;
+    let pixels = f64::from(width) * f64::from(height);
+    let quality = f64::from(options.quality.max(1)) / 90.0;
+    let bits = pixels * f64::from(options.fps.max(1)) * 0.1 * quality;
     let bits = bits.clamp(500_000.0, 50_000_000.0) as u32;
     log::info!(
         "MP4 target bitrate: {bits} bit/s (automatic, {width}x{height} at {} fps)",
@@ -186,10 +187,10 @@ fn box_downscale(frame: &RgbaImage, target_width: u32, target_height: u32) -> Rg
                 let end = (y * sw + x1) * 4;
                 let (pixels, _) = source[start..end].as_chunks::<4>();
                 for p in pixels {
-                    r += p[0] as u32;
-                    g += p[1] as u32;
-                    b += p[2] as u32;
-                    a += p[3] as u32;
+                    r += u32::from(p[0]);
+                    g += u32::from(p[1]);
+                    b += u32::from(p[2]);
+                    a += u32::from(p[3]);
                 }
             }
             let count = ((x1 - x0) * (y1 - y0)) as u32;
@@ -332,7 +333,7 @@ mod tests {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|p| p[0] as u32)
+                .map(|p| u32::from(p[0]))
                 .sum::<u32>(),
             64,
             "255 spread over the four source pixels of one 2x2 mean"

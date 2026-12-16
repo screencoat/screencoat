@@ -125,13 +125,17 @@ pub fn opacity(age: Duration) -> f32 {
     } else if age >= LASER_LIFETIME {
         0.0
     } else {
-        1.0 - (age - LASER_HOLD).as_secs_f32() / LASER_FADE.as_secs_f32()
+        1.0 - age.saturating_sub(LASER_HOLD).as_secs_f32() / LASER_FADE.as_secs_f32()
     }
 }
 
 /// Split a trail into polylines of equal (quantized) opacity. A segment takes
 /// the opacity of its older end, so the tail fades first; consecutive runs
 /// share their boundary point to stay connected.
+#[expect(
+    clippy::float_cmp,
+    reason = "points join a run only when `step` gave them the exact same alpha"
+)]
 fn fade_runs(trail: &[LaserPoint], now: Instant) -> Vec<(Vec<[f32; 2]>, f32)> {
     let step = |point: &LaserPoint| {
         let alpha = opacity(now.saturating_duration_since(point.born));
@@ -251,7 +255,7 @@ mod tests {
         trails.end();
         assert_eq!(
             trails.next_change(start + ms(500)),
-            Some(LASER_HOLD - ms(500))
+            Some(LASER_HOLD.checked_sub(ms(500)).unwrap())
         );
         assert_eq!(trails.next_change(start + ms(1700)), Some(Duration::ZERO));
         trails.prune(start + LASER_LIFETIME);

@@ -42,6 +42,50 @@ png = "0.18"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rust-i18n = "4.2"
 
+# Lint levels for every member (`[lints] workspace = true`). Thresholds and
+# exemptions are in clippy.toml. scripts/check.sh and CI turn warnings into
+# errors.
+[workspace.lints.rust]
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+unused_crate_dependencies = "warn"
+
+[workspace.lints.clippy]
+cargo = { level = "warn", priority = -1 }
+# gpui-kit and xcap bring duplicate versions that this project does not control.
+multiple_crate_versions = "allow"
+pedantic = { level = "warn", priority = -1 }
+# Pixel and geometry code converts between f32, u32 and i32 on purpose.
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+# API lints for published libraries; every crate here has publish = false.
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# x/y/w/h and r/g/b are the normal names in pixel code.
+similar_names = "allow"
+many_single_char_names = "allow"
+# Hex colours such as 0xEF4444 must stay readable as colours.
+unreadable_literal = "allow"
+# Length alone is not complexity; cognitive_complexity and excessive_nesting cover that.
+too_many_lines = "allow"
+unwrap_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+tests_outside_test_module = "warn"
+mod_module_files = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+cognitive_complexity = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 # UI paint code is too slow for interactive debugging at -O0.
 [profile.dev]
 opt-level = 1

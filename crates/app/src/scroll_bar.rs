@@ -173,9 +173,7 @@ fn scroll_status_info(snap: &ScrollSnapshot) -> ScrollStatusInfo {
     } else {
         ScrollStatusTone::Active
     };
-    let state_label = if !snap.started {
-        t!("scroll.starting").to_string()
-    } else {
+    let state_label = if snap.started {
         match snap.status {
             ScrollStatus::Starting => t!("scroll.starting").to_string(),
             ScrollStatus::Capturing => t!("scroll.capturing").to_string(),
@@ -191,6 +189,8 @@ fn scroll_status_info(snap: &ScrollSnapshot) -> ScrollStatusInfo {
             ScrollStatus::StoppedByUser => t!("scroll.stopped_by_user").to_string(),
             ScrollStatus::Failed => t!("scroll.failed").to_string(),
         }
+    } else {
+        t!("scroll.starting").to_string()
     };
     let label = warning.clone().unwrap_or(state_label);
     ScrollStatusInfo {
@@ -201,6 +201,10 @@ fn scroll_status_info(snap: &ScrollSnapshot) -> ScrollStatusInfo {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a snapshot of independent display flags, compared to skip redundant renders"
+)]
 struct ScrollBarDisplayState {
     started: bool,
     finishing: bool,
@@ -225,7 +229,7 @@ impl ScrollBarDisplayState {
             preview_visible: controller.is_scroll_preview_visible(),
             can_undo: controller
                 .scroll_annotations()
-                .is_some_and(|layer| layer.can_undo()),
+                .is_some_and(annotate::Layer::can_undo),
         })
     }
 }
@@ -244,7 +248,14 @@ fn drag_window(window: &mut Window) {
 
 /// Unified scrolling-capture control bar card shared by the floating
 /// `ScrollBar` window and the in-place `OverlayView` annotation state.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the card state plus one callback per control"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "each flag enables one independent control of the card"
+)]
 pub(crate) fn render_scroll_bar_card(
     controller: Entity<Controller>,
     snap: &ScrollSnapshot,
@@ -300,10 +311,10 @@ pub(crate) fn render_scroll_bar_card(
             theme,
             on_select_tool,
             move |_, _, cx| {
-                undo_ctrl.update(cx, |controller, cx| controller.undo_scroll_annotation(cx));
+                undo_ctrl.update(cx, Controller::undo_scroll_annotation);
             },
             move |_, _, cx| {
-                clear_ctrl.update(cx, |controller, cx| controller.clear_scroll_annotations(cx));
+                clear_ctrl.update(cx, Controller::clear_scroll_annotations);
             },
         )
         .content(capture_toolbar::toolbar_divider(theme))
@@ -317,7 +328,7 @@ pub(crate) fn render_scroll_bar_card(
             )
             .on_click(move |_, _, cx| {
                 auto_up_ctrl.update(cx, |controller, cx| {
-                    controller.set_scroll_auto_direction(ScrollDirection::Up, cx)
+                    controller.set_scroll_auto_direction(ScrollDirection::Up, cx);
                 });
             }),
         )
@@ -331,7 +342,7 @@ pub(crate) fn render_scroll_bar_card(
             )
             .on_click(move |_, _, cx| {
                 auto_down_ctrl.update(cx, |controller, cx| {
-                    controller.set_scroll_auto_direction(ScrollDirection::Down, cx)
+                    controller.set_scroll_auto_direction(ScrollDirection::Down, cx);
                 });
             }),
         )
@@ -344,7 +355,7 @@ pub(crate) fn render_scroll_bar_card(
                 !can_act,
             )
             .on_click(move |_, _, cx| {
-                preview_ctrl.update(cx, |controller, cx| controller.toggle_scroll_preview(cx));
+                preview_ctrl.update(cx, Controller::toggle_scroll_preview);
             }),
         )
         .child(
@@ -356,7 +367,7 @@ pub(crate) fn render_scroll_bar_card(
                 !can_export,
             )
             .on_click(move |_, _, cx| {
-                reset_ctrl.update(cx, |controller, cx| controller.reset_scroll(cx));
+                reset_ctrl.update(cx, Controller::reset_scroll);
             }),
         )
         .child(
@@ -369,7 +380,7 @@ pub(crate) fn render_scroll_bar_card(
             )
             .on_click(move |_, _, cx| {
                 edit_ctrl.update(cx, |controller, cx| {
-                    controller.finish_scroll(ScrollFinishAction::Edit, cx)
+                    controller.finish_scroll(ScrollFinishAction::Edit, cx);
                 });
             }),
         )
@@ -380,25 +391,25 @@ pub(crate) fn render_scroll_bar_card(
         !can_act,
         move |_, _, cx| {
             ocr_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Recognize, cx)
+                controller.finish_scroll(ScrollFinishAction::Recognize, cx);
             });
         },
         move |_, _, cx| {
             pin_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Pin, cx)
+                controller.finish_scroll(ScrollFinishAction::Pin, cx);
             });
         },
         move |_, _, cx| {
             save_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Save, cx)
+                controller.finish_scroll(ScrollFinishAction::Save, cx);
             });
         },
         move |_, _, cx| {
-            cancel_ctrl.update(cx, |controller, cx| controller.cancel_scroll(cx));
+            cancel_ctrl.update(cx, Controller::cancel_scroll);
         },
         move |_, _, cx| {
             copy_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Copy, cx)
+                controller.finish_scroll(ScrollFinishAction::Copy, cx);
             });
         },
     );
@@ -432,7 +443,7 @@ pub(crate) fn render_scroll_bar_card(
                         .child(actions_toolbar),
                 ),
         )
-        .when_some(extra_bottom_row, |this, row| this.child(row))
+        .when_some(extra_bottom_row, gpui_kit::ParentElement::child)
 }
 
 impl ScrollBar {
@@ -467,8 +478,7 @@ impl ScrollBar {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.controller
-            .update(cx, |controller, cx| controller.cancel_scroll(cx));
+        self.controller.update(cx, Controller::cancel_scroll);
     }
 }
 
@@ -485,7 +495,7 @@ impl Render for ScrollBar {
         let preview_visible = controller.is_scroll_preview_visible();
         let can_undo = controller
             .scroll_annotations()
-            .is_some_and(|layer| layer.can_undo());
+            .is_some_and(annotate::Layer::can_undo);
         let started = snap.started;
         let can_act = !finishing;
         let can_export = started && !finishing;
@@ -553,16 +563,14 @@ impl Render for ScrollBar {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleAutoScroll, _, cx| {
-                this.controller
-                    .update(cx, |controller, cx| controller.toggle_scroll_auto(cx));
+                this.controller.update(cx, Controller::toggle_scroll_auto);
             }))
             .on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
                 this.controller
-                    .update(cx, |controller, cx| controller.toggle_scroll_preview(cx));
+                    .update(cx, Controller::toggle_scroll_preview);
             }))
             .on_action(cx.listener(|this, _: &ResetScroll, _, cx| {
-                this.controller
-                    .update(cx, |controller, cx| controller.reset_scroll(cx));
+                this.controller.update(cx, Controller::reset_scroll);
             }))
             .child(
                 render_scroll_bar_card(
@@ -576,7 +584,7 @@ impl Render for ScrollBar {
                     "scroll-bar",
                     move |tool, _, _, cx| {
                         select_controller.update(cx, |controller, cx| {
-                            controller.start_scroll_annotation_with_tool(tool, cx)
+                            controller.start_scroll_annotation_with_tool(tool, cx);
                         });
                     },
                     |_, window, _| drag_window(window),
@@ -598,6 +606,17 @@ struct CachedPreviewTile {
     image: Arc<RgbaImage>,
     render: Arc<RenderImage>,
     width: u32,
+}
+
+/// Stores `next` as the shown tile and returns the image of the tile it
+/// replaces. GPUI keeps a painted image in the window's sprite atlas until
+/// `drop_image`, so the caller frees the returned image.
+#[must_use]
+fn replace_preview_tile(
+    slot: &mut Option<CachedPreviewTile>,
+    next: Option<CachedPreviewTile>,
+) -> Option<Arc<RenderImage>> {
+    std::mem::replace(slot, next).map(|tile| tile.render)
 }
 
 fn preview_display_height(tile: Option<&CachedPreviewTile>, snap_height: u32) -> u32 {
@@ -650,7 +669,7 @@ fn synced_preview_offset(
     if max_top <= 0.0 {
         return 0.0;
     }
-    let vp_top = viewport_origin_y.clamp(0, total_height as i64) as f32;
+    let vp_top = viewport_origin_y.clamp(0, i64::from(total_height)) as f32;
     let vp_bottom = (vp_top + frame_height as f32).min(total_height as f32);
     match direction {
         ScrollDirection::Down => {
@@ -729,7 +748,7 @@ impl ScrollPreview {
         cx: &mut Context<Self>,
     ) -> Self {
         exclude_from_capture(window);
-        let _subscription = cx.observe(&controller, |_, _, cx| cx.notify());
+        let subscription = cx.observe(&controller, |_, _, cx| cx.notify());
         Self {
             controller,
             tile: None,
@@ -747,12 +766,8 @@ impl ScrollPreview {
             canvas_bounds: Rc::new(Cell::new(None)),
             viewport_height: Rc::new(Cell::new(None)),
             mosaics: Arc::new(Mutex::new(annotate::MosaicCache::default())),
-            _subscription,
+            _subscription: subscription,
         }
-    }
-
-    fn drag(&mut self, window: &mut Window) {
-        crate::native_window::begin_drag(window);
     }
 
     fn content_width(&self) -> f32 {
@@ -772,7 +787,9 @@ impl ScrollPreview {
         }
         let reset = snap.frames < self.last_frames;
         if reset {
-            self.tile = None;
+            if let Some(stale) = replace_preview_tile(&mut self.tile, None) {
+                cx.drop_image(stale, Some(window));
+            }
             self.last_revision = 0;
             self.last_height = 0;
             self.display_height = 1;
@@ -782,7 +799,7 @@ impl ScrollPreview {
             && let Some(preview) = &snap.preview
         {
             let (width, _) = preview.image.dimensions();
-            self.tile = Some(CachedPreviewTile {
+            let tile = CachedPreviewTile {
                 revision: preview.revision,
                 source_start: preview.source_start,
                 source_rows: preview.source_rows,
@@ -790,7 +807,10 @@ impl ScrollPreview {
                 image: preview.image.clone(),
                 render: session::render_image(&preview.image),
                 width,
-            });
+            };
+            if let Some(stale) = replace_preview_tile(&mut self.tile, Some(tile)) {
+                cx.drop_image(stale, Some(window));
+            }
             self.last_revision = snap.preview_revision;
         }
 
@@ -864,7 +884,7 @@ impl ScrollPreview {
                     next_request.0,
                     next_request.1,
                     next_request.2,
-                )
+                );
             });
         }
     }
@@ -902,10 +922,10 @@ impl Render for ScrollPreview {
             ScrollStatusTone::Success => theme.success,
             ScrollStatusTone::Warning => theme.warning,
         });
-        let prompt = status_info
-            .as_ref()
-            .map(|(info, _)| info.label.clone())
-            .unwrap_or_else(|| t!("scroll.preview_title").to_string());
+        let prompt = status_info.as_ref().map_or_else(
+            || t!("scroll.preview_title").to_string(),
+            |(info, _)| info.label.clone(),
+        );
         let image_width = snap.as_ref().map_or(1, |snapshot| snapshot.width.max(1));
         let image_height = if self.tile.is_some() {
             self.display_height
@@ -949,7 +969,7 @@ impl Render for ScrollPreview {
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, _| this.drag(window)),
+                        cx.listener(|_, _, window, _| drag_window(window)),
                     )
                     .child(
                         h_flex()
@@ -996,7 +1016,7 @@ impl Render for ScrollPreview {
                                     .accessibility_label(t!("scroll.preview_toggle").to_string())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.controller.update(cx, |controller, cx| {
-                                            controller.toggle_scroll_preview(cx)
+                                            controller.toggle_scroll_preview(cx);
                                         });
                                     })),
                             ),
@@ -1071,7 +1091,7 @@ impl Render for ScrollPreview {
                                                         });
                                                     }
                                                 },
-                                                move |bounds, _, window, cx| {
+                                                move |bounds, (), window, cx| {
                                                     let Some(layer) = layer.as_ref() else {
                                                         return;
                                                     };
@@ -1328,5 +1348,31 @@ mod tests {
         let manual = desired_preview_request(false, 450.0, 300.0, 0.5, 2400);
         assert!(!manual.2);
         assert_ne!(manual.0, 0);
+    }
+
+    #[test]
+    fn replaced_or_reset_preview_tiles_hand_back_their_image_for_the_atlas() {
+        let tile = |revision| CachedPreviewTile {
+            revision,
+            source_start: 0,
+            source_rows: 1,
+            total_height: 1,
+            image: Arc::new(RgbaImage::new(1, 1)),
+            render: session::render_image(&RgbaImage::new(1, 1)),
+            width: 1,
+        };
+        let first = tile(1);
+        let second = tile(2);
+        let (first_id, second_id) = (first.render.id, second.render.id);
+        let mut slot = None;
+
+        assert!(replace_preview_tile(&mut slot, Some(first)).is_none());
+        let stale = replace_preview_tile(&mut slot, Some(second)).map(|image| image.id);
+        assert_eq!(stale, Some(first_id));
+        assert_eq!(slot.as_ref().map(|tile| tile.revision), Some(2));
+
+        let stale = replace_preview_tile(&mut slot, None).map(|image| image.id);
+        assert_eq!(stale, Some(second_id));
+        assert!(slot.is_none());
     }
 }

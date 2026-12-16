@@ -1,4 +1,4 @@
-//! Screen capture for SnapIt, built on `xcap`.
+//! Screen capture for `SnapIt`, built on `xcap`.
 //!
 //! Geometry is expressed in *monitor units*: the coordinate space `xcap` reports
 //! for a monitor (points on macOS, physical pixels on Windows). Captured
@@ -80,7 +80,7 @@ impl Region {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct MonitorInfo {
-    /// Platform display id (CGDirectDisplayID on macOS, HMONITOR on Windows).
+    /// Platform display id (`CGDirectDisplayID` on macOS, HMONITOR on Windows).
     pub id: u32,
     pub name: String,
     pub x: i32,
@@ -184,7 +184,7 @@ fn pixel_rect(region: Region, width: u32, height: u32) -> Option<(u32, u32, u32,
     let y = region.y.max(0.0).round() as u32;
     let right = ((region.x + region.width).round() as u32).min(width);
     let bottom = ((region.y + region.height).round() as u32).min(height);
-    (right > x && bottom > y).then_some((x, y, right - x, bottom - y))
+    (right > x && bottom > y).then(|| (x, y, right - x, bottom - y))
 }
 
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
@@ -211,10 +211,10 @@ pub fn monitor_refresh_rate(monitor_id: u32) -> Option<f32> {
 /// Use the display's *potential* EDR headroom, not the current one.
 /// `maximumExtendedDynamicRangeColorComponentValue` is process-scoped: it is
 /// 1.0 unless the process opts into EDR via `NSHighDynamicRangeEnabled`, which
-/// SnapIt does not, even on a fully HDR desktop. ScreenCaptureKit's HDR
+/// `SnapIt` does not, even on a fully HDR desktop. `ScreenCaptureKit`'s HDR
 /// capture reads the display directly and needs no such opt-in, so the screen
 /// capability (`maximumPotentialExtendedDynamicRangeColorComponentValue`) is
-/// the right predicate. Call on the main thread (AppKit requirement). Displays
+/// the right predicate. Call on the main thread (`AppKit` requirement). Displays
 /// left out keep the ordinary 8-bit freeze; the list is empty on Intel Macs
 /// and below macOS 15, where the system has no public HDR capture API.
 #[cfg(target_os = "macos")]
@@ -610,7 +610,10 @@ impl LiveRecorder {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument sets one xcap recorder option"
+    )]
     pub fn start_with_tuning(
         monitor_id: u32,
         region: Region,
@@ -654,13 +657,16 @@ impl LiveRecorder {
             Ok(frame) => {
                 let data = match frame.hdr {
                     Some(hdr) => LiveFrameData::Hdr(hdr),
-                    None => match RgbaImage::from_raw(frame.width, frame.height, frame.raw) {
-                        Some(image) => LiveFrameData::Sdr(image),
-                        None => {
+                    None => {
+                        if let Some(image) =
+                            RgbaImage::from_raw(frame.width, frame.height, frame.raw)
+                        {
+                            LiveFrameData::Sdr(image)
+                        } else {
                             log::warn!("recorder delivered a frame with mismatched dimensions");
                             return LiveFrameWait::Timeout;
                         }
-                    },
+                    }
                 };
                 LiveFrameWait::Frame(LiveFrame {
                     data,
@@ -824,8 +830,7 @@ fn pq_bt2020_samples(hdr: &HdrImage) -> Vec<u8> {
         return out;
     }
     let threads = std::thread::available_parallelism()
-        .map(std::num::NonZeroUsize::get)
-        .unwrap_or(4)
+        .map_or(4, std::num::NonZeroUsize::get)
         .clamp(2, 8);
     let row_bytes = width * 6;
     let rows_per_band = height.div_ceil(threads).max(1);
@@ -884,7 +889,10 @@ fn pq_lut() -> &'static [u16; PQ_STEPS] {
         const C1: f64 = 3424.0 / 4096.0;
         const C2: f64 = 2413.0 / 128.0;
         const C3: f64 = 2392.0 / 128.0;
-        let mut lut = Box::new([0u16; PQ_STEPS]);
+        let mut lut: Box<[u16; PQ_STEPS]> = vec![0; PQ_STEPS]
+            .into_boxed_slice()
+            .try_into()
+            .expect("the vector has PQ_STEPS items");
         for (index, code) in lut.iter_mut().enumerate() {
             let normalized = index as f64 / (PQ_STEPS - 1) as f64;
             let luminance = normalized * normalized;
@@ -979,10 +987,10 @@ mod tests {
         assert_eq!(preview.get_pixel(2, 0)[0], white_channel);
 
         // Ordinary SDR PNGs are reported as non-HDR for the generic decoder.
-        let sdr = image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+        let sdr = RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
         let mut buf = Vec::new();
         image::DynamicImage::ImageRgba8(sdr)
-            .write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Png)
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
             .unwrap();
         assert!(decode_hdr_png_preview(&buf).unwrap().is_none());
     }
@@ -1023,11 +1031,17 @@ mod tests {
         assert_eq!(cropped.pixel_f32(0, 0), hdr.pixel_f32(2, 2));
         assert_eq!(screenshot.crop(region).unwrap().dimensions(), (2, 2));
         assert_eq!(screenshot.crop_dimensions(region), Some((2, 2)));
-        assert!(
-            screenshot
-                .crop_hdr(Region::new(2.0, 2.0, 1.0, 1.0))
-                .is_none()
-        );
+
+        // A region that starts on or past the frame's right and bottom edges
+        // has no pixels.
+        for region in [
+            Region::new(2.0, 2.0, 1.0, 1.0),
+            Region::new(3.0, 3.0, 1.0, 1.0),
+        ] {
+            assert!(screenshot.crop_hdr(region).is_none());
+            assert!(screenshot.crop(region).is_none());
+            assert_eq!(screenshot.crop_dimensions(region), None);
+        }
     }
 
     #[test]

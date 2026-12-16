@@ -82,7 +82,10 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the image editor's inputs plus the app"
+)]
 pub fn open(
     image: ImageSource,
     hdr: Option<Arc<HdrImage>>,
@@ -158,9 +161,10 @@ pub fn open_file(
             Ok(image) => Controller::global(cx).update(cx, |controller, cx| {
                 controller.open_image_editor_from_history(image, scale, display_id, cx);
             }),
-            Err(err) => Controller::global(cx)
-                .update(cx, |controller, cx| controller.fail(format!("{err:#}"), cx)),
-        })
+            Err(err) => Controller::global(cx).update(cx, |controller, cx| {
+                controller.fail(&format!("{err:#}"), cx);
+            }),
+        });
     })
     .detach();
 }
@@ -483,27 +487,23 @@ fn crop_and_shift_shapes(
     let bottom = crop.bottom.clamp(top + 1, height);
     let full = left == 0 && top == 0 && right == width && bottom == height;
     let cropped = match image {
-        ImageSource::Memory(_) if full => image.clone(),
+        ImageSource::Memory(_) | ImageSource::Disk(_) if full => image.clone(),
         ImageSource::Memory(image) => ImageSource::Memory(Arc::new(
             image::imageops::crop_imm(image.as_ref(), left, top, right - left, bottom - top)
                 .to_image(),
         )),
-        ImageSource::Disk(_) if full => image.clone(),
         ImageSource::Disk(image) => {
             ImageSource::Disk(Arc::new(image.crop(left, top, right, bottom)?))
         }
     };
-    let cropped_hdr = if shapes.is_empty() {
-        hdr.and_then(|hdr| {
-            if full {
-                Some(hdr.clone())
-            } else {
-                hdr.crop(left, top, right - left, bottom - top)
-            }
-        })
-    } else {
-        None
-    };
+    // `ExportComposition` bakes the shifted shapes into the HDR crop.
+    let cropped_hdr = hdr.and_then(|hdr| {
+        if full {
+            Some(hdr.clone())
+        } else {
+            hdr.crop(left, top, right - left, bottom - top)
+        }
+    });
     let shifted = if shapes.is_empty() {
         None
     } else {
@@ -585,6 +585,10 @@ fn zoomed_scroll_offset(
     )
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "crop_mode and pan_mode toggle as exclusive modes; the other flags are independent"
+)]
 pub struct ImageEditorView {
     image: Arc<ImageSource>,
     hdr: Option<Arc<HdrImage>>,
@@ -620,7 +624,10 @@ pub struct ImageEditorView {
 }
 
 impl ImageEditorView {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the image editor's inputs plus the window and context"
+    )]
     fn new(
         image: ImageSource,
         hdr: Option<Arc<HdrImage>>,
@@ -665,7 +672,7 @@ impl ImageEditorView {
                     StyleEvent::Color(color) => this.annotations.set_color(color),
                     StyleEvent::Size(size) => this.annotations.set_size(size),
                     StyleEvent::Persist(tools) => {
-                        persist_tool_defaults(this.annotations.config(), tools, cx)
+                        persist_tool_defaults(this.annotations.config(), tools, cx);
                     }
                 }
                 cx.notify();
@@ -692,7 +699,7 @@ impl ImageEditorView {
         window.on_window_should_close(cx, move |_window, cx| {
             weak.update(cx, |this, cx| {
                 this.flush_style_persist(cx);
-                this.remember_if_unrecorded(cx)
+                this.remember_if_unrecorded(cx);
             })
             .ok();
             true
@@ -791,6 +798,10 @@ impl ImageEditorView {
         )
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the tile result handler nests in the worker task; move it into a method"
+    )]
     fn start_tile_worker(&mut self, cx: &mut Context<Self>) {
         if self.tile_worker_active
             || !self.tiles[self.tile_range.clone()].iter().any(|tile| {
@@ -1116,10 +1127,10 @@ impl ImageEditorView {
     ) {
         // The plain wheel scrolls the image; Alt+wheel changes the size, as in
         // every annotation view.
-        if !self.crop_mode && wheel_changes_size(&event.modifiers, true) {
+        if !self.crop_mode && wheel_changes_size(event.modifiers, true) {
             let current = self.annotations.style().size;
             self.style_controls.update(cx, |controls, cx| {
-                controls.wheel_size(current, event.delta, cx)
+                controls.wheel_size(current, event.delta, cx);
             });
             cx.stop_propagation();
             return;
@@ -1436,6 +1447,10 @@ impl EntityInputHandler for ImageEditorView {
 }
 
 impl Render for ImageEditorView {
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: click handlers inline in the element tree; move them into methods"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_style_controls(window, cx);
         let theme = cx.theme().clone();
@@ -1807,7 +1822,7 @@ impl Render for ImageEditorView {
                                                             });
                                                         }
                                                     },
-                                                    move |bounds, _, window, cx| {
+                                                    move |bounds, (), window, cx| {
                                                         let viewport =
                                                             annotation_scroll_handle.bounds();
                                                         let visible_top = (viewport.top()
@@ -2293,13 +2308,13 @@ impl Render for ImageEditorView {
                                     .occlude()
                                     .cursor_default()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
+                                        cx.stop_propagation();
                                     })
                                     .on_mouse_down(MouseButton::Middle, |_, _, cx| {
-                                        cx.stop_propagation()
+                                        cx.stop_propagation();
                                     })
                                     .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                                        cx.stop_propagation()
+                                        cx.stop_propagation();
                                     })
                                     .px_2()
                                     .py_1()
@@ -2562,9 +2577,7 @@ mod tests {
         let img = snapit_capture::RgbaImage::from_fn(20, 100, |x, y| {
             image::Rgba([x as u8, y as u8, (x + y) as u8, 255])
         });
-        let disk = ImageSource::Disk(Arc::new(
-            snapit_capture::DiskImage::from_image(&img).unwrap(),
-        ));
+        let disk = ImageSource::Disk(Arc::new(DiskImage::from_image(&img).unwrap()));
         let crop = CropRect {
             left: 4,
             top: 30,
@@ -2583,10 +2596,10 @@ mod tests {
     }
 
     #[test]
-    fn a_crop_keeps_the_hdr_original_only_without_annotations() {
+    fn a_crop_keeps_the_hdr_original_with_and_without_annotations() {
         let img = snapit_capture::RgbaImage::from_pixel(24, 40, image::Rgba([10, 20, 30, 255]));
         let src = ImageSource::from(img);
-        let hdr = snapit_capture::HdrImage::new(24, 40, vec![0; 24 * 40 * 6], 203.0);
+        let hdr = HdrImage::new(24, 40, vec![0; 24 * 40 * 6], 203.0);
 
         let full =
             crop_and_shift_shapes(&src, Some(&hdr), &[], 2.0, CropRect::full(24, 40)).unwrap();
@@ -2612,8 +2625,18 @@ mod tests {
             style: Style::default(),
         }];
         let with_shapes = crop_and_shift_shapes(&src, Some(&hdr), &annotated, 2.0, crop).unwrap();
-        assert!(with_shapes.hdr.is_none());
+        let annotated_hdr = with_shapes.hdr.as_ref().unwrap();
+        assert_eq!((annotated_hdr.width(), annotated_hdr.height()), (18, 30));
         assert!(with_shapes.shapes.is_some());
+        // The composition bakes the shifted annotations into the HDR crop.
+        let captured = Captured::from_parts(
+            with_shapes.image,
+            with_shapes.hdr,
+            2.0,
+            with_shapes.shapes,
+            WatermarkSpec::default(),
+        );
+        assert!(captured.composition.has_hdr_original());
     }
 
     #[test]

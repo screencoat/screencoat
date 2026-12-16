@@ -24,7 +24,7 @@ use gpui_kit::{
     actions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 
-use snapit_capture::{DiskImage, ImageSource};
+use snapit_capture::{DiskImage, ImageSource, WatermarkSpec};
 
 use crate::controller::{Captured, Controller};
 use crate::export::ExportComposition;
@@ -174,8 +174,18 @@ fn visible_tile_range(
     first.saturating_sub(overscan)..end.saturating_add(overscan).min(count)
 }
 
-fn retain_visible_tiles(cache: &mut HashMap<usize, Arc<RenderImage>>, visible: &Range<usize>) {
-    cache.retain(|tile_id, _| visible.contains(tile_id));
+/// Removes the tiles outside `visible` and returns their images. GPUI keeps a
+/// painted image in the window's sprite atlas until `drop_image`, so the
+/// caller frees the returned images.
+#[must_use]
+fn retain_visible_tiles(
+    cache: &mut HashMap<usize, Arc<RenderImage>>,
+    visible: &Range<usize>,
+) -> Vec<Arc<RenderImage>> {
+    cache
+        .extract_if(|tile_id, _| !visible.contains(tile_id))
+        .map(|(_, image)| image)
+        .collect()
 }
 
 actions!(
@@ -298,8 +308,7 @@ fn display_id_size(display_id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
     display_id
         .and_then(|id| cx.displays().into_iter().find(|d| d.id() == id))
         .or_else(|| cx.primary_display())
-        .map(|d| d.bounds().size)
-        .unwrap_or_else(|| size(px(1440.), px(900.)))
+        .map_or_else(|| size(px(1440.), px(900.)), |d| d.bounds().size)
 }
 
 /// Pin an image file, e.g. from history. The history index carries the HDR bit,
@@ -344,9 +353,10 @@ fn open_file_inner(path: PathBuf, scale: f32, hdr: Option<bool>, cx: &mut App) {
         let loaded = load.await;
         cx.update(|cx| match loaded {
             Ok((captured, image)) => open(captured, image, None, cx),
-            Err(err) => Controller::global(cx)
-                .update(cx, |controller, cx| controller.fail(format!("{err:#}"), cx)),
-        })
+            Err(err) => Controller::global(cx).update(cx, |controller, cx| {
+                controller.fail(&format!("{err:#}"), cx);
+            }),
+        });
     })
     .detach();
 }
@@ -359,12 +369,12 @@ fn load_disk_pin(path: &Path, scale: f32) -> Result<(Captured, Arc<ImageSource>)
         disk.height()
     );
     let image = Arc::new(ImageSource::Disk(disk));
-    let captured = Captured::from_parts(image.clone(), None, scale, None, Default::default());
+    let captured = Captured::from_parts(image.clone(), None, scale, None, WatermarkSpec::default());
     Ok((captured, image))
 }
 
 /// Inspect only PNG metadata so ordinary history files never need to be read
-/// into memory merely to discover whether they use SnapIt's HDR cICP profile.
+/// into memory merely to discover whether they use `SnapIt`'s HDR cICP profile.
 pub(crate) fn png_has_hdr_cicp(path: &Path) -> Result<bool> {
     let mut file = File::open(path)?;
     let mut signature = [0u8; 8];
@@ -488,7 +498,11 @@ impl PinView {
         }
         self.tile_range = range;
         self.tile_revision = self.tile_revision.wrapping_add(1);
-        retain_visible_tiles(&mut self.tile_cache, &self.tile_range);
+        // The cache is empty when `new` calls this. Later calls are deferred,
+        // outside any window update, so `None` also reaches the pin window.
+        for tile in retain_visible_tiles(&mut self.tile_cache, &self.tile_range) {
+            cx.drop_image(tile, None);
+        }
         self.tile_loads.retain(&self.tile_range);
         cx.notify();
         self.start_tile_worker(cx);
@@ -543,6 +557,10 @@ impl PinView {
         });
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the tile result handler nests in the worker task; move it into a method"
+    )]
     fn start_tile_worker(&mut self, cx: &mut Context<Self>) {
         if self.tile_worker_active
             || !self.tiles[self.tile_range.clone()].iter().any(|tile| {
@@ -650,11 +668,10 @@ impl PinView {
         self.zoom = zoom;
         let mut next = scaled(self.natural, zoom);
         let shift = if self.scrollable {
-            let max_h = window
-                .display(cx)
-                .map(|d| d.bounds().size.height)
-                .unwrap_or_else(|| display_id_size(None, cx).height)
-                * 0.85;
+            let max_h = window.display(cx).map_or_else(
+                || display_id_size(None, cx).height,
+                |d| d.bounds().size.height,
+            ) * 0.85;
             next.height = next.height.min(max_h).max(px(MIN_SIDE));
             // A tall pin keeps its top edge and scrolls instead, so the
             // content under the anchor stays put vertically too.
@@ -859,7 +876,7 @@ impl Render for PinView {
                     };
                     viewport_geometry.set(Some((visible_top, scroll_handle.offset().y)));
                 },
-                |_, _, _, _| {},
+                |_, (), _, _| {},
             ))
         };
 
@@ -877,10 +894,10 @@ impl Render for PinView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
-                this.set_zoom(this.zoom * 1.25, None, window, cx)
+                this.set_zoom(this.zoom * 1.25, None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
-                this.set_zoom(this.zoom / 1.25, None, window, cx)
+                this.set_zoom(this.zoom / 1.25, None, window, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &ResetZoom, window, cx| this.set_zoom(1.0, None, window, cx)),
@@ -1049,9 +1066,17 @@ mod tests {
                 )])),
             );
         }
-        retain_visible_tiles(&mut cache, &(1..3));
+        let mut expected: Vec<_> = [0, 3, 4].iter().map(|id| cache[id].id).collect();
+        expected.sort_unstable();
+
+        let mut evicted: Vec<_> = retain_visible_tiles(&mut cache, &(1..3))
+            .iter()
+            .map(|image| image.id)
+            .collect();
+        evicted.sort_unstable();
         let mut ids: Vec<_> = cache.keys().copied().collect();
         ids.sort_unstable();
         assert_eq!(ids, vec![1, 2]);
+        assert_eq!(evicted, expected);
     }
 }

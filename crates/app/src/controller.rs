@@ -150,6 +150,9 @@ struct ActiveRecording {
     part: PathBuf,
     /// The live drawing canvases the recorder keeps (macOS window numbers).
     kept_windows: Vec<u32>,
+    /// Stopped, and the encoder is flushing the file. `busy` cannot show this
+    /// phase: a Copy or Save from a pin or the editor sets it too.
+    encoding: bool,
 }
 
 struct ScrollAnnotationMode {
@@ -160,6 +163,10 @@ struct ScrollAnnotationMode {
     requested_origin: Option<i64>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags of one scroll capture, not the states of one machine"
+)]
 struct ActiveScroll {
     id: u64,
     session: Option<ScrollSession>,
@@ -343,7 +350,7 @@ pub struct Controller {
     queued_capture: Option<CaptureIntent>,
     /// macOS: PID of the other application that held focus before capture
     /// began so closing the overlay returns focus instead of raising open
-    /// SnapIt windows in the background.
+    /// `SnapIt` windows in the background.
     pending_restore_app: Option<i32>,
     /// The user chose to capture without element snapping for this run.
     element_permission_acknowledged: bool,
@@ -355,6 +362,10 @@ struct GlobalController(Entity<Controller>);
 impl Global for GlobalController {}
 
 impl Controller {
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the window-closed handler nests in the init closures; move it into a method"
+    )]
     pub fn init(cx: &mut App) -> Entity<Self> {
         let controller = cx.new(|_| Self {
             busy: None,
@@ -419,7 +430,7 @@ impl Controller {
         })
         .detach();
         #[cfg(target_os = "macos")]
-        controller.update(cx, |controller, cx| controller.prewarm_ocr(cx));
+        controller.update(cx, Controller::prewarm_ocr);
         controller
     }
 
@@ -468,6 +479,14 @@ impl Controller {
     /// no longer release the new workflow.
     fn handoff_busy(&mut self) {
         self.busy_owner = None;
+    }
+
+    /// Clear the busy phase that a recording set directly. A Copy or Save that
+    /// started meanwhile owns `busy` and releases it on its own completion.
+    fn release_recording_busy(&mut self) {
+        if self.busy_owner.is_none() {
+            self.busy = None;
+        }
     }
 
     fn retire_log_operation(&mut self) {
@@ -587,7 +606,7 @@ impl Controller {
 
     pub fn start_scroll_annotation_with_tool(
         &mut self,
-        tool: crate::annotate::Tool,
+        tool: annotate::Tool,
         cx: &mut Context<Self>,
     ) {
         let Some(active) = self.scroll.as_mut() else {
@@ -667,12 +686,12 @@ impl Controller {
                     .update(cx, |_, window, cx| {
                         frame.view.update(cx, |view, cx| {
                             view.enter_scroll_annotation(
-                                controller.clone(),
+                                &controller,
                                 selection,
                                 bar_origin,
                                 window,
                                 cx,
-                            )
+                            );
                         });
                     })
                     .ok();
@@ -685,6 +704,10 @@ impl Controller {
         self.leave_scroll_annotation(true, true, cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the auto-scroll resume nests in the session update; move it into a method"
+    )]
     fn leave_scroll_annotation(&mut self, resume: bool, reopen_bar: bool, cx: &mut Context<Self>) {
         let Some((id, frame, bar, mode)) = self.scroll.as_mut().and_then(|active| {
             let mode = active.annotation_mode.take()?;
@@ -749,7 +772,7 @@ impl Controller {
                 if let Some((scroll_id, display_id, display_bounds, selection, saved_bar_bounds)) =
                     reopen_params
                 {
-                    this.open_scroll_bar(
+                    Self::open_scroll_bar(
                         scroll_id,
                         display_id,
                         display_bounds,
@@ -763,10 +786,10 @@ impl Controller {
                         log::warn!("auto-scroll resume requested without accessibility permission");
                         permissions::request(Permission::Accessibility);
                         this.open_panel(Panel::Permissions, cx);
-                        this.inform(t!("scroll.accessibility_needed").to_string(), cx);
+                        this.inform(&t!("scroll.accessibility_needed"), cx);
                     }
                     Some(err) => {
-                        this.fail(format!("{err}"), cx);
+                        this.fail(&format!("{err}"), cx);
                     }
                     None => {}
                 }
@@ -855,7 +878,7 @@ impl Controller {
         let Some(frame) = active.snapshot.pause_frame.as_ref() else {
             return;
         };
-        let max_origin = (active.snapshot.height as i64 - frame.height() as i64).max(0);
+        let max_origin = (i64::from(active.snapshot.height) - i64::from(frame.height())).max(0);
         let base = mode
             .requested_origin
             .unwrap_or(active.snapshot.viewport_origin_y);
@@ -870,11 +893,7 @@ impl Controller {
         cx.notify();
     }
 
-    pub fn set_scroll_annotation_tool(
-        &mut self,
-        tool: crate::annotate::Tool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_scroll_annotation_tool(&mut self, tool: annotate::Tool, cx: &mut Context<Self>) {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
@@ -1054,7 +1073,9 @@ impl Controller {
 
     /// True while an encoder is flushing after stop / duration cap.
     pub fn is_encoding_recording(&self) -> bool {
-        matches!(self.busy, Some(Busy::Encoding))
+        self.recording
+            .as_ref()
+            .is_some_and(|active| active.encoding)
     }
 
     /// True while a recording session owns the control bar. The bar uses this
@@ -1090,7 +1111,7 @@ impl Controller {
         self.recording
             .as_ref()
             .and_then(|active| active.recorder.as_ref())
-            .is_some_and(|recorder| recorder.is_paused())
+            .is_some_and(Recorder::is_paused)
     }
 
     pub fn can_pause_recording(&self) -> bool {
@@ -1146,12 +1167,12 @@ impl Controller {
             return;
         }
         if let Some(live) = &self.live {
-            live.session.update(cx, |live, cx| live.toggle(cx));
+            live.session.update(cx, LiveSession::toggle);
             return;
         }
         let session = cx.new(LiveSession::new);
         let subscription = cx.subscribe(&session, |this, _, event: &LiveEvent, cx| {
-            this.on_live_event(*event, cx)
+            this.on_live_event(*event, cx);
         });
         let scrolling = self.scroll.is_some();
         session.update(cx, |live, cx| {
@@ -1169,7 +1190,7 @@ impl Controller {
     /// The tray's "Stop Drawing on Screen": close every canvas.
     pub fn stop_live_annotation(&mut self, cx: &mut Context<Self>) {
         if let Some(live) = &self.live {
-            live.session.update(cx, |live, cx| live.close(cx));
+            live.session.update(cx, LiveSession::close);
         }
     }
 
@@ -1201,13 +1222,13 @@ impl Controller {
         for handle in windows {
             handle
                 .update(cx, |_, window, _| {
-                    crate::native_window::raise_topmost(window)
+                    crate::native_window::raise_topmost(window);
                 })
                 .ok();
         }
     }
 
-    /// The live drawing canvases' window numbers, which SnapIt's own macOS
+    /// The live drawing canvases' window numbers, which `SnapIt`'s own macOS
     /// recordings and HDR screenshots keep while leaving its other windows
     /// out. Read at the time of use: a canvas reopens when its display changes.
     fn live_kept_window_numbers(&mut self, cx: &mut Context<Self>) -> Vec<u32> {
@@ -1408,7 +1429,7 @@ impl Controller {
         let (repaint, focus) = live.update(cx, |live, cx| {
             (live.prepare_for_capture(cx), live.take_focus_target())
         });
-        let restore_app = focus.and_then(|focus| focus.pid());
+        let restore_app = focus.and_then(super::native_window::FocusTarget::pid);
         log::info!(
             "live annotation: capture includes the strokes (repaint={repaint} restore_app={restore_app:?})"
         );
@@ -1420,13 +1441,13 @@ impl Controller {
         live.update(cx, |live, cx| {
             live.when_presented(cx, move |cx| {
                 controller.update(cx, |this, cx| {
-                    this.freeze_and_capture(intent, restore_app, cx)
+                    this.freeze_and_capture(intent, restore_app, cx);
                 });
             });
         });
     }
 
-    /// `restore_app`: who had focus before live drawing took it, since SnapIt
+    /// `restore_app`: who had focus before live drawing took it, since `SnapIt`
     /// itself is frontmost in that case.
     fn freeze_and_capture(
         &mut self,
@@ -1451,7 +1472,7 @@ impl Controller {
         let hdr_started = Instant::now();
         let hdr = snapit_capture::hdr_candidates();
         let hdr_ms = ms(hdr_started.elapsed());
-        log::info!("HDR candidates: {:?} ({} ms)", hdr, hdr_ms);
+        log::info!("HDR candidates: {hdr:?} ({hdr_ms} ms)");
         let keep = self.live_kept_window_numbers(cx);
         if self.live.is_some() {
             log::info!("live annotation: HDR capture keeps canvases {keep:?}");
@@ -1467,8 +1488,7 @@ impl Controller {
                 .map(|mut shot| {
                     let image = shot
                         .take_bgra()
-                        .map(session::render_bgra)
-                        .unwrap_or_else(|| session::render_image(shot.image()));
+                        .map_or_else(|| session::render_image(shot.image()), session::render_bgra);
                     session::CapturedFrame::new(shot, image)
                 })
                 .collect::<Vec<_>>();
@@ -1508,37 +1528,34 @@ impl Controller {
                     Err(err) => {
                         this.abort_capture(placed.as_ref(), cx);
                         this.fail(
-                            t!("controller.capture_failed", error = format!("{err:#}")).to_string(),
+                            &t!("controller.capture_failed", error = format!("{err:#}")),
                             cx,
                         );
                         this.retire_log_operation();
                         return;
                     }
                 };
-                match placed {
-                    Some(session) => {
+                if let Some(session) = placed {
+                    log::info!(
+                        target: "timing",
+                        "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms on main, overlays pre-placed at {:.1} ms)",
+                        ms(frozen),
+                        ms(pre_placed)
+                    );
+                    this.reveal_overlays(&session, frames, cx);
+                } else {
+                    let opening = Instant::now();
+                    if let Some(session) = this.open_overlays(intent, Some(frames), cx) {
+                        let opened = opening.elapsed();
+                        let activating = Instant::now();
+                        this.activate_overlays(&session, cx);
                         log::info!(
                             target: "timing",
-                            "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms on main, overlays pre-placed at {:.1} ms)",
+                            "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms), overlays opened in {:.1} ms, activated in {:.1} ms",
                             ms(frozen),
-                            ms(pre_placed)
+                            ms(opened),
+                            ms(activating.elapsed())
                         );
-                        this.reveal_overlays(&session, frames, cx)
-                    }
-                    None => {
-                        let opening = Instant::now();
-                        if let Some(session) = this.open_overlays(intent, Some(frames), cx) {
-                            let opened = opening.elapsed();
-                            let activating = Instant::now();
-                            this.activate_overlays(&session, cx);
-                            log::info!(
-                                target: "timing",
-                                "capture: {:.1} ms to a frozen frame (hdr {hdr_ms:.1} ms), overlays opened in {:.1} ms, activated in {:.1} ms",
-                                ms(frozen),
-                                ms(opened),
-                                ms(activating.elapsed())
-                            );
-                        }
                     }
                 }
             })
@@ -1585,7 +1602,7 @@ impl Controller {
         let displays = cx.displays();
         if displays.is_empty() {
             self.busy = None;
-            self.fail(t!("controller.overlay_failed").to_string(), cx);
+            self.fail(&t!("controller.overlay_failed"), cx);
             self.retire_log_operation();
             return None;
         }
@@ -1619,7 +1636,7 @@ impl Controller {
             session.update(cx, |session, cx| session.set_frames(frames, cx));
         }
         let subscription = cx.subscribe(&session, |this, _, command: &SessionCommand, cx| {
-            this.handle_command(*command, cx)
+            this.handle_command(*command, cx);
         });
 
         let mut overlays = Vec::with_capacity(displays.len());
@@ -1666,7 +1683,7 @@ impl Controller {
 
         if overlays.is_empty() {
             self.busy = None;
-            self.fail(t!("controller.overlay_failed").to_string(), cx);
+            self.fail(&t!("controller.overlay_failed"), cx);
             self.retire_log_operation();
             return None;
         }
@@ -1742,7 +1759,7 @@ impl Controller {
         if kept.is_empty() {
             self.close_selection(cx);
             self.finish_pending_close(cx);
-            self.fail(t!("controller.overlay_failed").to_string(), cx);
+            self.fail(&t!("controller.overlay_failed"), cx);
             self.retire_log_operation();
             return;
         }
@@ -1752,6 +1769,10 @@ impl Controller {
         cx.notify();
     }
 
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "lint baseline: shared export setup plus one arm per command; move the setup into a helper"
+    )]
     fn handle_command(&mut self, command: SessionCommand, cx: &mut Context<Self>) {
         let started = Instant::now();
         let Some(active) = self.selection.as_ref() else {
@@ -1781,7 +1802,7 @@ impl Controller {
                 }
                 Err(err) => {
                     self.fail(
-                        t!("controller.watermark_failed", error = format!("{err:#}")).to_string(),
+                        &t!("controller.watermark_failed", error = format!("{err:#}")),
                         cx,
                     );
                     return;
@@ -1880,7 +1901,7 @@ impl Controller {
             (SessionCommand::Copy, Some(captured)) => self.remember_and_copy(captured, cx),
             (SessionCommand::Save, Some(captured)) => {
                 self.remember(&captured, cx);
-                self.save_image(captured, cx)
+                self.save_image(captured, cx);
             }
             (SessionCommand::Pin, Some(captured)) => {
                 self.remember(&captured, cx);
@@ -1915,7 +1936,7 @@ impl Controller {
                     self.start_recording(target, format, cx);
                 }
             }
-            (_, None) => self.fail(t!("controller.selection_empty").to_string(), cx),
+            (_, None) => self.fail(&t!("controller.selection_empty"), cx),
         }
         // Copy/Save replace the capture owner with an Encoding owner. Cancel,
         // Pin, Recognize, and rejected commands explicitly release the capture
@@ -1974,7 +1995,7 @@ impl Controller {
     pub(crate) fn remember(&mut self, captured: &Captured, cx: &mut Context<Self>) {
         self.last_capture = Some(captured.clone());
         HistoryStore::global(cx).update(cx, |history, cx| {
-            history.add_image(captured.composition.clone(), captured.scale, None, cx)
+            history.add_image(captured.composition.clone(), captured.scale, None, cx);
         });
     }
 
@@ -2012,6 +2033,10 @@ impl Controller {
         self.recognize(captured, cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the deferred open nests in the task closures; move it into a method"
+    )]
     fn open_pin_async(
         &mut self,
         captured: Captured,
@@ -2043,7 +2068,7 @@ impl Controller {
                     }
                     Err(err) => {
                         this.finish_pending_close(cx);
-                        this.fail(t!("controller.pin_failed", error = err).to_string(), cx);
+                        this.fail(&t!("controller.pin_failed", error = err), cx);
                     }
                 }
             })
@@ -2067,7 +2092,7 @@ impl Controller {
         };
         match latest {
             Some((path, scale, hdr)) => pin::open_file_with_hdr(path, scale, hdr, cx),
-            None => self.fail(t!("controller.pin_nothing").to_string(), cx),
+            None => self.fail(&t!("controller.pin_nothing"), cx),
         }
     }
 
@@ -2075,6 +2100,10 @@ impl Controller {
         self.copy_image_inner(captured, None, cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the clipboard-file swap nests in the completion closures; move it into a method"
+    )]
     fn copy_image_inner(
         &mut self,
         captured: Captured,
@@ -2213,12 +2242,12 @@ impl Controller {
                             ms(writing.elapsed())
                         );
                         this.inform(
-                            t!("controller.copy_done", width = width, height = height).to_string(),
+                            &t!("controller.copy_done", width = width, height = height),
                             cx,
                         );
                     }
                     Err(err) => this.fail(
-                        t!("controller.copy_failed", error = format!("{err:#}")).to_string(),
+                        &t!("controller.copy_failed", error = format!("{err:#}")),
                         cx,
                     ),
                 }
@@ -2283,7 +2312,7 @@ impl Controller {
                     };
                     log::info!("save branch: {branch} hdr_available={hdr_available}");
                     let result = match (format, hdr_available) {
-                        (SaveFormat::Png, true) | (SaveFormat::Png, false) => {
+                        (SaveFormat::Png, true | false) => {
                             composition.write_png(&path).map_err(anyhow::Error::msg)
                         }
                         (SaveFormat::Jpg, _) => composition
@@ -2300,17 +2329,14 @@ impl Controller {
                             String::new()
                         }
                     );
-                    result.map(|_| path)
+                    result.map(|()| path)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 match saved {
-                    Ok(path) => this.inform(
-                        t!("controller.save_done", path = path.display()).to_string(),
-                        cx,
-                    ),
+                    Ok(path) => this.inform(&t!("controller.save_done", path = path.display()), cx),
                     Err(err) => this.fail(
-                        t!("controller.save_failed", error = format!("{err:#}")).to_string(),
+                        &t!("controller.save_failed", error = format!("{err:#}")),
                         cx,
                     ),
                 }
@@ -2371,7 +2397,7 @@ impl Controller {
                     .ok()
                     .map(|(_, blocks)| snapit_ocr::blocks_to_text(blocks));
                 HistoryStore::global(cx).update(cx, |history, cx| {
-                    history.add_image(composition, scale, text.clone(), cx)
+                    history.add_image(composition, scale, text.clone(), cx);
                 });
                 this.ocr = match result {
                     Ok((engine, _)) => {
@@ -2437,10 +2463,7 @@ impl Controller {
                 }
                 Err(err) => {
                     self.busy = None;
-                    self.fail(
-                        t!("controller.watermark_failed", error = err).to_string(),
-                        cx,
-                    );
+                    self.fail(&t!("controller.watermark_failed", error = err), cx);
                     return;
                 }
             }
@@ -2488,11 +2511,10 @@ impl Controller {
         let Some(overlay) = self.take_recording_overlay(display_id, cx) else {
             self.busy = None;
             self.fail(
-                t!(
+                &t!(
                     "controller.record_start_failed",
                     error = "overlay window is gone"
-                )
-                .to_string(),
+                ),
                 cx,
             );
             return;
@@ -2511,8 +2533,9 @@ impl Controller {
             dest,
             part: output.clone(),
             kept_windows,
+            encoding: false,
         });
-        self.open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
+        Self::open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
         let entered = overlay.window.update(cx, |_, window, cx| {
             overlay
@@ -2530,7 +2553,7 @@ impl Controller {
                             .as_ref()
                             .and_then(|active| active.start.clone())
                             .expect("current recording has a start token");
-                        this.spawn_recorder(
+                        Self::spawn_recorder(
                             recording_id,
                             (monitor_id, region),
                             options,
@@ -2545,10 +2568,7 @@ impl Controller {
         if entered.is_err() {
             self.busy = None;
             self.finish_recording_ui(cx);
-            self.fail(
-                t!("controller.record_start_failed", error = "overlay").to_string(),
-                cx,
-            );
+            self.fail(&t!("controller.record_start_failed", error = "overlay"), cx);
         }
     }
 
@@ -2584,7 +2604,6 @@ impl Controller {
     }
 
     fn spawn_recorder(
-        &mut self,
         recording_id: u64,
         (monitor_id, region): (u32, snapit_capture::Region),
         options: RecordOptions,
@@ -2596,7 +2615,7 @@ impl Controller {
             let path = output.clone();
             let recorder = cx
                 .background_spawn(async move {
-                    Recorder::start_with_cancel(monitor_id, region, options, output, start)
+                    Recorder::start_with_cancel(monitor_id, region, options, output, &start)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -2631,8 +2650,7 @@ impl Controller {
                         std::fs::remove_file(&path).ok();
                         this.finish_recording_ui(cx);
                         this.fail(
-                            t!("controller.record_start_failed", error = format!("{err:#}"))
-                                .to_string(),
+                            &t!("controller.record_start_failed", error = format!("{err:#}")),
                             cx,
                         );
                     }
@@ -2644,7 +2662,6 @@ impl Controller {
     }
 
     fn open_recording_bar(
-        &mut self,
         recording_id: u64,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
@@ -2724,8 +2741,7 @@ impl Controller {
                     {
                         this.cancel_recording(cx);
                         this.fail(
-                            t!("controller.record_start_failed", error = "recording bar")
-                                .to_string(),
+                            &t!("controller.record_start_failed", error = "recording bar"),
                             cx,
                         );
                     }
@@ -2787,7 +2803,7 @@ impl Controller {
         };
         // The encoder already owns the file and is about to publish it; there
         // is nothing left to cancel at that point.
-        if matches!(self.busy, Some(Busy::Encoding)) {
+        if active.encoding {
             return;
         }
         if let Some(start) = active.start.take() {
@@ -2805,7 +2821,7 @@ impl Controller {
                 log::warn!("failed to start the discard thread: {err:#}");
             }
         }
-        self.busy = None;
+        self.release_recording_busy();
         self.finish_recording_ui(cx);
         log::info!("recording discarded");
         self.resume_queued_capture(cx);
@@ -2825,12 +2841,16 @@ impl Controller {
         cx.notify();
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the history add nests in the completion closures; move it into a method"
+    )]
     pub fn stop_recording(&mut self, cx: &mut Context<Self>) {
         let Some(active) = self.recording.as_mut() else {
             return;
         };
         if active.recorder.is_none() {
-            if matches!(self.busy, Some(Busy::Encoding)) {
+            if active.encoding {
                 return;
             }
             // Still waiting for the platform recorder: cancel the start. The
@@ -2838,12 +2858,13 @@ impl Controller {
             if let Some(start) = active.start.take() {
                 start.cancel();
             }
-            self.busy = None;
+            self.release_recording_busy();
             self.finish_recording_ui(cx);
             self.resume_queued_capture(cx);
             return;
         }
         let recorder = active.recorder.take().expect("checked above");
+        active.encoding = true;
         let dest = active.dest.clone();
         let part = active.part.clone();
         let clicked = Instant::now();
@@ -2866,7 +2887,7 @@ impl Controller {
                     this.update(cx, |this, cx| {
                         this.finish_recording_ui(cx);
                         this.fail(
-                            t!("controller.record_stop_failed", error = err).to_string(),
+                            &t!("controller.record_stop_failed", error = err),
                             cx,
                         );
                     })
@@ -2888,7 +2909,7 @@ impl Controller {
                     this.update(cx, |this, cx| {
                         this.finish_recording_ui(cx);
                         this.fail(
-                            t!("controller.record_failed", error = format!("{err:#}")).to_string(),
+                            &t!("controller.record_failed", error = format!("{err:#}")),
                             cx,
                         );
                     })
@@ -2899,7 +2920,7 @@ impl Controller {
                     std::fs::remove_file(&part).ok();
                     this.update(cx, |this, cx| {
                         this.finish_recording_ui(cx);
-                        this.fail(t!("controller.record_thread_crashed").to_string(), cx);
+                        this.fail(&t!("controller.record_thread_crashed"), cx);
                     })
                     .ok();
                     return;
@@ -2968,36 +2989,32 @@ impl Controller {
                             ms(clicked.elapsed())
                         );
                         this.inform(
-                            t!(
+                            &t!(
                                 "controller.record_saved",
                                 format = format_label(summary.format),
                                 path = path.display(),
                                 frames = summary.frames,
                                 seconds = format!("{:.1}", summary.duration.as_secs_f32())
-                            )
-                            .to_string(),
+                            ),
                             cx,
                         );
                         match copied {
                             Ok(clipboard::FileCopy::File) => this.inform(
-                                t!(
+                                &t!(
                                     "controller.record_copied",
                                     format = format_label(summary.format)
-                                )
-                                .to_string(),
+                                ),
                                 cx,
                             ),
                             Ok(clipboard::FileCopy::PathText) => this.inform(
-                                t!(
+                                &t!(
                                     "controller.record_copied_path",
                                     format = format_label(summary.format)
-                                )
-                                .to_string(),
+                                ),
                                 cx,
                             ),
                             Err(err) => this.fail(
-                                t!("controller.record_copy_failed", error = format!("{err:#}"))
-                                    .to_string(),
+                                &t!("controller.record_copy_failed", error = format!("{err:#}")),
                                 cx,
                             ),
                         }
@@ -3016,12 +3033,11 @@ impl Controller {
                     Err(err) => {
                         this.finish_recording_ui(cx);
                         this.fail(
-                            t!(
+                            &t!(
                                 "controller.record_save_failed",
                                 format = format_label(summary.format),
                                 error = format!("{err:#}")
-                            )
-                            .to_string(),
+                            ),
                             cx,
                         );
                     }
@@ -3066,7 +3082,7 @@ impl Controller {
             });
         }
         if matches!(self.busy, Some(Busy::Encoding)) {
-            self.busy = None;
+            self.release_recording_busy();
         }
         self.retire_log_operation_after_update(cx);
         cx.notify();
@@ -3092,11 +3108,10 @@ impl Controller {
         let Some(overlay) = self.take_recording_overlay(display_id, cx) else {
             self.busy = None;
             self.fail(
-                t!(
+                &t!(
                     "controller.scroll_start_failed",
                     error = "overlay window is gone"
-                )
-                .to_string(),
+                ),
                 cx,
             );
             self.retire_log_operation();
@@ -3132,8 +3147,8 @@ impl Controller {
             last_warning: false,
         });
         self.sync_live_scroll_capture(cx);
-        self.open_scroll_bar(scroll_id, display_id, display_bounds, selection, None, cx);
-        self.open_scroll_preview(scroll_id, display_id, display_bounds, selection, cx);
+        Self::open_scroll_bar(scroll_id, display_id, display_bounds, selection, None, cx);
+        Self::open_scroll_preview(scroll_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
         let entered = overlay_handle.update(cx, |_, window, cx| {
             overlay_view.update(cx, |view, cx| view.enter_recording(selection, window, cx));
@@ -3149,7 +3164,7 @@ impl Controller {
                             .as_ref()
                             .and_then(|active| active.start.clone())
                             .expect("current scroll capture has a start token");
-                        this.spawn_scroll(scroll_id, (monitor_id, region), options, start, cx);
+                        Self::spawn_scroll(scroll_id, (monitor_id, region), options, start, cx);
                     }
                 });
             });
@@ -3157,16 +3172,12 @@ impl Controller {
         if entered.is_err() {
             self.busy = None;
             self.finish_scroll_ui(true, cx);
-            self.fail(
-                t!("controller.scroll_start_failed", error = "overlay").to_string(),
-                cx,
-            );
+            self.fail(&t!("controller.scroll_start_failed", error = "overlay"), cx);
             self.retire_log_operation();
         }
     }
 
     fn spawn_scroll(
-        &mut self,
         scroll_id: u64,
         (monitor_id, region): (u32, snapit_capture::Region),
         options: ScrollOptions,
@@ -3176,7 +3187,7 @@ impl Controller {
         cx.spawn(async move |this, cx| {
             let session = cx
                 .background_spawn(async move {
-                    ScrollSession::start_with_cancel(monitor_id, region, options, start)
+                    ScrollSession::start_with_cancel(monitor_id, region, options, &start)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -3209,8 +3220,7 @@ impl Controller {
                     Err(err) => {
                         this.finish_scroll_ui(true, cx);
                         this.fail(
-                            t!("controller.scroll_start_failed", error = format!("{err:#}"))
-                                .to_string(),
+                            &t!("controller.scroll_start_failed", error = format!("{err:#}")),
                             cx,
                         );
                         this.retire_log_operation();
@@ -3222,6 +3232,10 @@ impl Controller {
         .detach();
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the tick body nests in the timer task and update closures; move it into a method"
+    )]
     fn tick_scroll(scroll_id: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
@@ -3290,10 +3304,7 @@ impl Controller {
                             .clone()
                             .unwrap_or_else(|| "scroll capture failed".to_string());
                         this.cancel_scroll(cx);
-                        this.fail(
-                            t!("controller.scroll_failed", error = error).to_string(),
-                            cx,
-                        );
+                        this.fail(&t!("controller.scroll_failed", error = error), cx);
                         this.retire_log_operation();
                         return false;
                     }
@@ -3308,7 +3319,6 @@ impl Controller {
     }
 
     fn open_scroll_bar(
-        &mut self,
         scroll_id: u64,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
@@ -3325,7 +3335,7 @@ impl Controller {
             let max_y = (display_bounds.origin.y + display_bounds.size.height
                 - px(crate::scroll_bar::SCROLL_BAR_EXPANDED_HEIGHT))
             .max(min_y);
-            bar.origin = gpui_kit::point(
+            bar.origin = point(
                 saved.origin.x.max(min_x).min(max_x),
                 saved.origin.y.max(min_y).min(max_y),
             );
@@ -3358,7 +3368,7 @@ impl Controller {
                     if this.scroll.as_ref().is_some_and(|a| a.id == scroll_id) {
                         this.cancel_scroll(cx);
                         this.fail(
-                            t!("controller.scroll_start_failed", error = "scroll bar").to_string(),
+                            &t!("controller.scroll_start_failed", error = "scroll bar"),
                             cx,
                         );
                     }
@@ -3381,7 +3391,6 @@ impl Controller {
     }
 
     fn open_scroll_preview(
-        &mut self,
         scroll_id: u64,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
@@ -3472,10 +3481,10 @@ impl Controller {
                 log::warn!("auto-scroll requested without accessibility permission");
                 permissions::request(Permission::Accessibility);
                 self.open_panel(Panel::Permissions, cx);
-                self.inform(t!("scroll.accessibility_needed").to_string(), cx);
+                self.inform(&t!("scroll.accessibility_needed"), cx);
             }
             Err(err) => {
-                self.fail(format!("{err}"), cx);
+                self.fail(&format!("{err}"), cx);
             }
         }
     }
@@ -3511,10 +3520,10 @@ impl Controller {
                 log::warn!("auto-scroll requested without accessibility permission");
                 permissions::request(Permission::Accessibility);
                 self.open_panel(Panel::Permissions, cx);
-                self.inform(t!("scroll.accessibility_needed").to_string(), cx);
+                self.inform(&t!("scroll.accessibility_needed"), cx);
             }
             Err(err) => {
-                self.fail(format!("{err}"), cx);
+                self.fail(&format!("{err}"), cx);
             }
         }
     }
@@ -3533,7 +3542,7 @@ impl Controller {
         };
         active.saved_bar_bounds = Some(Bounds::new(
             active.display_bounds.origin + local,
-            gpui_kit::size(
+            size(
                 px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
                 px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
             ),
@@ -3551,7 +3560,7 @@ impl Controller {
             let display_bounds = active.display_bounds;
             let selection = active.selection;
             if active.preview.is_none() {
-                self.open_scroll_preview(id, display_id, display_bounds, selection, cx);
+                Self::open_scroll_preview(id, display_id, display_bounds, selection, cx);
             }
         } else if let Some(handle) = active.preview.take() {
             cx.defer(move |cx| {
@@ -3600,6 +3609,10 @@ impl Controller {
         self.resume_queued_capture(cx);
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "lint baseline: the finish action nests in the completion closures; move it into a method"
+    )]
     pub fn finish_scroll(&mut self, action: ScrollFinishAction, cx: &mut Context<Self>) {
         let Some(active) = self.scroll.as_mut() else {
             return;
@@ -3641,8 +3654,7 @@ impl Controller {
                         }
                         self.finish_scroll_ui(true, cx);
                         self.fail(
-                            t!("controller.watermark_failed", error = format!("{err:#}"))
-                                .to_string(),
+                            &t!("controller.watermark_failed", error = format!("{err:#}")),
                             cx,
                         );
                         self.retire_log_operation();
@@ -3737,11 +3749,11 @@ impl Controller {
                         }
                     }
                     Ok(None) => {
-                        this.fail(t!("controller.scroll_empty").to_string(), cx);
+                        this.fail(&t!("controller.scroll_empty"), cx);
                     }
                     Err(err) => {
                         this.fail(
-                            t!("controller.scroll_failed", error = format!("{err:#}")).to_string(),
+                            &t!("controller.scroll_failed", error = format!("{err:#}")),
                             cx,
                         );
                     }
@@ -3783,7 +3795,10 @@ impl Controller {
         cx.notify();
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the image editor's inputs, passed on unchanged"
+    )]
     fn open_image_editor(
         &mut self,
         image: ImageSource,
@@ -3825,7 +3840,10 @@ impl Controller {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the image editor's inputs, passed on unchanged"
+    )]
     fn open_image_editor_inner(
         &mut self,
         image: ImageSource,
@@ -3862,11 +3880,10 @@ impl Controller {
             Err(err) => {
                 log::error!("failed to open scroll editor: {err:#}");
                 self.fail(
-                    t!(
+                    &t!(
                         "controller.scroll_failed",
                         error = format!("editor: {err:#}")
-                    )
-                    .to_string(),
+                    ),
                     cx,
                 );
             }
@@ -3875,7 +3892,7 @@ impl Controller {
 
     pub fn open_watermark_editor(
         &mut self,
-        target: snapit_store::WatermarkTarget,
+        target: WatermarkTarget,
         template_id: Option<String>,
         initial_preset: snapit_store::WatermarkPreset,
         display_id: Option<gpui_kit::DisplayId>,
@@ -3963,7 +3980,7 @@ impl Controller {
         let live: Vec<_> = cx
             .windows()
             .iter()
-            .map(|window| window.window_id())
+            .map(AnyWindowHandle::window_id)
             .collect();
         let slot = &mut self.panels[Panel::Settings as usize];
         if slot
@@ -4002,7 +4019,7 @@ impl Controller {
         let live: Vec<_> = cx
             .windows()
             .iter()
-            .map(|window| window.window_id())
+            .map(AnyWindowHandle::window_id)
             .collect();
         let slot = &mut self.panels[panel as usize];
         if slot
@@ -4074,12 +4091,16 @@ impl Controller {
         });
     }
 
-    pub(crate) fn inform(&mut self, text: String, cx: &mut Context<Self>) {
+    #[expect(
+        clippy::unused_self,
+        reason = "the counterpart of `fail`, which needs `self`; callers use both the same way"
+    )]
+    pub(crate) fn inform(&mut self, text: &str, cx: &mut Context<Self>) {
         log::info!("{text}");
         cx.notify();
     }
 
-    pub(crate) fn fail(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn fail(&mut self, text: &str, cx: &mut Context<Self>) {
         log::error!("{text}");
         // Never chain a queued follow-up action onto a failed capture.
         self.queued_capture = None;
@@ -4098,9 +4119,9 @@ async fn await_path<E>(
         Ok(Err(err)) => {
             this.update(cx, |this, cx| {
                 this.fail(
-                    t!("controller.save_dialog_failed", error = format!("{err:#}")).to_string(),
+                    &t!("controller.save_dialog_failed", error = format!("{err:#}")),
                     cx,
-                )
+                );
             })
             .ok();
             None
@@ -4295,8 +4316,7 @@ fn recording_paths(cx: &App, format: RecordFormat) -> (PathBuf, PathBuf) {
 fn default_save_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+        .map_or_else(std::env::temp_dir, PathBuf::from);
     ["Pictures", "Desktop"]
         .iter()
         .map(|dir| home.join(dir))
@@ -4444,7 +4464,7 @@ mod tests {
     #[test]
     fn upward_stitching_moves_annotations_in_logical_coordinates_once() {
         let mut annotations = Layer::default();
-        annotations.set_tool(crate::annotate::Tool::Line);
+        annotations.set_tool(annotate::Tool::Line);
         annotations.pointer_down(10.0, 10.0);
         annotations.pointer_move(30.0, 10.0);
         annotations.pointer_up();
@@ -4499,7 +4519,7 @@ mod tests {
     #[test]
     fn reset_ignores_stale_content_shifts_before_the_new_origin() {
         let mut annotations = Layer::default();
-        annotations.set_tool(crate::annotate::Tool::Line);
+        annotations.set_tool(annotate::Tool::Line);
         annotations.pointer_down(10.0, 10.0);
         annotations.pointer_move(30.0, 10.0);
         annotations.pointer_up();
@@ -4605,6 +4625,64 @@ mod tests {
 
         assert!(!controller.finish_busy(capture));
         assert_eq!(controller.busy, Some(Busy::Capturing));
+    }
+
+    fn test_recording(encoding: bool) -> ActiveRecording {
+        ActiveRecording {
+            id: 1,
+            recorder: None,
+            start: None,
+            bar: None,
+            frame: None,
+            started: true,
+            format: RecordFormat::Mp4,
+            dest: PathBuf::from("SnapIt.mp4"),
+            part: PathBuf::from("SnapIt.mp4.part"),
+            kept_windows: Vec::new(),
+            encoding,
+        }
+    }
+
+    #[test]
+    fn a_save_from_a_pin_during_a_recording_keeps_stop_and_cancel_available() {
+        let mut controller = Controller {
+            recording: Some(test_recording(false)),
+            ..Controller::default()
+        };
+        // The pin's save panel stays open while the recording runs.
+        let save = controller.begin_busy(Busy::Encoding);
+        assert!(!controller.is_encoding_recording());
+        assert!(controller.finish_busy(save));
+    }
+
+    #[test]
+    fn a_copy_that_ends_while_a_recording_encodes_keeps_the_recording_encoding() {
+        let mut controller = Controller {
+            recording: Some(test_recording(true)),
+            busy: Some(Busy::Encoding), // set by stop_recording, no owner
+            ..Controller::default()
+        };
+        let copy = controller.begin_busy(Busy::Encoding);
+        assert!(controller.finish_busy(copy));
+        assert!(controller.is_encoding_recording());
+    }
+
+    #[test]
+    fn a_recording_releases_only_its_own_busy_phase() {
+        let mut controller = Controller {
+            recording: Some(test_recording(true)),
+            busy: Some(Busy::Encoding), // set by stop_recording, no owner
+            ..Controller::default()
+        };
+        controller.release_recording_busy();
+        assert_eq!(controller.busy, None);
+
+        // A Save from a pin is still open when the recording finishes.
+        let save = controller.begin_busy(Busy::Encoding);
+        controller.release_recording_busy();
+        assert_eq!(controller.busy, Some(Busy::Encoding));
+        assert!(controller.finish_busy(save));
+        assert_eq!(controller.busy, None);
     }
 
     #[test]

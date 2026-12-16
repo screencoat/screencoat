@@ -303,9 +303,8 @@ impl AnnotationTool {
     pub fn default_style(self) -> AnnotationStyle {
         let (color, size) = match self {
             Self::Rect | Self::Arrow | Self::Line | Self::Pen => (0xEF4444, 4),
-            Self::Mosaic => (0xEF4444, 12),
+            Self::Mosaic | Self::Step => (0xEF4444, 12),
             Self::Text => (0xEF4444, 16),
-            Self::Step => (0xEF4444, 12),
             // Marker yellow, wide enough to cover a line of text.
             Self::Highlighter => (0xFACC15, 18),
             Self::Laser => (0xEF4444, 6),
@@ -457,6 +456,10 @@ mod hex_color {
     /// every other setting in the file.
     pub const INVALID: u32 = u32::MAX;
 
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's serialize_with passes the field by reference"
+    )]
     pub fn serialize<S: Serializer>(color: &u32, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&format!("#{:06X}", color & 0x00FF_FFFF))
     }
@@ -469,7 +472,7 @@ mod hex_color {
 
     struct Color;
 
-    impl<'de> Visitor<'de> for Color {
+    impl Visitor<'_> for Color {
         type Value = u32;
 
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -497,7 +500,7 @@ mod hex_color {
         /// TOML hands over integers as `i64`; keep the same rule.
         fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<u32, E> {
             match u32::try_from(value) {
-                Ok(value) => self.visit_u64(value as u64),
+                Ok(value) => self.visit_u64(u64::from(value)),
                 Err(_) => Ok(INVALID),
             }
         }
@@ -954,14 +957,6 @@ impl WatermarkConfig {
         self.selected_template_id(target).is_some()
     }
 
-    fn selection(&self, target: WatermarkTarget) -> &Option<String> {
-        match target {
-            WatermarkTarget::Screenshot => &self.screenshots_template,
-            WatermarkTarget::Animation => &self.animations_template,
-            WatermarkTarget::Video => &self.videos_template,
-        }
-    }
-
     fn selection_mut(&mut self, target: WatermarkTarget) -> &mut Option<String> {
         match target {
             WatermarkTarget::Screenshot => &mut self.screenshots_template,
@@ -971,7 +966,11 @@ impl WatermarkConfig {
     }
 
     pub fn selected_template_id(&self, target: WatermarkTarget) -> Option<&str> {
-        self.selection(target).as_deref()
+        match target {
+            WatermarkTarget::Screenshot => self.screenshots_template.as_deref(),
+            WatermarkTarget::Animation => self.animations_template.as_deref(),
+            WatermarkTarget::Video => self.videos_template.as_deref(),
+        }
     }
 
     pub fn template(&self, target: WatermarkTarget) -> Option<&WatermarkTemplate> {
@@ -1062,8 +1061,8 @@ impl WatermarkConfig {
         }
     }
 
-    pub fn rename_template(&mut self, id: &str, name: String) -> bool {
-        let normalized = normalize_template_name(&name);
+    pub fn rename_template(&mut self, id: &str, name: &str) -> bool {
+        let normalized = normalize_template_name(name);
         if normalized.is_empty() || self.template_name_exists(&normalized, Some(id)) {
             return false;
         }
@@ -1106,7 +1105,7 @@ impl WatermarkConfig {
     pub fn save_template_design(
         &mut self,
         id: Option<String>,
-        fallback_name: String,
+        fallback_name: &str,
         mut design: WatermarkPreset,
     ) -> String {
         design.normalize_element_origins();
@@ -1118,7 +1117,7 @@ impl WatermarkConfig {
             }
             return existing_id;
         }
-        let name = self.unique_template_name(&fallback_name);
+        let name = self.unique_template_name(fallback_name);
         self.save_template(None, name, design)
     }
 
@@ -1127,7 +1126,7 @@ impl WatermarkConfig {
             return false;
         }
         for target in WatermarkTarget::ALL {
-            if self.selection(target).as_deref() == Some(id) {
+            if self.selected_template_id(target) == Some(id) {
                 *self.selection_mut(target) = None;
             }
         }
@@ -1146,8 +1145,7 @@ impl WatermarkConfig {
         }
         for target in WatermarkTarget::ALL {
             let stale = self
-                .selection(target)
-                .as_ref()
+                .selected_template_id(target)
                 .is_some_and(|id| !self.templates.contains_key(id));
             if stale {
                 *self.selection_mut(target) = None;
@@ -1244,16 +1242,20 @@ impl Config {
     }
 }
 
-/// Settings bound to their file. Every successful update is written back.
+/// Settings bound to their file. Every successful update is written back,
+/// except in a detached store.
 #[derive(Debug)]
 pub struct ConfigStore {
     path: PathBuf,
     config: Config,
+    /// False for a detached store, which never writes its file.
+    persist: bool,
 }
 
 impl ConfigStore {
-    /// Load `path`, creating it with defaults on first run. An unreadable file is
-    /// moved aside to `*.bak` and replaced with defaults.
+    /// Load `path`, creating it with defaults on first run. A file that does not
+    /// parse is moved aside to `*.bak` and replaced with defaults; a file that
+    /// cannot be read is an error.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let (config, drop_legacy_keys) = match std::fs::read_to_string(&path) {
@@ -1277,7 +1279,11 @@ impl ConfigStore {
                 return Err(err).with_context(|| format!("failed to read {}", path.display()));
             }
         };
-        let store = Self { path, config };
+        let store = Self {
+            path,
+            config,
+            persist: true,
+        };
         if drop_legacy_keys {
             log::info!("rewriting {} without legacy settings", store.path.display());
             store.save()?;
@@ -1287,11 +1293,13 @@ impl ConfigStore {
         Ok(store)
     }
 
-    /// In-memory settings when the config file cannot be used.
+    /// In-memory settings when the config file cannot be used. Updates change
+    /// only the memory, so the file at `path` is never replaced.
     pub fn detached(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
             config: Config::default(),
+            persist: false,
         }
     }
 
@@ -1311,17 +1319,20 @@ impl ConfigStore {
         if next == self.config {
             return Ok(false);
         }
-        Self::save_config(&self.path, &next)?;
+        self.write(&next)?;
         self.config = next;
         Ok(true)
     }
 
     pub fn save(&self) -> Result<()> {
-        Self::save_config(&self.path, &self.config)
+        self.write(&self.config)
     }
 
-    fn save_config(path: &Path, config: &Config) -> Result<()> {
-        write_atomic(path, config.to_toml()?.as_bytes())
+    fn write(&self, config: &Config) -> Result<()> {
+        if !self.persist {
+            return Ok(());
+        }
+        write_atomic(&self.path, config.to_toml()?.as_bytes())
     }
 }
 
@@ -1399,6 +1410,30 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(store.config(), &before);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), disk_before);
+    }
+
+    #[test]
+    fn a_detached_store_changes_memory_and_never_writes_the_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // UTF-16 text makes `read_to_string` fail with InvalidData.
+        let original: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("[general]\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        std::fs::write(&path, &original).unwrap();
+        assert!(ConfigStore::open(&path).is_err());
+
+        let mut store = ConfigStore::detached(&path);
+        let changed = store
+            .update(|config| config.general.theme = ThemePreference::Dark)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(store.config().general.theme, ThemePreference::Dark);
+        assert!(
+            std::fs::read(&path).unwrap() == original,
+            "config.toml was replaced"
+        );
     }
 
     #[test]
@@ -2032,8 +2067,8 @@ screenshot = \"Alt+Shift+Q\"
         template.preset.tile_spacing_x = 200.0;
         template.preset.tile_spacing_y = 140.0;
 
-        assert!(watermark.rename_template(WatermarkConfig::DEFAULT_TEMPLATE_ID, "Primary".into()));
-        assert!(!watermark.rename_template(WatermarkConfig::DEFAULT_TEMPLATE_ID, "  ".into()));
+        assert!(watermark.rename_template(WatermarkConfig::DEFAULT_TEMPLATE_ID, "Primary"));
+        assert!(!watermark.rename_template(WatermarkConfig::DEFAULT_TEMPLATE_ID, "  "));
 
         let design = WatermarkPreset {
             elements: vec![
@@ -2058,7 +2093,7 @@ screenshot = \"Alt+Shift+Q\"
 
         let saved_id = watermark.save_template_design(
             Some(WatermarkConfig::DEFAULT_TEMPLATE_ID.into()),
-            "Ignored".into(),
+            "Ignored",
             design,
         );
         assert_eq!(saved_id, WatermarkConfig::DEFAULT_TEMPLATE_ID);
@@ -2258,7 +2293,7 @@ screenshot = \"Alt+Shift+Q\"
         // Second name sharing the 64-char prefix must be recognized as duplicate.
         assert!(watermark.template_name_exists(&long_b, None));
         let id_b = watermark.save_template(None, "Other".into(), WatermarkPreset::default());
-        assert!(!watermark.rename_template(&id_b, long_b));
+        assert!(!watermark.rename_template(&id_b, &long_b));
 
         // Generating a unique name from a full-length 64-char name stays within 64 chars
         // and remains distinct after sanitize().

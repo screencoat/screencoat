@@ -1,4 +1,4 @@
-//! Text recognition for SnapIt.
+//! Text recognition for `SnapIt`.
 //!
 //! [`OcrEngine`] is the backend seam. [`default_engine`] picks the best backend
 //! available on this platform: Apple Vision on macOS, Windows.Media.Ocr on
@@ -301,7 +301,7 @@ pub fn engine_with(options: &OcrOptions) -> Result<Box<dyn OcrEngine>> {
     #[cfg(not(target_os = "macos"))]
     {
         #[cfg(windows)]
-        match WindowsOcrEngine::with_languages(options.languages.clone()) {
+        match WindowsOcrEngine::with_languages(&options.languages) {
             Ok(engine) => return Ok(Box::new(engine)),
             Err(err) => {
                 log::warn!("Windows.Media.Ocr unavailable ({err}); falling back to ocrs");

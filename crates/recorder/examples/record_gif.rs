@@ -1,5 +1,10 @@
 //! Record the top-left 400x300 (monitor units) of the primary monitor for N seconds:
 //! `cargo run -p snapit-recorder --example record_gif -- out.gif 3`
+#![expect(
+    unused_crate_dependencies,
+    reason = "an example links every dependency of its package"
+)]
+#![expect(clippy::print_stdout, reason = "an example prints its result")]
 
 use std::time::Duration;
 

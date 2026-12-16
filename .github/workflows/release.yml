@@ -62,7 +62,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit }}
           submodules: recursive
@@ -102,7 +102,7 @@ jobs:
           scripts/bundle-macos.sh --target "$ARCH-apple-darwin" --out dist
           scripts/package-macos.sh --app dist/SnapIt.app --out out --name "SnapIt-$VERSION-macos-$ARCH"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-${{ matrix.arch }}
           # Do not upload the unpacked SnapIt.app directory as a release asset.
@@ -130,7 +130,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit }}
           submodules: recursive
@@ -179,7 +179,7 @@ jobs:
             --target "$TARGET" \
             --out dist/windows --setup-out out
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-${{ matrix.arch }}
           path: out/*.exe
@@ -208,7 +208,7 @@ jobs:
       group: release-publish-${{ github.run_id }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit }}
 
@@ -230,7 +230,7 @@ jobs:
       group: release-publish-${{ github.run_id }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit }}
 

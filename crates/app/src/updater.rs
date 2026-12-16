@@ -8,6 +8,13 @@
 //! Windows installs the `-setup.exe` over the running app and restarts, macOS
 //! saves the disk image and leaves the installation to them. Pre-releases are
 //! checked too, so a beta build can see the next beta.
+#![cfg_attr(
+    target_os = "windows",
+    expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "lint baseline: these unsafe blocks predate the rule; new ones need a // SAFETY: comment"
+    )
+)]
 
 use std::collections::HashMap;
 use std::fmt;
@@ -24,9 +31,9 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 use anyhow::Context as _;
 use anyhow::Result;
-use gpui_kit::{App, Global};
 #[cfg(target_os = "macos")]
 use gpui_kit::PathPromptOptions;
+use gpui_kit::{App, Global};
 use rust_i18n::t;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -41,7 +48,7 @@ const CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(60);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(30);
 const MAX_MANIFEST_BYTES: u64 = 1 << 20;
 const MAX_NOTES_CHARS: usize = 4000;
 #[cfg(target_os = "windows")]
@@ -429,12 +436,12 @@ pub(crate) fn needs_confirm(current: &str, target: &str) -> bool {
 }
 
 /// The release in `manifest` when it is newer than `current`.
-fn evaluate(manifest: Manifest, current: &str, key: &str) -> Option<Release> {
+fn evaluate(manifest: &Manifest, current: &str, key: &str) -> Option<Release> {
     if !is_newer(&manifest.version, current) {
         return None;
     }
     Some(Release {
-        asset: update_asset(&manifest, key),
+        asset: update_asset(manifest, key),
         version: manifest.version.trim().trim_start_matches('v').to_string(),
         notes: truncate_notes(manifest.notes.trim(), MAX_NOTES_CHARS),
     })
@@ -580,7 +587,7 @@ mod http {
         let stderr = child.stderr.take().expect("piped stderr");
         let child = Arc::new(Mutex::new(Some(child)));
         if cancel.is_cancelled()
-            && let Some(child) = child.lock().unwrap().as_mut()
+            && let Some(child) = child.lock().expect("a new mutex is not poisoned").as_mut()
         {
             let _ = child.kill();
         }
@@ -619,7 +626,12 @@ mod http {
             let mut stderr = String::new();
             let _ = self.stderr.read_to_string(&mut stderr);
             self.cancel.check()?;
-            let mut child = self.child.lock().unwrap().take().expect("curl child");
+            let mut child = self
+                .child
+                .lock()
+                .expect("no code panics while it holds the curl child lock")
+                .take()
+                .expect("curl child");
             let status = child.wait()?;
             self.cancel.check()?;
             if status.success() {
@@ -715,6 +727,10 @@ impl fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+#[expect(
+    clippy::format_collect,
+    reason = "formats a 32-byte digest; the one-line form is clearer than a write! loop"
+)]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -950,7 +966,10 @@ struct Downloaded {
 
 /// Put `new` in place of the binary `exe`, which may be running. On Windows
 /// the running exe cannot be overwritten but can be renamed out of the way.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(
+    all(target_os = "macos", not(test)),
+    expect(dead_code, reason = "macOS hands the disk image to the user instead")
+)]
 fn replace_binary(new: &Path, exe: &Path) -> Result<()> {
     let staged = with_suffix(exe, ".new");
     let _ = fs::remove_file(&staged);
@@ -1128,6 +1147,10 @@ fn install_from_setup(
 /// for the app to exit, run the installer elevated, and start the app again. An
 /// ordinary launch returns immediately.
 #[cfg(target_os = "windows")]
+#[expect(
+    clippy::print_stderr,
+    reason = "the helper process exits before main installs the logger"
+)]
 pub fn run_update_installer_helper() {
     match installer_args(std::env::args_os()) {
         InstallerArgs::Normal => {}
@@ -1187,7 +1210,7 @@ pub fn run_update_installer_helper() {
             if let Err(err) = start_command(&exe).spawn() {
                 eprintln!("update helper: restart failed: {err}");
             }
-            std::process::exit(if installed.is_ok() { 0 } else { 1 });
+            std::process::exit(i32::from(installed.is_err()));
         }
     }
 }
@@ -1235,14 +1258,14 @@ fn run_elevated_process(
                 let hr = CoInitializeEx(ptr::null(), COINIT_APARTMENTTHREADED as u32);
                 let com = hr >= 0;
                 let mut info: SHELLEXECUTEINFOW = mem::zeroed();
-                info.cbSize = mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+                info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
                 info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
                 info.lpVerb = verb.as_ptr();
                 info.lpFile = file.as_ptr();
                 info.lpParameters = params.as_ptr();
                 info.nShow = SW_HIDE;
 
-                if ShellExecuteExW(&mut info) == 0 {
+                if ShellExecuteExW(&raw mut info) == 0 {
                     let err = GetLastError();
                     if com {
                         CoUninitialize();
@@ -1267,7 +1290,7 @@ fn run_elevated_process(
                 let wait = WaitForSingleObject(process, INFINITE);
                 let mut code = 0u32;
                 let exit_known =
-                    wait == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code) != 0;
+                    wait == WAIT_OBJECT_0 && GetExitCodeProcess(process, &raw mut code) != 0;
                 CloseHandle(process);
                 if com {
                     CoUninitialize();
@@ -1361,13 +1384,11 @@ fn work_dir(version: &str) -> Result<PathBuf> {
     loop {
         let nonce = NEXT_NONCE.fetch_add(1, Ordering::Relaxed);
         match create_work_dir_in(&base, version, std::process::id(), nonce) {
+            // The name is taken: the loop tries the next nonce.
             Err(err)
                 if err
                     .downcast_ref::<std::io::Error>()
-                    .is_some_and(|err| err.kind() == std::io::ErrorKind::AlreadyExists) =>
-            {
-                continue;
-            }
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::AlreadyExists) => {}
             result => return result,
         }
     }
@@ -1452,7 +1473,7 @@ fn process_alive(pid: u32) -> Option<bool> {
             .then_some(false);
         }
         let mut code = 0;
-        let known = GetExitCodeProcess(process, &mut code) != 0;
+        let known = GetExitCodeProcess(process, &raw mut code) != 0;
         CloseHandle(process);
         known.then_some(code == STILL_ACTIVE as u32)
     }
@@ -1543,7 +1564,10 @@ pub(crate) enum Phase {
     /// Downloaded and verified, waiting for the user's click.
     Ready,
     /// Windows only: the installer helper is running.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(
+        target_os = "macos",
+        expect(dead_code, reason = "only Windows runs an installer helper")
+    )]
     Installing,
     Failed(String),
 }
@@ -1602,6 +1626,30 @@ impl UpdateState {
                 .as_ref()
                 .is_some_and(|job| job.id == id && matches!(job.phase, Phase::Downloading))
     }
+
+    /// Stop a running download, or forget a finished or failed update. An
+    /// installing job stays. Only the job's scratch directory is deleted: a
+    /// macOS disk image stays in the folder the user chose.
+    fn dismiss_job(&mut self) {
+        if let Some(job) = self.job.as_ref()
+            && matches!(job.phase, Phase::Downloading)
+        {
+            // Kill curl first, then remove the job immediately so `busy()` is
+            // released even if a platform is slow to reap the child process.
+            job.cancel.cancel();
+        }
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| matches!(job.phase, Phase::Installing))
+        {
+            return;
+        }
+        // A Windows package lives inside `work`.
+        if let Some(work) = self.job.take().and_then(|job| job.work) {
+            let _ = fs::remove_dir_all(work);
+        }
+    }
 }
 
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
@@ -1620,7 +1668,7 @@ fn now() -> i64 {
 
 fn open_panel(cx: &mut App) {
     Controller::global(cx).update(cx, |controller, cx| {
-        controller.open_panel(Panel::Update, cx)
+        controller.open_panel(Panel::Update, cx);
     });
 }
 
@@ -1693,7 +1741,7 @@ pub fn check(manual: bool, cx: &mut App) {
             let found = match result {
                 Ok((source, manifest)) => {
                     cx.global_mut::<UpdateState>().source = Some(source);
-                    evaluate(manifest, CURRENT_VERSION, &platform_key())
+                    evaluate(&manifest, CURRENT_VERSION, &platform_key())
                 }
                 Err(err) => {
                     log::warn!("update check failed: {err:#}");
@@ -1731,42 +1779,19 @@ pub fn check(manual: bool, cx: &mut App) {
     .detach();
 }
 
-/// Stop a running download, or forget a finished/failed update and its package.
+/// Stop a running download, or forget a finished or failed update.
 pub fn dismiss_job(cx: &mut App) {
-    let state = cx.global_mut::<UpdateState>();
-    if let Some(job) = state.job.as_ref()
-        && matches!(job.phase, Phase::Downloading)
-    {
-        // Kill curl first, then remove the job immediately so `busy()` is
-        // released even if a platform is slow to reap the child process.
-        job.cancel.cancel();
-    }
-    if state
-        .job
-        .as_ref()
-        .is_some_and(|job| matches!(job.phase, Phase::Installing))
-    {
-        cx.refresh_windows();
-        return;
-    }
-    if let Some(job) = state.job.take() {
-        if let Some(archive) = job.archive {
-            let _ = fs::remove_file(archive);
-        }
-        if let Some(work) = job.work {
-            let _ = fs::remove_dir_all(work);
-        }
-    }
+    cx.global_mut::<UpdateState>().dismiss_job();
     cx.refresh_windows();
 }
 
 fn set_phase(id: u64, phase: Phase, cx: &mut App) -> bool {
     let changed = if let Some(job) = &mut cx.global_mut::<UpdateState>().job {
-        if job.id != id {
-            false
-        } else {
+        if job.id == id {
             job.phase = phase;
             true
+        } else {
+            false
         }
     } else {
         false
@@ -1777,7 +1802,7 @@ fn set_phase(id: u64, phase: Phase, cx: &mut App) -> bool {
     changed
 }
 
-fn fail(id: u64, err: anyhow::Error, cx: &mut App) {
+fn fail(id: u64, err: &anyhow::Error, cx: &mut App) {
     if err.is::<Cancelled>() {
         if cx
             .global::<UpdateState>()
@@ -1790,7 +1815,7 @@ fn fail(id: u64, err: anyhow::Error, cx: &mut App) {
         }
         return;
     }
-    set_phase(id, Phase::Failed(error_text(&err)), cx);
+    set_phase(id, Phase::Failed(error_text(err)), cx);
 }
 
 pub fn start_update(cx: &mut App) {
@@ -1815,7 +1840,7 @@ pub fn start_update(cx: &mut App) {
         cx.spawn(async move |cx| {
             let directory = match picked.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Ok(None)) | Ok(Err(_)) | Err(_) => None,
+                Ok(Ok(None) | Err(_)) | Err(_) => None,
             };
             cx.update(|cx| {
                 cx.global_mut::<UpdateState>().choosing_directory = false;
@@ -1833,6 +1858,13 @@ pub fn start_update(cx: &mut App) {
     start_download(&release, None, cx);
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(
+        clippy::used_underscore_binding,
+        reason = "only macOS reads `_directory`; the underscore avoids unused_variables elsewhere"
+    )
+)]
 fn start_download(release: &Release, _directory: Option<PathBuf>, cx: &mut App) {
     let Some(asset) = release.asset.clone() else {
         return;
@@ -1864,7 +1896,7 @@ fn start_download(release: &Release, _directory: Option<PathBuf>, cx: &mut App) 
     cx.spawn(async move |cx| {
         while !poll_finished.load(Ordering::Relaxed) {
             cx.background_executor().timer(PROGRESS_INTERVAL).await;
-            cx.update(|cx| cx.refresh_windows());
+            cx.update(App::refresh_windows);
         }
     })
     .detach();
@@ -1937,7 +1969,7 @@ fn start_download(release: &Release, _directory: Option<PathBuf>, cx: &mut App) 
         finished.store(true, Ordering::Relaxed);
         cx.update(|cx| match fetched {
             Ok(downloaded) => publish_download(id, &cancel, downloaded, cx),
-            Err(err) => fail(id, err, cx),
+            Err(err) => fail(id, &err, cx),
         });
     })
     .detach();
@@ -1959,7 +1991,7 @@ fn publish_download(id: u64, cancel: &http::CancelToken, downloaded: Downloaded,
         if let Some(work) = downloaded.work {
             let _ = fs::remove_dir_all(work);
         }
-        fail(id, err, cx);
+        fail(id, &err, cx);
         return;
     }
     // Re-check immediately before Ready. This update runs on the UI thread,
@@ -2020,7 +2052,7 @@ pub fn install_ready(cx: &mut App) {
             .await;
         cx.update(|cx| match installed {
             Ok(relaunch) => restart(id, relaunch, cx),
-            Err(err) => fail(id, err, cx),
+            Err(err) => fail(id, &err, cx),
         });
     })
     .detach();
@@ -2147,7 +2179,7 @@ mod tests {
         assert_eq!(select_asset(&manifest, "windows-aarch64"), None);
 
         let release =
-            evaluate(parse_manifest(MANIFEST).unwrap(), "0.2.9", "macos-aarch64").unwrap();
+            evaluate(&parse_manifest(MANIFEST).unwrap(), "0.2.9", "macos-aarch64").unwrap();
         assert_eq!(
             (release.version.as_str(), release.notes.as_str()),
             ("0.3.0", "Fixes\n- a bug")
@@ -2155,7 +2187,7 @@ mod tests {
         assert!(release.asset.is_some());
         assert!(
             evaluate(
-                parse_manifest(MANIFEST).unwrap(),
+                &parse_manifest(MANIFEST).unwrap(),
                 "0.2.9",
                 "freebsd-aarch64"
             )
@@ -2163,7 +2195,7 @@ mod tests {
             .asset
             .is_none()
         );
-        assert!(evaluate(parse_manifest(MANIFEST).unwrap(), "0.3.0", "macos-aarch64").is_none());
+        assert!(evaluate(&parse_manifest(MANIFEST).unwrap(), "0.3.0", "macos-aarch64").is_none());
 
         assert!(parse_manifest(r#"{"version": "next"}"#).is_err());
         assert!(parse_manifest("<html>").is_err());
@@ -2323,7 +2355,10 @@ mod tests {
             parse_repo("https://github.com/a-b/c.d.git/"),
             Some("a-b/c.d".into())
         );
-        assert_eq!(parse_repo("jarven97/snapit"), Some("jarven97/snapit".into()));
+        assert_eq!(
+            parse_repo("jarven97/snapit"),
+            Some("jarven97/snapit".into())
+        );
         assert_eq!(parse_repo("https://gitlab.com/a/b"), None);
         assert_eq!(parse_repo("https://github.com/a/b/tree/main"), None);
         assert_eq!(parse_repo(""), None);
@@ -2420,11 +2455,11 @@ mod tests {
     /// cargo test simulate_update -- --ignored`
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore]
+    #[ignore = "manual: needs a local release server, see the doc comment"]
     fn simulate_update() {
         let url = std::env::var("SNAPIT_TEST_MANIFEST_URL").unwrap();
         let release = evaluate(
-            fetch_manifest(&url).unwrap(),
+            &fetch_manifest(&url).unwrap(),
             &std::env::var("SNAPIT_TEST_CURRENT").unwrap_or_else(|_| "0.0.1".to_string()),
             &platform_key(),
         )
@@ -2498,6 +2533,55 @@ mod tests {
         state.job = None;
         assert!(!state.busy());
         assert!(!state.can_publish_ready(1, &cancel));
+    }
+
+    fn ready_state(archive: PathBuf, work: Option<PathBuf>) -> UpdateState {
+        let mut job = test_job(1, http::CancelToken::default());
+        job.phase = Phase::Ready;
+        job.archive = Some(archive);
+        job.work = work;
+        UpdateState {
+            job: Some(job),
+            ..UpdateState::default()
+        }
+    }
+
+    fn dismiss_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "snapit-updater-dismiss-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn later_keeps_a_ready_disk_image_in_the_folder_the_user_chose() {
+        // macOS: the package is the published .dmg and the job has no scratch directory.
+        let folder = dismiss_test_dir("folder");
+        let package = folder.join("SnapIt-9.9.9-macos-aarch64.dmg");
+        fs::write(&package, b"dmg").unwrap();
+        let mut state = ready_state(package.clone(), None);
+        state.dismiss_job();
+        assert!(state.job.is_none());
+        assert!(package.exists(), "Later deleted the user's disk image");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn later_removes_the_scratch_directory_of_a_ready_install() {
+        // Windows: the package lives inside the job's scratch directory.
+        let work = dismiss_test_dir("work");
+        let package = work.join("SnapIt-9.9.9-windows-x86_64-setup.exe");
+        fs::write(&package, b"setup").unwrap();
+        let mut state = ready_state(package, Some(work.clone()));
+        state.dismiss_job();
+        assert!(state.job.is_none());
+        assert!(!work.exists());
     }
 
     #[test]
