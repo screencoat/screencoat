@@ -1,0 +1,10 @@
+# Thresholds and exemptions for the lints set in [workspace.lints] (Cargo.toml).
+
+# Tests may unwrap and print.
+allow-unwrap-in-tests = true
+allow-print-in-tests = true
+
+disallowed-methods = [
+    { path = "gif::Frame::from_rgba_speed", reason = "AGENTS.md: GIF encoding is palette + LUT + dirty rectangles" },
+    { path = "gif::Frame::from_rgba", reason = "AGENTS.md: GIF encoding is palette + LUT + dirty rectangles" },
+]

@@ -42,6 +42,21 @@ png = "0.18"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rust-i18n = "4.2"
 
+# Lint levels for every member (`[lints] workspace = true`). Thresholds and
+# exemptions are in clippy.toml. scripts/check.sh and CI turn warnings into
+# errors.
+[workspace.lints.rust]
+trivial_numeric_casts = "warn"
+unused_lifetimes = "warn"
+
+[workspace.lints.clippy]
+cargo = { level = "warn", priority = -1 }
+# gpui-kit and xcap bring duplicate versions that this project does not control.
+multiple_crate_versions = "allow"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 # UI paint code is too slow for interactive debugging at -O0.
 [profile.dev]
 opt-level = 1

@@ -64,3 +64,6 @@ raw-window-handle = "0.6"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3.2", features = ["NSGeometry"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGWindow"] }
+
+[lints]
+workspace = true
