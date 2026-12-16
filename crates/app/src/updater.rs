@@ -580,7 +580,7 @@ mod http {
         let stderr = child.stderr.take().expect("piped stderr");
         let child = Arc::new(Mutex::new(Some(child)));
         if cancel.is_cancelled()
-            && let Some(child) = child.lock().unwrap().as_mut()
+            && let Some(child) = child.lock().expect("a new mutex is not poisoned").as_mut()
         {
             let _ = child.kill();
         }
@@ -619,7 +619,12 @@ mod http {
             let mut stderr = String::new();
             let _ = self.stderr.read_to_string(&mut stderr);
             self.cancel.check()?;
-            let mut child = self.child.lock().unwrap().take().expect("curl child");
+            let mut child = self
+                .child
+                .lock()
+                .expect("no code panics while it holds the curl child lock")
+                .take()
+                .expect("curl child");
             let status = child.wait()?;
             self.cancel.check()?;
             if status.success() {

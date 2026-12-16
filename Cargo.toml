@@ -73,6 +73,7 @@ many_single_char_names = "allow"
 unreadable_literal = "allow"
 # Length alone is not complexity; cognitive_complexity and excessive_nesting cover that.
 too_many_lines = "allow"
+unwrap_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"

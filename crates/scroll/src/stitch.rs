@@ -3499,7 +3499,8 @@ fn estimate_shift(
             });
 
             if cand0_sharp {
-                let (best_dy, best_score) = cand0_fine.unwrap();
+                let (best_dy, best_score) =
+                    cand0_fine.expect("cand0_sharp is true only for a refined candidate");
                 let best_eff = best_score.effective_mad();
                 let mut conflict = false;
                 for &(other_c, other_coarse) in &narrow_cands[1..] {
@@ -3635,7 +3636,7 @@ fn estimate_shift(
                     let cost_b = s_b.effective_mad() + ((*dy_b - prev_dy).abs() as f32) * 0.004;
                     cost_a.total_cmp(&cost_b)
                 })
-                .unwrap();
+                .expect("near_ties has more than one entry");
             return Ok(chosen.0);
         }
 

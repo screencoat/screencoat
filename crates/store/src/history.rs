@@ -348,7 +348,10 @@ struct Reservation {
 
 impl Reservation {
     fn path(&self) -> PathBuf {
-        self.original_path.as_ref().unwrap().clone()
+        self.original_path
+            .as_ref()
+            .expect("reserve_with_base sets the original path")
+            .clone()
     }
 }
 

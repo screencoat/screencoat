@@ -125,7 +125,7 @@ pub fn opacity(age: Duration) -> f32 {
     } else if age >= LASER_LIFETIME {
         0.0
     } else {
-        1.0 - age.checked_sub(LASER_HOLD).unwrap().as_secs_f32() / LASER_FADE.as_secs_f32()
+        1.0 - age.saturating_sub(LASER_HOLD).as_secs_f32() / LASER_FADE.as_secs_f32()
     }
 }
 
