@@ -315,9 +315,10 @@ impl FrameProfile {
             return self.row_vert_grad[y];
         }
         let span = fine_x.len();
-        let prev_row =
-            &self.fine_luma[(y - 1) * self.fine_w + fine_x.start..(y - 1) * self.fine_w + fine_x.end];
-        let curr_row = &self.fine_luma[y * self.fine_w + fine_x.start..y * self.fine_w + fine_x.end];
+        let prev_row = &self.fine_luma
+            [(y - 1) * self.fine_w + fine_x.start..(y - 1) * self.fine_w + fine_x.end];
+        let curr_row =
+            &self.fine_luma[y * self.fine_w + fine_x.start..y * self.fine_w + fine_x.end];
         let sum: u32 = prev_row
             .iter()
             .zip(curr_row)
@@ -338,7 +339,8 @@ impl FrameProfile {
             if span <= 1 {
                 false
             } else {
-                let row = &self.fine_luma[y * self.fine_w + fine_x.start..y * self.fine_w + fine_x.end];
+                let row =
+                    &self.fine_luma[y * self.fine_w + fine_x.start..y * self.fine_w + fine_x.end];
                 let mut grad_sum = 0u32;
                 let mut edge_cols = 0u32;
                 for pair in row.windows(2) {
@@ -947,129 +949,13 @@ impl Stitcher {
         let prefer_prev = prev_offset > active_h as i32 / 2
             || committed_expected_dy.is_some_and(|dy| dy.abs() > active_h as i32 * 75 / 100);
 
-        let (base_y, shift) = if prefer_prev {
-            let prev_match = self.prev.as_ref().zip(prev_weights.as_ref()).map(|(prev, weights)| {
-                (
-                    prev.y,
-                    estimate_shift(
-                        &prev.profile,
-                        &curr,
-                        search_top,
-                        search_bottom,
-                        &fine_x,
-                        self.last_dy,
-                        weights,
-                    ),
-                )
-            });
-            match prev_match {
-                Some((prev_y, Ok(dy))) => {
-                    if let Some((prev_profile, prev_image)) =
-                        self.prev.as_ref().map(|p| (p.profile.clone(), p.image.clone()))
-                        && let Err(error) = self.commit_frame(prev_profile, &prev_image, prev_y)
-                    {
-                        return FeedOutcome::Failed(format!("{error:#}"));
-                    }
-                    (prev_y, dy)
-                }
-                Some((_, Err(prev_warn))) => {
-                    let committed_match = self.committed.as_ref().zip(committed_weights.as_ref()).map(
-                        |(anchor, weights)| {
-                            (
-                                anchor.y,
-                                estimate_shift(
-                                    &anchor.profile,
-                                    &curr,
-                                    search_top,
-                                    search_bottom,
-                                    &fine_x,
-                                    committed_expected_dy,
-                                    weights,
-                                ),
-                            )
-                        },
-                    );
-                    match committed_match {
-                        Some((anchor_y, Ok(dy))) => (anchor_y, dy),
-                        Some((_, Err(committed_warn))) => {
-                            let warning = if prev_warn == ScrollWarning::LowTexture
-                                && committed_warn == ScrollWarning::LowTexture
-                            {
-                                ScrollWarning::LowTexture
-                            } else {
-                                ScrollWarning::TooFast
-                            };
-                            log::debug!("scroll match warning: {warning:?}");
-                            return FeedOutcome::Warning(warning);
-                        }
-                        None => return FeedOutcome::Warning(prev_warn),
-                    }
-                }
-                None => unreachable!(),
-            }
-        } else {
-            // Try matching against committed anchor first (zero drift); if out of
-            // overlap range, match against previous frame and commit previous first.
-            let committed_match =
-                self.committed
-                    .as_ref()
-                    .zip(committed_weights.as_ref())
-                    .map(|(anchor, weights)| {
-                        let match_res = estimate_shift(
-                            &anchor.profile,
-                            &curr,
-                            search_top,
-                            search_bottom,
-                            &fine_x,
-                            committed_expected_dy,
-                            weights,
-                        );
-                        (anchor.y, match_res)
-                    });
-
-            match committed_match {
-                Some((anchor_y, Ok(dy))) => {
-                    let reverses_direction = self.last_dy.is_some_and(|prev_dy| {
-                        prev_dy != 0
-                            && self.prev.as_ref().is_some_and(|prev| {
-                                let step = (anchor_y + dy) - prev.y;
-                                step != 0 && step.signum() != prev_dy.signum()
-                            })
-                    });
-                    if reverses_direction
-                        && let Some((prev_y, Ok(p_dy))) =
-                            self.prev.as_ref().zip(prev_weights.as_ref()).map(|(prev, weights)| {
-                                (
-                                    prev.y,
-                                    estimate_shift(
-                                        &prev.profile,
-                                        &curr,
-                                        search_top,
-                                        search_bottom,
-                                        &fine_x,
-                                        self.last_dy,
-                                        weights,
-                                    ),
-                                )
-                            })
-                        && self
-                            .last_dy
-                            .is_some_and(|prev_dy| p_dy != 0 && p_dy.signum() == prev_dy.signum())
-                    {
-                        if let Some((prev_profile, prev_image)) =
-                            self.prev.as_ref().map(|p| (p.profile.clone(), p.image.clone()))
-                            && let Err(error) = self.commit_frame(prev_profile, &prev_image, prev_y)
-                        {
-                            return FeedOutcome::Failed(format!("{error:#}"));
-                        }
-                        (prev_y, p_dy)
-                    } else {
-                        (anchor_y, dy)
-                    }
-                }
-                Some((_, Err(committed_warn))) => {
-                    let prev_match =
-                        self.prev.as_ref().zip(prev_weights.as_ref()).map(|(prev, weights)| {
+        let (base_y, shift) =
+            if prefer_prev {
+                let prev_match =
+                    self.prev
+                        .as_ref()
+                        .zip(prev_weights.as_ref())
+                        .map(|(prev, weights)| {
                             (
                                 prev.y,
                                 estimate_shift(
@@ -1083,34 +969,166 @@ impl Stitcher {
                                 ),
                             )
                         });
-                    match prev_match {
-                        Some((prev_y, Ok(dy))) => {
-                            if let Some((prev_profile, prev_image)) =
-                                self.prev.as_ref().map(|p| (p.profile.clone(), p.image.clone()))
+                match prev_match {
+                    Some((prev_y, Ok(dy))) => {
+                        if let Some((prev_profile, prev_image)) = self
+                            .prev
+                            .as_ref()
+                            .map(|p| (p.profile.clone(), p.image.clone()))
+                            && let Err(error) = self.commit_frame(prev_profile, &prev_image, prev_y)
+                        {
+                            return FeedOutcome::Failed(format!("{error:#}"));
+                        }
+                        (prev_y, dy)
+                    }
+                    Some((_, Err(prev_warn))) => {
+                        let committed_match =
+                            self.committed.as_ref().zip(committed_weights.as_ref()).map(
+                                |(anchor, weights)| {
+                                    (
+                                        anchor.y,
+                                        estimate_shift(
+                                            &anchor.profile,
+                                            &curr,
+                                            search_top,
+                                            search_bottom,
+                                            &fine_x,
+                                            committed_expected_dy,
+                                            weights,
+                                        ),
+                                    )
+                                },
+                            );
+                        match committed_match {
+                            Some((anchor_y, Ok(dy))) => (anchor_y, dy),
+                            Some((_, Err(committed_warn))) => {
+                                let warning = if prev_warn == ScrollWarning::LowTexture
+                                    && committed_warn == ScrollWarning::LowTexture
+                                {
+                                    ScrollWarning::LowTexture
+                                } else {
+                                    ScrollWarning::TooFast
+                                };
+                                log::debug!("scroll match warning: {warning:?}");
+                                return FeedOutcome::Warning(warning);
+                            }
+                            None => return FeedOutcome::Warning(prev_warn),
+                        }
+                    }
+                    None => unreachable!(),
+                }
+            } else {
+                // Try matching against committed anchor first (zero drift); if out of
+                // overlap range, match against previous frame and commit previous first.
+                let committed_match = self.committed.as_ref().zip(committed_weights.as_ref()).map(
+                    |(anchor, weights)| {
+                        let match_res = estimate_shift(
+                            &anchor.profile,
+                            &curr,
+                            search_top,
+                            search_bottom,
+                            &fine_x,
+                            committed_expected_dy,
+                            weights,
+                        );
+                        (anchor.y, match_res)
+                    },
+                );
+
+                match committed_match {
+                    Some((anchor_y, Ok(dy))) => {
+                        let reverses_direction = self.last_dy.is_some_and(|prev_dy| {
+                            prev_dy != 0
+                                && self.prev.as_ref().is_some_and(|prev| {
+                                    let step = (anchor_y + dy) - prev.y;
+                                    step != 0 && step.signum() != prev_dy.signum()
+                                })
+                        });
+                        if reverses_direction
+                            && let Some((prev_y, Ok(p_dy))) =
+                                self.prev.as_ref().zip(prev_weights.as_ref()).map(
+                                    |(prev, weights)| {
+                                        (
+                                            prev.y,
+                                            estimate_shift(
+                                                &prev.profile,
+                                                &curr,
+                                                search_top,
+                                                search_bottom,
+                                                &fine_x,
+                                                self.last_dy,
+                                                weights,
+                                            ),
+                                        )
+                                    },
+                                )
+                            && self.last_dy.is_some_and(|prev_dy| {
+                                p_dy != 0 && p_dy.signum() == prev_dy.signum()
+                            })
+                        {
+                            if let Some((prev_profile, prev_image)) = self
+                                .prev
+                                .as_ref()
+                                .map(|p| (p.profile.clone(), p.image.clone()))
                                 && let Err(error) =
                                     self.commit_frame(prev_profile, &prev_image, prev_y)
                             {
                                 return FeedOutcome::Failed(format!("{error:#}"));
                             }
-                            (prev_y, dy)
+                            (prev_y, p_dy)
+                        } else {
+                            (anchor_y, dy)
                         }
-                        Some((_, Err(prev_warn))) => {
-                            let warning = if prev_warn == ScrollWarning::LowTexture
-                                && committed_warn == ScrollWarning::LowTexture
-                            {
-                                ScrollWarning::LowTexture
-                            } else {
-                                ScrollWarning::TooFast
-                            };
-                            log::debug!("scroll match warning: {warning:?}");
-                            return FeedOutcome::Warning(warning);
-                        }
-                        None => return FeedOutcome::Warning(committed_warn),
                     }
+                    Some((_, Err(committed_warn))) => {
+                        let prev_match =
+                            self.prev
+                                .as_ref()
+                                .zip(prev_weights.as_ref())
+                                .map(|(prev, weights)| {
+                                    (
+                                        prev.y,
+                                        estimate_shift(
+                                            &prev.profile,
+                                            &curr,
+                                            search_top,
+                                            search_bottom,
+                                            &fine_x,
+                                            self.last_dy,
+                                            weights,
+                                        ),
+                                    )
+                                });
+                        match prev_match {
+                            Some((prev_y, Ok(dy))) => {
+                                if let Some((prev_profile, prev_image)) = self
+                                    .prev
+                                    .as_ref()
+                                    .map(|p| (p.profile.clone(), p.image.clone()))
+                                    && let Err(error) =
+                                        self.commit_frame(prev_profile, &prev_image, prev_y)
+                                {
+                                    return FeedOutcome::Failed(format!("{error:#}"));
+                                }
+                                (prev_y, dy)
+                            }
+                            Some((_, Err(prev_warn))) => {
+                                let warning = if prev_warn == ScrollWarning::LowTexture
+                                    && committed_warn == ScrollWarning::LowTexture
+                                {
+                                    ScrollWarning::LowTexture
+                                } else {
+                                    ScrollWarning::TooFast
+                                };
+                                log::debug!("scroll match warning: {warning:?}");
+                                return FeedOutcome::Warning(warning);
+                            }
+                            None => return FeedOutcome::Warning(committed_warn),
+                        }
+                    }
+                    None => unreachable!(),
                 }
-                None => unreachable!(),
-            }
-        };
+            };
 
         if shift == 0 {
             self.prev = Some(PendingAnchor::new(curr, image, base_y));
@@ -1274,7 +1292,11 @@ impl Stitcher {
         Ok(Some(output))
     }
 
-    fn initialize(&mut self, first_image: Arc<PooledImage>, first: Arc<FrameProfile>) -> Result<()> {
+    fn initialize(
+        &mut self,
+        first_image: Arc<PooledImage>,
+        first: Arc<FrameProfile>,
+    ) -> Result<()> {
         self.width = first.width;
         self.frame_height = first.height;
         self.frames = 1;
@@ -1714,9 +1736,8 @@ impl Stitcher {
                 && !proven_static(fx)
                 && (col_init_diff(fx) > 5.0 || col_init_moved_rows[fx] * 100 >= sampled_rows * 10)
         };
-        let confirmed_moving = |fx: usize| {
-            prev_moving[fx] || init_moving(fx) || self.col_moved_hits[fx] >= 2
-        };
+        let confirmed_moving =
+            |fx: usize| prev_moving[fx] || init_moving(fx) || self.col_moved_hits[fx] >= 2;
         let strongly_moving = |fx: usize| {
             col_diff(fx) > 8.0
                 || col_moved_rows[fx] * 100 >= sampled_rows * 15
@@ -1861,22 +1882,15 @@ impl Stitcher {
             let x_hi = (cur_boundary + prev.fine_step * 2)
                 .min(self.width as usize - min_sidebar_px as usize);
             let static_boundary = (prev.fine_origin_x
-                + (fine_w.saturating_sub(right_static_end_fine) + 1).min(fine_w)
-                    * prev.fine_step)
+                + (fine_w.saturating_sub(right_static_end_fine) + 1).min(fine_w) * prev.fine_step)
                 .max(self.width as usize - max_side_px);
             let x_lo = static_boundary
                 .min(cur_boundary)
                 .max(self.width as usize - max_side_px)
                 .max(cur_boundary.saturating_sub(max_extend));
             if x_lo < x_hi
-                && let Some(snapped) = snap_sidebar_to_divider(
-                    curr_image,
-                    search_top,
-                    search_bottom,
-                    x_lo,
-                    x_hi,
-                    true,
-                )
+                && let Some(snapped) =
+                    snap_sidebar_to_divider(curr_image, search_top, search_bottom, x_lo, x_hi, true)
             {
                 cand_right = self
                     .width
@@ -1903,9 +1917,7 @@ impl Stitcher {
         }
         if self.fixed_right > 0 && cand_right == 0 {
             let boundary_x = self.width.saturating_sub(self.fixed_right) as usize;
-            let start_fx = boundary_x
-                .saturating_sub(prev.fine_origin_x)
-                / prev.fine_step.max(1);
+            let start_fx = boundary_x.saturating_sub(prev.fine_origin_x) / prev.fine_step.max(1);
             let start_fx = start_fx.min(fine_w);
             let existing_right_fine = fine_w.saturating_sub(start_fx);
             if existing_right_fine >= 3 {
@@ -2209,12 +2221,7 @@ impl Stitcher {
     }
 
     /// Splice `frame` whose active top lands at virtual `y` into `below`/`above`.
-    fn commit_frame(
-        &mut self,
-        frame: Arc<FrameProfile>,
-        image: &RgbaImage,
-        y: i32,
-    ) -> Result<()> {
+    fn commit_frame(&mut self, frame: Arc<FrameProfile>, image: &RgbaImage, y: i32) -> Result<()> {
         let active_top = self.fixed_top;
         let active_bottom = self.frame_height - self.fixed_bottom;
         let active_h = active_bottom.saturating_sub(active_top);
@@ -2530,8 +2537,9 @@ impl Stitcher {
                                 .min(old.source_rows - 1);
                         if old_src_y == source_y {
                             let src_off = cand_dy as usize * prev_stride;
-                            dst_slice
-                                .copy_from_slice(&old.image.as_raw()[src_off..src_off + prev_stride]);
+                            dst_slice.copy_from_slice(
+                                &old.image.as_raw()[src_off..src_off + prev_stride],
+                            );
                             copied = true;
                             break;
                         }
@@ -2917,7 +2925,11 @@ fn snap_sidebar_to_divider(
         rs.sort_unstable();
         gs.sort_unstable();
         bs.sort_unstable();
-        let med = [rs[SAMPLE_ROWS / 2], gs[SAMPLE_ROWS / 2], bs[SAMPLE_ROWS / 2]];
+        let med = [
+            rs[SAMPLE_ROWS / 2],
+            gs[SAMPLE_ROWS / 2],
+            bs[SAMPLE_ROWS / 2],
+        ];
         let mut uniform = 0usize;
         for &y in &ys {
             let p = y as usize * stride + x * 4;
@@ -3106,12 +3118,13 @@ impl BandWeights {
             for y in 0..h {
                 let row = &profile.fine_luma[y * profile.fine_w + fx0..y * profile.fine_w + fx1];
                 if span > 1 {
-                    let grad_sum: u32 = row.windows(2).map(|p| u32::from(p[1].abs_diff(p[0]))).sum();
+                    let grad_sum: u32 =
+                        row.windows(2).map(|p| u32::from(p[1].abs_diff(p[0]))).sum();
                     row_grad[y] = grad_sum as f32 / (span - 1) as f32;
                 }
                 if y > 0 {
-                    let prev_row =
-                        &profile.fine_luma[(y - 1) * profile.fine_w + fx0..(y - 1) * profile.fine_w + fx1];
+                    let prev_row = &profile.fine_luma
+                        [(y - 1) * profile.fine_w + fx0..(y - 1) * profile.fine_w + fx1];
                     let vert_sum: u32 = prev_row
                         .iter()
                         .zip(row)
@@ -3124,11 +3137,7 @@ impl BandWeights {
 
         let row_match_weight: Vec<f32> = (0..h)
             .map(|y| {
-                let vg = row_vert_grad[y].max(if y + 1 < h {
-                    row_vert_grad[y + 1]
-                } else {
-                    0.0
-                });
+                let vg = row_vert_grad[y].max(if y + 1 < h { row_vert_grad[y + 1] } else { 0.0 });
                 row_grad[y].min(vg)
             })
             .collect();
@@ -3176,10 +3185,10 @@ fn eval_coarse_shift(
         let py = y as usize;
         let cy = (y - c_dy) as usize;
         let w = weights.coarse_weight[py].max(0.25);
-        let p_row =
-            &prev.coarse_luma[py * prev.coarse_w + coarse_x.start..py * prev.coarse_w + coarse_x.end];
-        let c_row =
-            &curr.coarse_luma[cy * curr.coarse_w + coarse_x.start..cy * curr.coarse_w + coarse_x.end];
+        let p_row = &prev.coarse_luma
+            [py * prev.coarse_w + coarse_x.start..py * prev.coarse_w + coarse_x.end];
+        let c_row = &curr.coarse_luma
+            [cy * curr.coarse_w + coarse_x.start..cy * curr.coarse_w + coarse_x.end];
         let err: u32 = p_row
             .iter()
             .zip(c_row)
@@ -3472,15 +3481,8 @@ fn estimate_shift(
         let half_win = (c_pred.abs() / 3).clamp(16, 48);
         let win_lo = (c_pred - half_win).max(-c_max);
         let win_hi = (c_pred + half_win).min(c_max);
-        let narrow_coarse = coarse_band_scores(
-            prev,
-            curr,
-            c_top,
-            c_bot,
-            win_lo,
-            win_hi,
-            prev_weights,
-        );
+        let narrow_coarse =
+            coarse_band_scores(prev, curr, c_top, c_bot, win_lo, win_hi, prev_weights);
         let narrow_cands = coarse_minima(&narrow_coarse, 5);
         if let Some(&(cand0_c, cand0_coarse_score)) = narrow_cands.first() {
             let cand0_fine = fine_search.refine_one(cand0_c);
@@ -4444,14 +4446,20 @@ mod tests {
         stitcher.below_rows = 252;
         stitcher.header_rows = raw_rows(&prev_img, 0, 48).to_vec();
 
-        stitcher.update_fixed_margins(&prev, &curr, &curr_img).unwrap();
+        stitcher
+            .update_fixed_margins(&prev, &curr, &curr_img)
+            .unwrap();
         assert_eq!(stitcher.cand_top_votes, Some((0, 1)));
         assert_eq!(stitcher.fixed_margins(), (48, 0));
         for _ in 1..MARGIN_CHANGE_VOTES - 1 {
-            stitcher.update_fixed_margins(&prev, &curr, &curr_img).unwrap();
+            stitcher
+                .update_fixed_margins(&prev, &curr, &curr_img)
+                .unwrap();
             assert_eq!(stitcher.fixed_margins(), (48, 0));
         }
-        stitcher.update_fixed_margins(&prev, &curr, &curr_img).unwrap();
+        stitcher
+            .update_fixed_margins(&prev, &curr, &curr_img)
+            .unwrap();
 
         assert_eq!(stitcher.cand_top_votes, Some((0, MARGIN_CHANGE_VOTES)));
         assert_eq!(stitcher.fixed_margins(), (0, 0));
@@ -5049,7 +5057,11 @@ mod tests {
                     let mut p = left_bg;
                     if x == left_w - 1 {
                         p = divider;
-                    } else if y % 32 >= 8 && y % 32 < 20 && (16..left_w - 18).contains(&x) && x % 8 < 5 {
+                    } else if y % 32 >= 8
+                        && y % 32 < 20
+                        && (16..left_w - 18).contains(&x)
+                        && x % 8 < 5
+                    {
                         let item = y / 32;
                         p = image::Rgba([140 + ((item * 17) % 80) as u8, 175, 210, 255]);
                     }
@@ -5060,7 +5072,11 @@ mod tests {
                     let mut p = right_bg;
                     if x == r0 {
                         p = divider;
-                    } else if y % 40 >= 10 && y % 40 < 22 && (r0 + 16..width - 20).contains(&x) && x % 7 < 4 {
+                    } else if y % 40 >= 10
+                        && y % 40 < 22
+                        && (r0 + 16..width - 20).contains(&x)
+                        && x % 7 < 4
+                    {
                         let item = y / 40;
                         p = image::Rgba([170, 150 + ((item * 29) % 80) as u8, 200, 255]);
                     }
@@ -5111,7 +5127,11 @@ mod tests {
                     let mut p = right_bg;
                     if x == r0 {
                         p = divider;
-                    } else if y % 48 >= 14 && y % 48 < 26 && (r0 + 10..width - 10).contains(&x) && x % 7 < 4 {
+                    } else if y % 48 >= 14
+                        && y % 48 < 26
+                        && (r0 + 10..width - 10).contains(&x)
+                        && x % 7 < 4
+                    {
                         let item = y / 48;
                         p = image::Rgba([180, 160 + ((item * 19) % 70) as u8, 210, 255]);
                     }
@@ -5213,7 +5233,9 @@ mod tests {
         let mut stitcher = Stitcher::new(StitchConfig::default());
         // Include steady scrolls and a large 83% active-height jump (375 / 452 = 83%).
         for scroll_y in [0u32, 80, 160, 250, 625, 850, 1100, 1450, 1800, 2148] {
-            let outcome = stitcher.feed(viewport_frame(&doc, scroll_y, view_h, sticky_top, 0, true, false));
+            let outcome = stitcher.feed(viewport_frame(
+                &doc, scroll_y, view_h, sticky_top, 0, true, false,
+            ));
             match outcome {
                 FeedOutcome::Initial => {}
                 FeedOutcome::Moved { dy } | FeedOutcome::Stitched { dy, .. } => {
@@ -5460,7 +5482,8 @@ mod tests {
 
         // Next 2 scrolling frames have transient cursor hover across the right sidebar, then 12 clean scrolling frames.
         for (idx, scroll_y) in (80..=1880).step_by(120).enumerate() {
-            let mut frame = viewport_frame(&center_doc, scroll_y as u32, view_h, 0, 0, false, false);
+            let mut frame =
+                viewport_frame(&center_doc, scroll_y as u32, view_h, 0, 0, false, false);
             let hover = (idx < 2).then_some(140 + (idx as u32) * 60);
             draw_right(&mut frame, 1, hover);
             let _ = stitcher.feed(frame);
@@ -5492,7 +5515,8 @@ mod tests {
 
         let mut stitcher = Stitcher::new(StitchConfig::default().with_scale(2.0));
         for (idx, scroll_y) in (0..=1800).step_by(150).enumerate() {
-            let mut frame = viewport_frame(&center_doc, scroll_y as u32, view_h, 0, 0, false, false);
+            let mut frame =
+                viewport_frame(&center_doc, scroll_y as u32, view_h, 0, 0, false, false);
             let r0 = width - right_w;
             for y in 0..view_h {
                 for x in r0..width {
@@ -5648,7 +5672,8 @@ mod tests {
         let span = subrange.len();
         let mut expected_vg = vec![0.0_f32; view_h as usize];
         for (y, slot) in expected_vg.iter_mut().enumerate() {
-            let row = &prev.fine_luma[y * prev.fine_w + subrange.start..y * prev.fine_w + subrange.end];
+            let row =
+                &prev.fine_luma[y * prev.fine_w + subrange.start..y * prev.fine_w + subrange.end];
             let expected_hg = if span > 1 {
                 row.windows(2)
                     .map(|p| f32::from(p[1].abs_diff(p[0])))
@@ -5735,16 +5760,8 @@ mod tests {
         let fine_x = curr.fine_x_range(0, 0);
         let prev_weights = BandWeights::new(&prev, &fine_x);
 
-        let dy = estimate_shift(
-            &prev,
-            &curr,
-            0,
-            view_h,
-            &fine_x,
-            Some(100),
-            &prev_weights,
-        )
-        .expect("normal-range match should win over tiny-overlap extreme jump");
+        let dy = estimate_shift(&prev, &curr, 0, view_h, &fine_x, Some(100), &prev_weights)
+            .expect("normal-range match should win over tiny-overlap extreme jump");
         assert_eq!(dy, 100);
     }
 
@@ -5825,10 +5842,7 @@ mod tests {
         let weak0 = Arc::downgrade(&img0);
         let ptr0 = img0.as_raw().as_ptr();
         let len0 = img0.as_raw().len();
-        assert_eq!(
-            stitcher.feed_shared(img0, false),
-            FeedOutcome::Initial
-        );
+        assert_eq!(stitcher.feed_shared(img0, false), FeedOutcome::Initial);
         // After initialization, stitcher.prev holds the only strong ref.
         assert_eq!(weak0.strong_count(), 1);
 

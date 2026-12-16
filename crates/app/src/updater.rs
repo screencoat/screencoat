@@ -24,9 +24,9 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 use anyhow::Context as _;
 use anyhow::Result;
-use gpui_kit::{App, Global};
 #[cfg(target_os = "macos")]
 use gpui_kit::PathPromptOptions;
+use gpui_kit::{App, Global};
 use rust_i18n::t;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -2324,7 +2324,10 @@ mod tests {
             parse_repo("https://github.com/a-b/c.d.git/"),
             Some("a-b/c.d".into())
         );
-        assert_eq!(parse_repo("jarven97/snapit"), Some("jarven97/snapit".into()));
+        assert_eq!(
+            parse_repo("jarven97/snapit"),
+            Some("jarven97/snapit".into())
+        );
         assert_eq!(parse_repo("https://gitlab.com/a/b"), None);
         assert_eq!(parse_repo("https://github.com/a/b/tree/main"), None);
         assert_eq!(parse_repo(""), None);

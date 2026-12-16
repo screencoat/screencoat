@@ -895,8 +895,7 @@ fn capture_loop(
                         Ok(img) => {
                             let pooled = Arc::new(stitch::PooledImage::unpooled(img));
                             let (w, h) = pooled.dimensions();
-                            let grid =
-                                stitch::sample_grid(pooled.as_raw(), w as usize, h as usize);
+                            let grid = stitch::sample_grid(pooled.as_raw(), w as usize, h as usize);
                             let profile = Arc::new(stitch::FrameProfile::from_image_with_grid(
                                 &pooled,
                                 options.scale,
@@ -1017,9 +1016,13 @@ fn capture_loop(
                     let (direction, anchor, mac_px, win_notches, interval, grace_until) =
                         snapshot_cfg;
                     let stats = queue_stats(&pulse_queue);
-                    let Some((eff_mac_px, eff_win_notches, eff_interval)) =
-                        pace_pulse_for_queue(mac_px, win_notches, interval, stats.len, stats.capacity)
-                    else {
+                    let Some((eff_mac_px, eff_win_notches, eff_interval)) = pace_pulse_for_queue(
+                        mac_px,
+                        win_notches,
+                        interval,
+                        stats.len,
+                        stats.capacity,
+                    ) else {
                         pulse_backpressured.store(true, Ordering::Relaxed);
                         next_pulse_at = Instant::now() + interval.max(Duration::from_millis(20));
                         continue;
@@ -2157,7 +2160,10 @@ mod tests {
             assert_eq!(px2, 20);
             assert_eq!(notches2, 2);
             assert!(iv2 > base_interval);
-            assert_eq!(pace_pulse_for_queue(20, 2, base_interval, 3, capacity), None);
+            assert_eq!(
+                pace_pulse_for_queue(20, 2, base_interval, 3, capacity),
+                None
+            );
         }
 
         assert_eq!(
