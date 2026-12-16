@@ -1181,19 +1181,13 @@ impl Stitcher {
                 self.update_footer(&image);
                 if self.fixed_bottom > 0 {
                     let footer_start = self.total_height() - self.fixed_bottom;
-                    if let Err(error) =
-                        self.refresh_preview_range(footer_start, self.total_height())
-                    {
-                        return FeedOutcome::Failed(format!("{error:#}"));
-                    }
+                    self.refresh_preview_range(footer_start, self.total_height());
                 }
             }
             if next_y <= -(self.above_rows as i32) {
                 self.update_header(&image);
-                if self.fixed_top > 0
-                    && let Err(error) = self.refresh_preview_range(0, self.fixed_top)
-                {
-                    return FeedOutcome::Failed(format!("{error:#}"));
+                if self.fixed_top > 0 {
+                    self.refresh_preview_range(0, self.fixed_top);
                 }
             }
         }
@@ -1316,7 +1310,7 @@ impl Stitcher {
         self.cand_right_votes = None;
         self.left_sidebar = None;
         self.right_sidebar = None;
-        self.initial_fine_luma = first.fine_luma.clone();
+        self.initial_fine_luma.clone_from(&first.fine_luma);
         self.col_moved_hits = vec![0u8; first.fine_w];
         self.col_static_streak = vec![0u8; first.fine_w];
         self.viewport_y = 0;
@@ -1480,8 +1474,8 @@ impl Stitcher {
 
         let previous_top_votes = self.cand_top_votes;
         let previous_bottom_votes = self.cand_bottom_votes;
-        self.cand_top_votes = Self::next_margin_vote(self.cand_top_votes, cand_top);
-        self.cand_bottom_votes = Self::next_margin_vote(self.cand_bottom_votes, cand_bottom);
+        self.cand_top_votes = Some(Self::next_margin_vote(self.cand_top_votes, cand_top));
+        self.cand_bottom_votes = Some(Self::next_margin_vote(self.cand_bottom_votes, cand_bottom));
         if self.cand_top_votes != previous_top_votes
             || self.cand_bottom_votes != previous_bottom_votes
         {
@@ -1529,7 +1523,7 @@ impl Stitcher {
         }
     }
 
-    fn next_margin_vote(votes: Option<(u32, u32)>, candidate: u32) -> Option<(u32, u32)> {
+    fn next_margin_vote(votes: Option<(u32, u32)>, candidate: u32) -> (u32, u32) {
         Self::next_margin_vote_tol(votes, candidate, 4)
     }
 
@@ -1537,7 +1531,7 @@ impl Stitcher {
         votes: Option<(u32, u32)>,
         candidate: u32,
         tolerance: u32,
-    ) -> Option<(u32, u32)> {
+    ) -> (u32, u32) {
         if let Some((v, n)) = votes {
             let compatible = if v == 0 || candidate == 0 {
                 v == candidate
@@ -1545,17 +1539,13 @@ impl Stitcher {
                 v.abs_diff(candidate) <= tolerance
             };
             if compatible {
-                return Some((v, (n + 1).min(MARGIN_CHANGE_VOTES)));
+                return (v, (n + 1).min(MARGIN_CHANGE_VOTES));
             }
         }
-        Some((candidate, 1))
+        (candidate, 1)
     }
 
-    fn next_sidebar_vote(
-        votes: Option<(u32, u32)>,
-        candidate: u32,
-        tolerance: u32,
-    ) -> Option<(u32, u32)> {
+    fn next_sidebar_vote(votes: Option<(u32, u32)>, candidate: u32, tolerance: u32) -> (u32, u32) {
         if let Some((v, n)) = votes {
             let compatible = if v == 0 || candidate == 0 {
                 v == candidate
@@ -1568,10 +1558,10 @@ impl Stitcher {
                 } else {
                     v
                 };
-                return Some((stored, (n + 1).min(MARGIN_CHANGE_VOTES)));
+                return (stored, (n + 1).min(MARGIN_CHANGE_VOTES));
             }
         }
-        Some((candidate, 1))
+        (candidate, 1)
     }
 
     /// Detect fixed vertical sidebars (left navigation / right outline) that stay
@@ -1932,9 +1922,16 @@ impl Stitcher {
 
         let prev_left_votes = self.cand_left_votes;
         let prev_right_votes = self.cand_right_votes;
-        self.cand_left_votes = Self::next_sidebar_vote(self.cand_left_votes, cand_left, side_tol);
-        self.cand_right_votes =
-            Self::next_sidebar_vote(self.cand_right_votes, cand_right, side_tol);
+        self.cand_left_votes = Some(Self::next_sidebar_vote(
+            self.cand_left_votes,
+            cand_left,
+            side_tol,
+        ));
+        self.cand_right_votes = Some(Self::next_sidebar_vote(
+            self.cand_right_votes,
+            cand_right,
+            side_tol,
+        ));
         if self.cand_left_votes != prev_left_votes || self.cand_right_votes != prev_right_votes {
             log::debug!(
                 "scroll fixed sidebar votes: left={:?} right={:?} (fixed={:?}, tol={side_tol})",
@@ -1990,7 +1987,7 @@ impl Stitcher {
     ) -> Result<()> {
         self.fixed_left = new_left;
         self.fixed_right = new_right;
-        self.apply_fixed_sidebars_quiet(curr)?;
+        self.apply_fixed_sidebars_quiet(curr);
         let left_info = self
             .left_sidebar
             .as_ref()
@@ -2006,7 +2003,7 @@ impl Stitcher {
         self.rebuild_all_preview_tiles()
     }
 
-    fn apply_fixed_sidebars_quiet(&mut self, curr: &RgbaImage) -> Result<()> {
+    fn apply_fixed_sidebars_quiet(&mut self, curr: &RgbaImage) {
         let active_top = self.fixed_top;
         let active_bottom = self.frame_height - self.fixed_bottom;
         self.preview_dirty_range = Some((0, u32::MAX));
@@ -2033,7 +2030,6 @@ impl Stitcher {
         } else {
             None
         };
-        Ok(())
     }
 
     fn overlay_sidebars_on_active_rows(
@@ -2179,7 +2175,7 @@ impl Stitcher {
             self.frame_height - self.fixed_top - self.fixed_bottom
         );
         if self.fixed_left > 0 || self.fixed_right > 0 {
-            self.apply_fixed_sidebars_quiet(curr)?;
+            self.apply_fixed_sidebars_quiet(curr);
         }
         self.margin_recheck_skip = 0;
         self.preview_dirty_range = Some((0, u32::MAX));
@@ -2275,10 +2271,10 @@ impl Stitcher {
             self.update_footer(image);
             let dirty_start = self.active_to_canvas(overwrite_start.max(0));
             let dirty_end = self.active_to_canvas(y_end);
-            self.refresh_preview_range(dirty_start, dirty_end)?;
+            self.refresh_preview_range(dirty_start, dirty_end);
             if self.fixed_bottom > 0 {
                 let footer_start = self.total_height() - self.fixed_bottom;
-                self.refresh_preview_range(footer_start, self.total_height())?;
+                self.refresh_preview_range(footer_start, self.total_height());
             }
             did_splice = true;
         }
@@ -2575,13 +2571,12 @@ impl Stitcher {
         self.refresh_preview()
     }
 
-    fn refresh_preview_range(&mut self, start: u32, end: u32) -> Result<()> {
+    fn refresh_preview_range(&mut self, start: u32, end: u32) {
         self.preview_dirty = true;
         self.preview_dirty_range = Some(match self.preview_dirty_range {
             Some((cur_start, cur_end)) => (cur_start.min(start), cur_end.max(end)),
             None => (start, end),
         });
-        Ok(())
     }
 }
 
@@ -2622,6 +2617,10 @@ fn extract_sidebar_rows(
 /// Analyze a fixed sidebar (`[x_start .. x_end]` over `active_top .. active_bottom`)
 /// and split it into top-anchored rows, a middle background+divider fill row,
 /// and bottom-anchored rows so bottom controls land at the bottom of long stitches.
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "48 KiB of per-column scratch fits a thread stack and saves a heap allocation per call"
+)]
 fn build_sidebar_layout(
     frame: &RgbaImage,
     x_start: usize,
@@ -2998,21 +2997,20 @@ fn snap_sidebar_to_divider(
                     break;
                 }
                 return Some(outer_start);
-            } else {
-                let mut outer_end = x;
-                for extra in 1..=2 {
-                    let nx = x + extra;
-                    if nx <= x_hi + 2 {
-                        let (nmed, nuni) = col_median(nx, 6);
-                        if nuni >= min_uniform && max_rgb_diff(nmed, med) <= 6 {
-                            outer_end = nx;
-                            continue;
-                        }
-                    }
-                    break;
-                }
-                return Some(outer_end + 1);
             }
+            let mut outer_end = x;
+            for extra in 1..=2 {
+                let nx = x + extra;
+                if nx <= x_hi + 2 {
+                    let (nmed, nuni) = col_median(nx, 6);
+                    if nuni >= min_uniform && max_rgb_diff(nmed, med) <= 6 {
+                        outer_end = nx;
+                        continue;
+                    }
+                }
+                break;
+            }
+            return Some(outer_end + 1);
         }
     }
 
@@ -3685,6 +3683,10 @@ fn estimate_shift(
     Ok(best_dy)
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "exact tie-break: only an equal match weight falls through to the gradient"
+)]
 fn score_fine_shift(
     prev: &FrameProfile,
     curr: &FrameProfile,
@@ -3944,10 +3946,10 @@ fn score_fine_shift(
 mod tests {
     use super::*;
 
-    fn profile(image: RgbaImage, scale: f32) -> FrameProfile {
+    fn profile(image: &RgbaImage, scale: f32) -> FrameProfile {
         let (w, h) = image.dimensions();
         let grid = sample_grid(image.as_raw(), w as usize, h as usize);
-        FrameProfile::from_image_with_grid(&image, scale, grid)
+        FrameProfile::from_image_with_grid(image, scale, grid)
     }
 
     /// Read one full-canvas row (`0..total_height`) without assembling the full
@@ -4292,14 +4294,14 @@ mod tests {
         let mut stitcher = Stitcher::new(StitchConfig::default());
         stitcher.width = 4;
         stitcher.frame_height = 100;
-        let initial = Arc::new(profile(RgbaImage::new(4, 100), 1.0));
+        let initial = Arc::new(profile(&RgbaImage::new(4, 100), 1.0));
         stitcher.committed = Some(CommittedAnchor::new(initial, 0));
         stitcher.rows = PagedRows::new(4);
         stitcher.rows.append_down(0, &vec![0; 100 * 16]).unwrap();
         stitcher.below_rows = 100;
 
         let raw_img = RgbaImage::new(4, 100);
-        let frame = Arc::new(profile(raw_img.clone(), 1.0));
+        let frame = Arc::new(profile(&raw_img, 1.0));
         assert!(stitcher.commit_frame(frame.clone(), &raw_img, 150).is_err());
         assert_eq!(stitcher.total_height(), 100);
         assert_eq!(stitcher.committed.as_ref().unwrap().y, 0);
@@ -4366,7 +4368,7 @@ mod tests {
                 frame.put_pixel(x, y, image::Rgba([value, x as u8, y as u8, 255]));
             }
         }
-        let profile = Arc::new(profile(frame.clone(), 1.0));
+        let profile = Arc::new(profile(&frame, 1.0));
         let mut stitcher = Stitcher::new(StitchConfig::default());
         stitcher.width = 4;
         stitcher.frame_height = 300;
@@ -4419,12 +4421,12 @@ mod tests {
 
     #[test]
     fn small_sticky_margins_require_exact_votes() {
-        assert_eq!(Stitcher::next_margin_vote(Some((2, 2)), 0), Some((0, 1)));
-        assert_eq!(Stitcher::next_margin_vote(Some((0, 2)), 2), Some((2, 1)));
-        assert_eq!(Stitcher::next_margin_vote(Some((0, 1)), 0), Some((0, 2)));
+        assert_eq!(Stitcher::next_margin_vote(Some((2, 2)), 0), (0, 1));
+        assert_eq!(Stitcher::next_margin_vote(Some((0, 2)), 2), (2, 1));
+        assert_eq!(Stitcher::next_margin_vote(Some((0, 1)), 0), (0, 2));
         assert_eq!(
             Stitcher::next_margin_vote(Some((48, MARGIN_CHANGE_VOTES)), 47),
-            Some((48, MARGIN_CHANGE_VOTES))
+            (48, MARGIN_CHANGE_VOTES)
         );
     }
 
@@ -4433,8 +4435,8 @@ mod tests {
         let doc = make_document(400, 1200);
         let prev_img = viewport_frame(&doc, 0, 300, 48, 0, false, false);
         let curr_img = viewport_frame(&doc, 40, 300, 0, 0, false, false);
-        let prev = profile(prev_img.clone(), 1.0);
-        let curr = profile(curr_img.clone(), 1.0);
+        let prev = profile(&prev_img, 1.0);
+        let curr = profile(&curr_img, 1.0);
         let mut stitcher = Stitcher::new(StitchConfig::default());
         stitcher.width = 400;
         stitcher.frame_height = 300;
@@ -5631,8 +5633,8 @@ mod tests {
         let w = 800;
         let view_h = 640;
         let doc = make_vertical_graph_doc(w, 1200, 90);
-        let prev = profile(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
-        let curr = profile(viewport_frame(&doc, 224, view_h, 0, 0, false, false), 1.0);
+        let prev = profile(&viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
+        let curr = profile(&viewport_frame(&doc, 224, view_h, 0, 0, false, false), 1.0);
         let fine_x = curr.fine_x_range(0, 0);
         let prev_weights = BandWeights::new(&prev, &fine_x);
 
@@ -5648,8 +5650,8 @@ mod tests {
         // Moderate unique payload inside band 7: wrong periodic shift fails narrow-window
         // band quality (> 6.5) and stays within `standard_ok()` (~12 MAD), while true shift is 0.0.
         let doc = make_vertical_graph_doc(w, 1200, 32);
-        let prev = profile(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
-        let curr = profile(viewport_frame(&doc, 384, view_h, 0, 0, false, false), 1.0);
+        let prev = profile(&viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
+        let curr = profile(&viewport_frame(&doc, 384, view_h, 0, 0, false, false), 1.0);
         let fine_x = curr.fine_x_range(0, 0);
         let prev_weights = BandWeights::new(&prev, &fine_x);
 
@@ -5663,8 +5665,8 @@ mod tests {
         let w = 640u32;
         let view_h = 480u32;
         let doc = make_document(w, 1200);
-        let prev = profile(viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
-        let curr = profile(viewport_frame(&doc, 160, view_h, 0, 0, false, false), 1.0);
+        let prev = profile(&viewport_frame(&doc, 0, view_h, 0, 0, false, false), 1.0);
+        let curr = profile(&viewport_frame(&doc, 160, view_h, 0, 0, false, false), 1.0);
 
         let left_margin = 96u32;
         let right_margin = 80u32;
@@ -5758,8 +5760,8 @@ mod tests {
                 curr_img.put_pixel(x, y, p);
             }
         }
-        let prev = profile(prev_img, 1.0);
-        let curr = profile(curr_img, 1.0);
+        let prev = profile(&prev_img, 1.0);
+        let curr = profile(&curr_img, 1.0);
         let fine_x = curr.fine_x_range(0, 0);
         let prev_weights = BandWeights::new(&prev, &fine_x);
 
@@ -5893,7 +5895,7 @@ mod tests {
     fn anchor_caches_and_invalidates_band_weights_by_fine_x() {
         let doc = make_document(640, 800);
         let profile = Arc::new(profile(
-            viewport_frame(&doc, 0, 480, 0, 0, false, false),
+            &viewport_frame(&doc, 0, 480, 0, 0, false, false),
             1.0,
         ));
         let mut anchor = CommittedAnchor::new(profile.clone(), 0);

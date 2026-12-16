@@ -146,7 +146,7 @@ impl ScrollSession {
         monitor_id: u32,
         region: Region,
         options: ScrollOptions,
-        start: ScrollStart,
+        start: &ScrollStart,
     ) -> Result<Self> {
         if start.cancelled.load(Ordering::Relaxed) {
             anyhow::bail!("scroll capture cancelled");
@@ -565,6 +565,10 @@ enum AutoScrollSettlement {
     StopWithoutBoundary,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags of the auto-scroll loop, not the states of one machine"
+)]
 struct AutoScrollState {
     enabled: bool,
     direction: ScrollDirection,
@@ -754,6 +758,10 @@ impl AutoScrollState {
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "scroll-thread entry point: the thread owns its options, channel ends and snapshot slot"
+)]
 fn capture_loop(
     monitor_id: u32,
     region: Region,

@@ -69,11 +69,6 @@ impl RecordingBar {
         self.controller
             .update(cx, Controller::toggle_recording_pause);
     }
-
-    /// Move the window with the system drag loop.
-    fn drag(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
-        crate::native_window::begin_drag(window);
-    }
 }
 
 fn format_duration(duration: Duration) -> String {
@@ -173,7 +168,7 @@ impl Render for RecordingBar {
                     .text_sm()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, cx| this.drag(window, cx)),
+                        cx.listener(|_, _, window, _| crate::native_window::begin_drag(window)),
                     )
                     .child(
                         h_flex()

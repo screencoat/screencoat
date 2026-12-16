@@ -163,6 +163,10 @@ struct ScrollAnnotationMode {
     requested_origin: Option<i64>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags of one scroll capture, not the states of one machine"
+)]
 struct ActiveScroll {
     id: u64,
     session: Option<ScrollSession>,
@@ -678,7 +682,7 @@ impl Controller {
                     .update(cx, |_, window, cx| {
                         frame.view.update(cx, |view, cx| {
                             view.enter_scroll_annotation(
-                                controller.clone(),
+                                &controller,
                                 selection,
                                 bar_origin,
                                 window,
@@ -760,7 +764,7 @@ impl Controller {
                 if let Some((scroll_id, display_id, display_bounds, selection, saved_bar_bounds)) =
                     reopen_params
                 {
-                    this.open_scroll_bar(
+                    Self::open_scroll_bar(
                         scroll_id,
                         display_id,
                         display_bounds,
@@ -774,10 +778,10 @@ impl Controller {
                         log::warn!("auto-scroll resume requested without accessibility permission");
                         permissions::request(Permission::Accessibility);
                         this.open_panel(Panel::Permissions, cx);
-                        this.inform(t!("scroll.accessibility_needed").to_string(), cx);
+                        this.inform(&t!("scroll.accessibility_needed"), cx);
                     }
                     Some(err) => {
-                        this.fail(format!("{err}"), cx);
+                        this.fail(&format!("{err}"), cx);
                     }
                     None => {}
                 }
@@ -1516,7 +1520,7 @@ impl Controller {
                     Err(err) => {
                         this.abort_capture(placed.as_ref(), cx);
                         this.fail(
-                            t!("controller.capture_failed", error = format!("{err:#}")).to_string(),
+                            &t!("controller.capture_failed", error = format!("{err:#}")),
                             cx,
                         );
                         this.retire_log_operation();
@@ -1590,7 +1594,7 @@ impl Controller {
         let displays = cx.displays();
         if displays.is_empty() {
             self.busy = None;
-            self.fail(t!("controller.overlay_failed").to_string(), cx);
+            self.fail(&t!("controller.overlay_failed"), cx);
             self.retire_log_operation();
             return None;
         }
@@ -1671,7 +1675,7 @@ impl Controller {
 
         if overlays.is_empty() {
             self.busy = None;
-            self.fail(t!("controller.overlay_failed").to_string(), cx);
+            self.fail(&t!("controller.overlay_failed"), cx);
             self.retire_log_operation();
             return None;
         }
@@ -1747,7 +1751,7 @@ impl Controller {
         if kept.is_empty() {
             self.close_selection(cx);
             self.finish_pending_close(cx);
-            self.fail(t!("controller.overlay_failed").to_string(), cx);
+            self.fail(&t!("controller.overlay_failed"), cx);
             self.retire_log_operation();
             return;
         }
@@ -1786,7 +1790,7 @@ impl Controller {
                 }
                 Err(err) => {
                     self.fail(
-                        t!("controller.watermark_failed", error = format!("{err:#}")).to_string(),
+                        &t!("controller.watermark_failed", error = format!("{err:#}")),
                         cx,
                     );
                     return;
@@ -1920,7 +1924,7 @@ impl Controller {
                     self.start_recording(target, format, cx);
                 }
             }
-            (_, None) => self.fail(t!("controller.selection_empty").to_string(), cx),
+            (_, None) => self.fail(&t!("controller.selection_empty"), cx),
         }
         // Copy/Save replace the capture owner with an Encoding owner. Cancel,
         // Pin, Recognize, and rejected commands explicitly release the capture
@@ -2048,7 +2052,7 @@ impl Controller {
                     }
                     Err(err) => {
                         this.finish_pending_close(cx);
-                        this.fail(t!("controller.pin_failed", error = err).to_string(), cx);
+                        this.fail(&t!("controller.pin_failed", error = err), cx);
                     }
                 }
             })
@@ -2072,7 +2076,7 @@ impl Controller {
         };
         match latest {
             Some((path, scale, hdr)) => pin::open_file_with_hdr(path, scale, hdr, cx),
-            None => self.fail(t!("controller.pin_nothing").to_string(), cx),
+            None => self.fail(&t!("controller.pin_nothing"), cx),
         }
     }
 
@@ -2218,12 +2222,12 @@ impl Controller {
                             ms(writing.elapsed())
                         );
                         this.inform(
-                            t!("controller.copy_done", width = width, height = height).to_string(),
+                            &t!("controller.copy_done", width = width, height = height),
                             cx,
                         );
                     }
                     Err(err) => this.fail(
-                        t!("controller.copy_failed", error = format!("{err:#}")).to_string(),
+                        &t!("controller.copy_failed", error = format!("{err:#}")),
                         cx,
                     ),
                 }
@@ -2310,12 +2314,9 @@ impl Controller {
                 .await;
             this.update(cx, |this, cx| {
                 match saved {
-                    Ok(path) => this.inform(
-                        t!("controller.save_done", path = path.display()).to_string(),
-                        cx,
-                    ),
+                    Ok(path) => this.inform(&t!("controller.save_done", path = path.display()), cx),
                     Err(err) => this.fail(
-                        t!("controller.save_failed", error = format!("{err:#}")).to_string(),
+                        &t!("controller.save_failed", error = format!("{err:#}")),
                         cx,
                     ),
                 }
@@ -2442,10 +2443,7 @@ impl Controller {
                 }
                 Err(err) => {
                     self.busy = None;
-                    self.fail(
-                        t!("controller.watermark_failed", error = err).to_string(),
-                        cx,
-                    );
+                    self.fail(&t!("controller.watermark_failed", error = err), cx);
                     return;
                 }
             }
@@ -2493,11 +2491,10 @@ impl Controller {
         let Some(overlay) = self.take_recording_overlay(display_id, cx) else {
             self.busy = None;
             self.fail(
-                t!(
+                &t!(
                     "controller.record_start_failed",
                     error = "overlay window is gone"
-                )
-                .to_string(),
+                ),
                 cx,
             );
             return;
@@ -2518,7 +2515,7 @@ impl Controller {
             kept_windows,
             encoding: false,
         });
-        self.open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
+        Self::open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
         let entered = overlay.window.update(cx, |_, window, cx| {
             overlay
@@ -2536,7 +2533,7 @@ impl Controller {
                             .as_ref()
                             .and_then(|active| active.start.clone())
                             .expect("current recording has a start token");
-                        this.spawn_recorder(
+                        Self::spawn_recorder(
                             recording_id,
                             (monitor_id, region),
                             options,
@@ -2551,10 +2548,7 @@ impl Controller {
         if entered.is_err() {
             self.busy = None;
             self.finish_recording_ui(cx);
-            self.fail(
-                t!("controller.record_start_failed", error = "overlay").to_string(),
-                cx,
-            );
+            self.fail(&t!("controller.record_start_failed", error = "overlay"), cx);
         }
     }
 
@@ -2590,7 +2584,6 @@ impl Controller {
     }
 
     fn spawn_recorder(
-        &mut self,
         recording_id: u64,
         (monitor_id, region): (u32, snapit_capture::Region),
         options: RecordOptions,
@@ -2602,7 +2595,7 @@ impl Controller {
             let path = output.clone();
             let recorder = cx
                 .background_spawn(async move {
-                    Recorder::start_with_cancel(monitor_id, region, options, output, start)
+                    Recorder::start_with_cancel(monitor_id, region, options, output, &start)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -2637,8 +2630,7 @@ impl Controller {
                         std::fs::remove_file(&path).ok();
                         this.finish_recording_ui(cx);
                         this.fail(
-                            t!("controller.record_start_failed", error = format!("{err:#}"))
-                                .to_string(),
+                            &t!("controller.record_start_failed", error = format!("{err:#}")),
                             cx,
                         );
                     }
@@ -2650,7 +2642,6 @@ impl Controller {
     }
 
     fn open_recording_bar(
-        &mut self,
         recording_id: u64,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
@@ -2730,8 +2721,7 @@ impl Controller {
                     {
                         this.cancel_recording(cx);
                         this.fail(
-                            t!("controller.record_start_failed", error = "recording bar")
-                                .to_string(),
+                            &t!("controller.record_start_failed", error = "recording bar"),
                             cx,
                         );
                     }
@@ -2873,7 +2863,7 @@ impl Controller {
                     this.update(cx, |this, cx| {
                         this.finish_recording_ui(cx);
                         this.fail(
-                            t!("controller.record_stop_failed", error = err).to_string(),
+                            &t!("controller.record_stop_failed", error = err),
                             cx,
                         );
                     })
@@ -2895,7 +2885,7 @@ impl Controller {
                     this.update(cx, |this, cx| {
                         this.finish_recording_ui(cx);
                         this.fail(
-                            t!("controller.record_failed", error = format!("{err:#}")).to_string(),
+                            &t!("controller.record_failed", error = format!("{err:#}")),
                             cx,
                         );
                     })
@@ -2906,7 +2896,7 @@ impl Controller {
                     std::fs::remove_file(&part).ok();
                     this.update(cx, |this, cx| {
                         this.finish_recording_ui(cx);
-                        this.fail(t!("controller.record_thread_crashed").to_string(), cx);
+                        this.fail(&t!("controller.record_thread_crashed"), cx);
                     })
                     .ok();
                     return;
@@ -2975,36 +2965,32 @@ impl Controller {
                             ms(clicked.elapsed())
                         );
                         this.inform(
-                            t!(
+                            &t!(
                                 "controller.record_saved",
                                 format = format_label(summary.format),
                                 path = path.display(),
                                 frames = summary.frames,
                                 seconds = format!("{:.1}", summary.duration.as_secs_f32())
-                            )
-                            .to_string(),
+                            ),
                             cx,
                         );
                         match copied {
                             Ok(clipboard::FileCopy::File) => this.inform(
-                                t!(
+                                &t!(
                                     "controller.record_copied",
                                     format = format_label(summary.format)
-                                )
-                                .to_string(),
+                                ),
                                 cx,
                             ),
                             Ok(clipboard::FileCopy::PathText) => this.inform(
-                                t!(
+                                &t!(
                                     "controller.record_copied_path",
                                     format = format_label(summary.format)
-                                )
-                                .to_string(),
+                                ),
                                 cx,
                             ),
                             Err(err) => this.fail(
-                                t!("controller.record_copy_failed", error = format!("{err:#}"))
-                                    .to_string(),
+                                &t!("controller.record_copy_failed", error = format!("{err:#}")),
                                 cx,
                             ),
                         }
@@ -3023,12 +3009,11 @@ impl Controller {
                     Err(err) => {
                         this.finish_recording_ui(cx);
                         this.fail(
-                            t!(
+                            &t!(
                                 "controller.record_save_failed",
                                 format = format_label(summary.format),
                                 error = format!("{err:#}")
-                            )
-                            .to_string(),
+                            ),
                             cx,
                         );
                     }
@@ -3099,11 +3084,10 @@ impl Controller {
         let Some(overlay) = self.take_recording_overlay(display_id, cx) else {
             self.busy = None;
             self.fail(
-                t!(
+                &t!(
                     "controller.scroll_start_failed",
                     error = "overlay window is gone"
-                )
-                .to_string(),
+                ),
                 cx,
             );
             self.retire_log_operation();
@@ -3139,8 +3123,8 @@ impl Controller {
             last_warning: false,
         });
         self.sync_live_scroll_capture(cx);
-        self.open_scroll_bar(scroll_id, display_id, display_bounds, selection, None, cx);
-        self.open_scroll_preview(scroll_id, display_id, display_bounds, selection, cx);
+        Self::open_scroll_bar(scroll_id, display_id, display_bounds, selection, None, cx);
+        Self::open_scroll_preview(scroll_id, display_id, display_bounds, selection, cx);
         let controller = cx.entity();
         let entered = overlay_handle.update(cx, |_, window, cx| {
             overlay_view.update(cx, |view, cx| view.enter_recording(selection, window, cx));
@@ -3156,7 +3140,7 @@ impl Controller {
                             .as_ref()
                             .and_then(|active| active.start.clone())
                             .expect("current scroll capture has a start token");
-                        this.spawn_scroll(scroll_id, (monitor_id, region), options, start, cx);
+                        Self::spawn_scroll(scroll_id, (monitor_id, region), options, start, cx);
                     }
                 });
             });
@@ -3164,16 +3148,12 @@ impl Controller {
         if entered.is_err() {
             self.busy = None;
             self.finish_scroll_ui(true, cx);
-            self.fail(
-                t!("controller.scroll_start_failed", error = "overlay").to_string(),
-                cx,
-            );
+            self.fail(&t!("controller.scroll_start_failed", error = "overlay"), cx);
             self.retire_log_operation();
         }
     }
 
     fn spawn_scroll(
-        &mut self,
         scroll_id: u64,
         (monitor_id, region): (u32, snapit_capture::Region),
         options: ScrollOptions,
@@ -3183,7 +3163,7 @@ impl Controller {
         cx.spawn(async move |this, cx| {
             let session = cx
                 .background_spawn(async move {
-                    ScrollSession::start_with_cancel(monitor_id, region, options, start)
+                    ScrollSession::start_with_cancel(monitor_id, region, options, &start)
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -3216,8 +3196,7 @@ impl Controller {
                     Err(err) => {
                         this.finish_scroll_ui(true, cx);
                         this.fail(
-                            t!("controller.scroll_start_failed", error = format!("{err:#}"))
-                                .to_string(),
+                            &t!("controller.scroll_start_failed", error = format!("{err:#}")),
                             cx,
                         );
                         this.retire_log_operation();
@@ -3297,10 +3276,7 @@ impl Controller {
                             .clone()
                             .unwrap_or_else(|| "scroll capture failed".to_string());
                         this.cancel_scroll(cx);
-                        this.fail(
-                            t!("controller.scroll_failed", error = error).to_string(),
-                            cx,
-                        );
+                        this.fail(&t!("controller.scroll_failed", error = error), cx);
                         this.retire_log_operation();
                         return false;
                     }
@@ -3315,7 +3291,6 @@ impl Controller {
     }
 
     fn open_scroll_bar(
-        &mut self,
         scroll_id: u64,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
@@ -3365,7 +3340,7 @@ impl Controller {
                     if this.scroll.as_ref().is_some_and(|a| a.id == scroll_id) {
                         this.cancel_scroll(cx);
                         this.fail(
-                            t!("controller.scroll_start_failed", error = "scroll bar").to_string(),
+                            &t!("controller.scroll_start_failed", error = "scroll bar"),
                             cx,
                         );
                     }
@@ -3388,7 +3363,6 @@ impl Controller {
     }
 
     fn open_scroll_preview(
-        &mut self,
         scroll_id: u64,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
@@ -3479,10 +3453,10 @@ impl Controller {
                 log::warn!("auto-scroll requested without accessibility permission");
                 permissions::request(Permission::Accessibility);
                 self.open_panel(Panel::Permissions, cx);
-                self.inform(t!("scroll.accessibility_needed").to_string(), cx);
+                self.inform(&t!("scroll.accessibility_needed"), cx);
             }
             Err(err) => {
-                self.fail(format!("{err}"), cx);
+                self.fail(&format!("{err}"), cx);
             }
         }
     }
@@ -3518,10 +3492,10 @@ impl Controller {
                 log::warn!("auto-scroll requested without accessibility permission");
                 permissions::request(Permission::Accessibility);
                 self.open_panel(Panel::Permissions, cx);
-                self.inform(t!("scroll.accessibility_needed").to_string(), cx);
+                self.inform(&t!("scroll.accessibility_needed"), cx);
             }
             Err(err) => {
-                self.fail(format!("{err}"), cx);
+                self.fail(&format!("{err}"), cx);
             }
         }
     }
@@ -3558,7 +3532,7 @@ impl Controller {
             let display_bounds = active.display_bounds;
             let selection = active.selection;
             if active.preview.is_none() {
-                self.open_scroll_preview(id, display_id, display_bounds, selection, cx);
+                Self::open_scroll_preview(id, display_id, display_bounds, selection, cx);
             }
         } else if let Some(handle) = active.preview.take() {
             cx.defer(move |cx| {
@@ -3648,8 +3622,7 @@ impl Controller {
                         }
                         self.finish_scroll_ui(true, cx);
                         self.fail(
-                            t!("controller.watermark_failed", error = format!("{err:#}"))
-                                .to_string(),
+                            &t!("controller.watermark_failed", error = format!("{err:#}")),
                             cx,
                         );
                         self.retire_log_operation();
@@ -3744,11 +3717,11 @@ impl Controller {
                         }
                     }
                     Ok(None) => {
-                        this.fail(t!("controller.scroll_empty").to_string(), cx);
+                        this.fail(&t!("controller.scroll_empty"), cx);
                     }
                     Err(err) => {
                         this.fail(
-                            t!("controller.scroll_failed", error = format!("{err:#}")).to_string(),
+                            &t!("controller.scroll_failed", error = format!("{err:#}")),
                             cx,
                         );
                     }
@@ -3869,11 +3842,10 @@ impl Controller {
             Err(err) => {
                 log::error!("failed to open scroll editor: {err:#}");
                 self.fail(
-                    t!(
+                    &t!(
                         "controller.scroll_failed",
                         error = format!("editor: {err:#}")
-                    )
-                    .to_string(),
+                    ),
                     cx,
                 );
             }
@@ -4081,12 +4053,16 @@ impl Controller {
         });
     }
 
-    pub(crate) fn inform(&mut self, text: String, cx: &mut Context<Self>) {
+    #[expect(
+        clippy::unused_self,
+        reason = "the counterpart of `fail`, which needs `self`; callers use both the same way"
+    )]
+    pub(crate) fn inform(&mut self, text: &str, cx: &mut Context<Self>) {
         log::info!("{text}");
         cx.notify();
     }
 
-    pub(crate) fn fail(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn fail(&mut self, text: &str, cx: &mut Context<Self>) {
         log::error!("{text}");
         // Never chain a queued follow-up action onto a failed capture.
         self.queued_capture = None;
@@ -4105,7 +4081,7 @@ async fn await_path<E>(
         Ok(Err(err)) => {
             this.update(cx, |this, cx| {
                 this.fail(
-                    t!("controller.save_dialog_failed", error = format!("{err:#}")).to_string(),
+                    &t!("controller.save_dialog_failed", error = format!("{err:#}")),
                     cx,
                 );
             })

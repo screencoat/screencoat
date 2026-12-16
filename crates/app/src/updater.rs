@@ -429,12 +429,12 @@ pub(crate) fn needs_confirm(current: &str, target: &str) -> bool {
 }
 
 /// The release in `manifest` when it is newer than `current`.
-fn evaluate(manifest: Manifest, current: &str, key: &str) -> Option<Release> {
+fn evaluate(manifest: &Manifest, current: &str, key: &str) -> Option<Release> {
     if !is_newer(&manifest.version, current) {
         return None;
     }
     Some(Release {
-        asset: update_asset(&manifest, key),
+        asset: update_asset(manifest, key),
         version: manifest.version.trim().trim_start_matches('v').to_string(),
         notes: truncate_notes(manifest.notes.trim(), MAX_NOTES_CHARS),
     })
@@ -715,6 +715,10 @@ impl fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+#[expect(
+    clippy::format_collect,
+    reason = "formats a 32-byte digest; the one-line form is clearer than a write! loop"
+)]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -1361,13 +1365,11 @@ fn work_dir(version: &str) -> Result<PathBuf> {
     loop {
         let nonce = NEXT_NONCE.fetch_add(1, Ordering::Relaxed);
         match create_work_dir_in(&base, version, std::process::id(), nonce) {
+            // The name is taken: the loop tries the next nonce.
             Err(err)
                 if err
                     .downcast_ref::<std::io::Error>()
-                    .is_some_and(|err| err.kind() == std::io::ErrorKind::AlreadyExists) =>
-            {
-                continue;
-            }
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::AlreadyExists) => {}
             result => return result,
         }
     }
@@ -1717,7 +1719,7 @@ pub fn check(manual: bool, cx: &mut App) {
             let found = match result {
                 Ok((source, manifest)) => {
                     cx.global_mut::<UpdateState>().source = Some(source);
-                    evaluate(manifest, CURRENT_VERSION, &platform_key())
+                    evaluate(&manifest, CURRENT_VERSION, &platform_key())
                 }
                 Err(err) => {
                     log::warn!("update check failed: {err:#}");
@@ -1778,7 +1780,7 @@ fn set_phase(id: u64, phase: Phase, cx: &mut App) -> bool {
     changed
 }
 
-fn fail(id: u64, err: anyhow::Error, cx: &mut App) {
+fn fail(id: u64, err: &anyhow::Error, cx: &mut App) {
     if err.is::<Cancelled>() {
         if cx
             .global::<UpdateState>()
@@ -1791,7 +1793,7 @@ fn fail(id: u64, err: anyhow::Error, cx: &mut App) {
         }
         return;
     }
-    set_phase(id, Phase::Failed(error_text(&err)), cx);
+    set_phase(id, Phase::Failed(error_text(err)), cx);
 }
 
 pub fn start_update(cx: &mut App) {
@@ -1834,6 +1836,13 @@ pub fn start_update(cx: &mut App) {
     start_download(&release, None, cx);
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    expect(
+        clippy::used_underscore_binding,
+        reason = "only macOS reads `_directory`; the underscore avoids unused_variables elsewhere"
+    )
+)]
 fn start_download(release: &Release, _directory: Option<PathBuf>, cx: &mut App) {
     let Some(asset) = release.asset.clone() else {
         return;
@@ -1938,7 +1947,7 @@ fn start_download(release: &Release, _directory: Option<PathBuf>, cx: &mut App) 
         finished.store(true, Ordering::Relaxed);
         cx.update(|cx| match fetched {
             Ok(downloaded) => publish_download(id, &cancel, downloaded, cx),
-            Err(err) => fail(id, err, cx),
+            Err(err) => fail(id, &err, cx),
         });
     })
     .detach();
@@ -1960,7 +1969,7 @@ fn publish_download(id: u64, cancel: &http::CancelToken, downloaded: Downloaded,
         if let Some(work) = downloaded.work {
             let _ = fs::remove_dir_all(work);
         }
-        fail(id, err, cx);
+        fail(id, &err, cx);
         return;
     }
     // Re-check immediately before Ready. This update runs on the UI thread,
@@ -2021,7 +2030,7 @@ pub fn install_ready(cx: &mut App) {
             .await;
         cx.update(|cx| match installed {
             Ok(relaunch) => restart(id, relaunch, cx),
-            Err(err) => fail(id, err, cx),
+            Err(err) => fail(id, &err, cx),
         });
     })
     .detach();
@@ -2148,7 +2157,7 @@ mod tests {
         assert_eq!(select_asset(&manifest, "windows-aarch64"), None);
 
         let release =
-            evaluate(parse_manifest(MANIFEST).unwrap(), "0.2.9", "macos-aarch64").unwrap();
+            evaluate(&parse_manifest(MANIFEST).unwrap(), "0.2.9", "macos-aarch64").unwrap();
         assert_eq!(
             (release.version.as_str(), release.notes.as_str()),
             ("0.3.0", "Fixes\n- a bug")
@@ -2156,7 +2165,7 @@ mod tests {
         assert!(release.asset.is_some());
         assert!(
             evaluate(
-                parse_manifest(MANIFEST).unwrap(),
+                &parse_manifest(MANIFEST).unwrap(),
                 "0.2.9",
                 "freebsd-aarch64"
             )
@@ -2164,7 +2173,7 @@ mod tests {
             .asset
             .is_none()
         );
-        assert!(evaluate(parse_manifest(MANIFEST).unwrap(), "0.3.0", "macos-aarch64").is_none());
+        assert!(evaluate(&parse_manifest(MANIFEST).unwrap(), "0.3.0", "macos-aarch64").is_none());
 
         assert!(parse_manifest(r#"{"version": "next"}"#).is_err());
         assert!(parse_manifest("<html>").is_err());
@@ -2424,11 +2433,11 @@ mod tests {
     /// cargo test simulate_update -- --ignored`
     #[cfg(target_os = "macos")]
     #[test]
-    #[ignore]
+    #[ignore = "manual: needs a local release server, see the doc comment"]
     fn simulate_update() {
         let url = std::env::var("SNAPIT_TEST_MANIFEST_URL").unwrap();
         let release = evaluate(
-            fetch_manifest(&url).unwrap(),
+            &fetch_manifest(&url).unwrap(),
             &std::env::var("SNAPIT_TEST_CURRENT").unwrap_or_else(|_| "0.0.1".to_string()),
             &platform_key(),
         )

@@ -36,7 +36,7 @@ impl UpdateView {
         }
     }
 
-    fn check_button(&self, label: SharedString) -> Button {
+    fn check_button(label: SharedString) -> Button {
         Button::new("check-updates")
             .label(label)
             .on_click(|_, _, cx| updater::check(true, cx))
@@ -56,7 +56,7 @@ impl UpdateView {
             .into_any_element()
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn body(cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let state = updater::state(cx);
         let muted = theme.muted_foreground;
@@ -87,7 +87,7 @@ impl UpdateView {
                     .child(div().text_color(muted).child(error.to_string()))
                     .into_any_element(),
                 Some(
-                    self.check_button(t!("update.check_again").to_string().into())
+                    Self::check_button(t!("update.check_again").to_string().into())
                         .into_any_element(),
                 ),
             );
@@ -105,7 +105,7 @@ impl UpdateView {
                     })
                     .into_any_element(),
                 state.checked().then(|| {
-                    self.check_button(t!("update.check_again").to_string().into())
+                    Self::check_button(t!("update.check_again").to_string().into())
                         .into_any_element()
                 }),
             );
@@ -342,6 +342,6 @@ impl Render for UpdateView {
                             ),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(self.body(cx)))
+            .child(div().flex_1().min_h_0().child(Self::body(cx)))
     }
 }

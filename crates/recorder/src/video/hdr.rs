@@ -302,7 +302,10 @@ fn pq_lut() -> &'static [f32; PQ_STEPS] {
         const C1: f64 = 3424.0 / 4096.0;
         const C2: f64 = 2413.0 / 128.0;
         const C3: f64 = 2392.0 / 128.0;
-        let mut lut = Box::new([0f32; PQ_STEPS]);
+        let mut lut: Box<[f32; PQ_STEPS]> = vec![0.0; PQ_STEPS]
+            .into_boxed_slice()
+            .try_into()
+            .expect("the vector has PQ_STEPS items");
         for (index, slot) in lut.iter_mut().enumerate() {
             let normalized = index as f64 / (PQ_STEPS - 1) as f64;
             let luminance = normalized * normalized;
@@ -318,7 +321,10 @@ fn pq_lut() -> &'static [f32; PQ_STEPS] {
 fn f16_lut() -> &'static [f32; 65536] {
     static LUT: OnceLock<Box<[f32; 65536]>> = OnceLock::new();
     LUT.get_or_init(|| {
-        let mut lut = Box::new([0f32; 65536]);
+        let mut lut: Box<[f32; 65536]> = vec![0.0; 65536]
+            .into_boxed_slice()
+            .try_into()
+            .expect("the vector has 65536 items");
         for (bits, slot) in lut.iter_mut().enumerate() {
             *slot = f16_to_f32(bits as u16);
         }

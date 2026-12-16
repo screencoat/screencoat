@@ -24,7 +24,7 @@ use gpui_kit::{
     actions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 
-use snapit_capture::{DiskImage, ImageSource};
+use snapit_capture::{DiskImage, ImageSource, WatermarkSpec};
 
 use crate::controller::{Captured, Controller};
 use crate::export::ExportComposition;
@@ -353,8 +353,9 @@ fn open_file_inner(path: PathBuf, scale: f32, hdr: Option<bool>, cx: &mut App) {
         let loaded = load.await;
         cx.update(|cx| match loaded {
             Ok((captured, image)) => open(captured, image, None, cx),
-            Err(err) => Controller::global(cx)
-                .update(cx, |controller, cx| controller.fail(format!("{err:#}"), cx)),
+            Err(err) => Controller::global(cx).update(cx, |controller, cx| {
+                controller.fail(&format!("{err:#}"), cx);
+            }),
         });
     })
     .detach();
@@ -368,7 +369,7 @@ fn load_disk_pin(path: &Path, scale: f32) -> Result<(Captured, Arc<ImageSource>)
         disk.height()
     );
     let image = Arc::new(ImageSource::Disk(disk));
-    let captured = Captured::from_parts(image.clone(), None, scale, None, Default::default());
+    let captured = Captured::from_parts(image.clone(), None, scale, None, WatermarkSpec::default());
     Ok((captured, image))
 }
 

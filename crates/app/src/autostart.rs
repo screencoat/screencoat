@@ -158,11 +158,10 @@ fn apply_outcome(outcome: SyncOutcome, generation: u64, cx: &mut App) {
     }
     Controller::global(cx).update(cx, |controller, cx| {
         controller.fail(
-            t!(
+            &t!(
                 "autostart.failed",
                 error = failure_detail(&err, outcome.actual)
-            )
-            .to_string(),
+            ),
             cx,
         );
     });

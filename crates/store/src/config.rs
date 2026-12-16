@@ -303,9 +303,8 @@ impl AnnotationTool {
     pub fn default_style(self) -> AnnotationStyle {
         let (color, size) = match self {
             Self::Rect | Self::Arrow | Self::Line | Self::Pen => (0xEF4444, 4),
-            Self::Mosaic => (0xEF4444, 12),
+            Self::Mosaic | Self::Step => (0xEF4444, 12),
             Self::Text => (0xEF4444, 16),
-            Self::Step => (0xEF4444, 12),
             // Marker yellow, wide enough to cover a line of text.
             Self::Highlighter => (0xFACC15, 18),
             Self::Laser => (0xEF4444, 6),
@@ -457,6 +456,10 @@ mod hex_color {
     /// every other setting in the file.
     pub const INVALID: u32 = u32::MAX;
 
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's serialize_with passes the field by reference"
+    )]
     pub fn serialize<S: Serializer>(color: &u32, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&format!("#{:06X}", color & 0x00FF_FFFF))
     }
@@ -954,14 +957,6 @@ impl WatermarkConfig {
         self.selected_template_id(target).is_some()
     }
 
-    fn selection(&self, target: WatermarkTarget) -> &Option<String> {
-        match target {
-            WatermarkTarget::Screenshot => &self.screenshots_template,
-            WatermarkTarget::Animation => &self.animations_template,
-            WatermarkTarget::Video => &self.videos_template,
-        }
-    }
-
     fn selection_mut(&mut self, target: WatermarkTarget) -> &mut Option<String> {
         match target {
             WatermarkTarget::Screenshot => &mut self.screenshots_template,
@@ -971,7 +966,11 @@ impl WatermarkConfig {
     }
 
     pub fn selected_template_id(&self, target: WatermarkTarget) -> Option<&str> {
-        self.selection(target).as_deref()
+        match target {
+            WatermarkTarget::Screenshot => self.screenshots_template.as_deref(),
+            WatermarkTarget::Animation => self.animations_template.as_deref(),
+            WatermarkTarget::Video => self.videos_template.as_deref(),
+        }
     }
 
     pub fn template(&self, target: WatermarkTarget) -> Option<&WatermarkTemplate> {
@@ -1062,8 +1061,8 @@ impl WatermarkConfig {
         }
     }
 
-    pub fn rename_template(&mut self, id: &str, name: String) -> bool {
-        let normalized = normalize_template_name(&name);
+    pub fn rename_template(&mut self, id: &str, name: &str) -> bool {
+        let normalized = normalize_template_name(name);
         if normalized.is_empty() || self.template_name_exists(&normalized, Some(id)) {
             return false;
         }
@@ -1106,7 +1105,7 @@ impl WatermarkConfig {
     pub fn save_template_design(
         &mut self,
         id: Option<String>,
-        fallback_name: String,
+        fallback_name: &str,
         mut design: WatermarkPreset,
     ) -> String {
         design.normalize_element_origins();
@@ -1118,7 +1117,7 @@ impl WatermarkConfig {
             }
             return existing_id;
         }
-        let name = self.unique_template_name(&fallback_name);
+        let name = self.unique_template_name(fallback_name);
         self.save_template(None, name, design)
     }
 
@@ -1127,7 +1126,7 @@ impl WatermarkConfig {
             return false;
         }
         for target in WatermarkTarget::ALL {
-            if self.selection(target).as_deref() == Some(id) {
+            if self.selected_template_id(target) == Some(id) {
                 *self.selection_mut(target) = None;
             }
         }
@@ -1146,8 +1145,7 @@ impl WatermarkConfig {
         }
         for target in WatermarkTarget::ALL {
             let stale = self
-                .selection(target)
-                .as_ref()
+                .selected_template_id(target)
                 .is_some_and(|id| !self.templates.contains_key(id));
             if stale {
                 *self.selection_mut(target) = None;
@@ -2069,8 +2067,8 @@ screenshot = \"Alt+Shift+Q\"
         template.preset.tile_spacing_x = 200.0;
         template.preset.tile_spacing_y = 140.0;
 
-        assert!(watermark.rename_template(WatermarkConfig::DEFAULT_TEMPLATE_ID, "Primary".into()));
-        assert!(!watermark.rename_template(WatermarkConfig::DEFAULT_TEMPLATE_ID, "  ".into()));
+        assert!(watermark.rename_template(WatermarkConfig::DEFAULT_TEMPLATE_ID, "Primary"));
+        assert!(!watermark.rename_template(WatermarkConfig::DEFAULT_TEMPLATE_ID, "  "));
 
         let design = WatermarkPreset {
             elements: vec![
@@ -2095,7 +2093,7 @@ screenshot = \"Alt+Shift+Q\"
 
         let saved_id = watermark.save_template_design(
             Some(WatermarkConfig::DEFAULT_TEMPLATE_ID.into()),
-            "Ignored".into(),
+            "Ignored",
             design,
         );
         assert_eq!(saved_id, WatermarkConfig::DEFAULT_TEMPLATE_ID);
@@ -2295,7 +2293,7 @@ screenshot = \"Alt+Shift+Q\"
         // Second name sharing the 64-char prefix must be recognized as duplicate.
         assert!(watermark.template_name_exists(&long_b, None));
         let id_b = watermark.save_template(None, "Other".into(), WatermarkPreset::default());
-        assert!(!watermark.rename_template(&id_b, long_b));
+        assert!(!watermark.rename_template(&id_b, &long_b));
 
         // Generating a unique name from a full-length 64-char name stays within 64 chars
         // and remains distinct after sanitize().

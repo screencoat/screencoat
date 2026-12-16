@@ -190,7 +190,7 @@ pub struct WindowsOcrEngine {
 impl WindowsOcrEngine {
     /// `languages` are BCP-47 tags in priority order; empty uses the user
     /// profile languages.
-    pub fn with_languages(languages: Vec<String>) -> Result<Self> {
+    pub fn with_languages(languages: &[String]) -> Result<Self> {
         #[cfg(not(windows))]
         {
             let _ = languages;
@@ -199,7 +199,7 @@ impl WindowsOcrEngine {
         #[cfg(windows)]
         {
             Ok(Self {
-                engine: create_media_engine(&languages)?,
+                engine: create_media_engine(languages)?,
             })
         }
     }
@@ -287,12 +287,12 @@ fn recognize_with_engine(
     engine: &windows::Media::Ocr::OcrEngine,
     image: &RgbaImage,
 ) -> Result<Vec<TextBlock>> {
-    ensure_winrt();
-    let bitmap = software_bitmap(image)?;
     // `windows` 0.62 dropped the blocking `IAsyncOperation::get`; the operation
     // is `IntoFuture`, and the completion handler only wakes this thread.
     use std::future::IntoFuture;
 
+    ensure_winrt();
+    let bitmap = software_bitmap(image)?;
     let operation = engine
         .RecognizeAsync(&bitmap)
         .context("Windows.Media.Ocr RecognizeAsync failed to start")?;
@@ -511,7 +511,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_media_ocr_constructs_or_explains() {
-        match WindowsOcrEngine::with_languages(Vec::new()) {
+        match WindowsOcrEngine::with_languages(&[]) {
             Ok(engine) => {
                 assert_eq!(engine.name(), "Windows.Media.Ocr");
                 let image = RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]));

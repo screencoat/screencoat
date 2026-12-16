@@ -159,7 +159,7 @@ impl DiskImage {
                         .write_all(&rgba_row)
                         .context("failed to write decoded PNG row")?;
                 }
-                _ => unreachable!(),
+                png::ColorType::Indexed => unreachable!(),
             }
         }
         output
@@ -416,6 +416,10 @@ pub fn cleanup_stale_disk_images() {
     cleanup_stale_in(&std::env::temp_dir(), Duration::from_hours(24));
 }
 
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "matches only the lowercase names that DiskImage itself writes"
+)]
 fn cleanup_stale_in(dir: &Path, max_age: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;

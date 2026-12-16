@@ -795,6 +795,10 @@ impl Layer {
     }
 
     /// Like [`Self::set_color`], for the size.
+    #[expect(
+        clippy::float_cmp,
+        reason = "the size is rounded to a whole step, so only a real change pushes an undo"
+    )]
     pub fn set_size(&mut self, size: f32) {
         let (min, max) = self.size_range();
         let clamped = size.round().clamp(min as f32, max as f32);
@@ -957,6 +961,10 @@ impl Layer {
     /// local coordinates, so a shape can never be dragged out of the image.
     /// Returns whether the shape actually moved: a pointer clamped against the
     /// edge must not repaint the canvas for nothing.
+    #[expect(
+        clippy::float_cmp,
+        reason = "a shape pinned at an edge gets the same clamped offset again, exactly"
+    )]
     pub fn drag_edit(&mut self, x: f32, y: f32, viewport: [f32; 2]) -> bool {
         let Some(shift) = self.shift.as_mut() else {
             return false;
@@ -2226,6 +2234,10 @@ fn paint_gpui_pen(
 /// block: flat areas of a screenshot are the common case, and a mosaic at block
 /// size 4 over a large region is tens of thousands of quads to paint on every
 /// pointer move otherwise. The painted pixels are identical either way.
+#[expect(
+    clippy::float_cmp,
+    reason = "blocks of one row take the exact row and height of the loop that made them"
+)]
 fn mosaic_blocks(
     from: [f32; 2],
     to: [f32; 2],
@@ -3253,6 +3265,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "block sizes are exact multiples of the block step"
+    )]
     fn mosaic_blocks_are_sampled_once_per_geometry() {
         // Two 8 px colour fields, so a block never straddles the seam.
         let mut image = RgbaImage::new(64, 64);
@@ -3335,6 +3351,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "block sizes are exact multiples of the block step"
+    )]
     fn mosaic_blocks_merge_only_equal_neighbours() {
         // Every 8 px block is flat but its own colour, so nothing may merge and
         // the grid stays exactly as the geometry asks for.
@@ -4664,6 +4684,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::float_cmp,
+        reason = "both runs compute the same block geometry with the same operations"
+    )]
     fn clipped_mosaic_blocks_match_the_same_full_frame_blocks() {
         let source = RgbaImage::from_fn(16, 16, |x, y| Rgba([x as u8 * 16, y as u8 * 16, 0, 255]));
         let from = [2.0, 2.0];

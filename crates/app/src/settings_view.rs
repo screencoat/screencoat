@@ -364,6 +364,10 @@ impl SettingsView {
         t!("settings.hotkey.idle").to_string()
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the page builders share one call form in `render`; some of them read the view"
+    )]
     fn general_page(&self) -> SettingPage {
         let defaults = Config::default();
         SettingPage::new(t!("settings.page.general").to_string())
@@ -464,6 +468,10 @@ impl SettingsView {
             )
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the page builders share one call form in `render`; some of them read the view"
+    )]
     fn capture_page(&self) -> SettingPage {
         let defaults = Config::default();
         SettingPage::new(t!("settings.page.capture").to_string())
@@ -511,7 +519,7 @@ impl SettingsView {
                                 |cx: &App| AppSettings::get(cx).capture.save_dir.is_some(),
                                 |_, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.capture.save_dir = None
+                                        config.capture.save_dir = None;
                                     });
                                 },
                             ),
@@ -621,6 +629,10 @@ impl SettingsView {
             )
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the page builders share one call form in `render`; some of them read the view"
+    )]
     fn watermark_page(&mut self, cx: &mut Context<Self>) -> SettingPage {
         let config = AppSettings::get(cx).watermark.clone();
         let mut keywords = watermark_editor_keywords();
@@ -647,6 +659,10 @@ impl SettingsView {
 }
 
 impl SettingsView {
+    #[expect(
+        clippy::unused_self,
+        reason = "the page builders share one call form in `render`; some of them read the view"
+    )]
     fn recording_page(&self, view: &Entity<SettingsView>) -> SettingPage {
         let defaults = RecordingConfig::default();
         let (min_fps, max_fps) = RecordingConfig::FPS_RANGE;
@@ -817,6 +833,10 @@ impl SettingsView {
             )
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the page builders share one call form in `render`; some of them read the view"
+    )]
     fn ocr_page(&self) -> SettingPage {
         SettingPage::new(t!("settings.page.ocr").to_string())
             .icon(Icon::new(LucideIcon::Languages))
@@ -851,6 +871,10 @@ impl SettingsView {
             )
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the page builders share one call form in `render`; some of them read the view"
+    )]
     fn history_page(&self) -> SettingPage {
         let defaults = HistoryConfig::default();
         SettingPage::new(t!("settings.page.history").to_string())
@@ -866,7 +890,7 @@ impl SettingsView {
                                 |cx: &App| AppSettings::get(cx).history.enabled,
                                 |value: bool, cx: &mut App| {
                                     AppSettings::update(cx, |config| {
-                                        config.history.enabled = value
+                                        config.history.enabled = value;
                                     });
                                 },
                             )
@@ -929,6 +953,10 @@ impl SettingsView {
             )
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "the page builders share one call form in `render`; some of them read the view"
+    )]
     fn about_page(&self) -> SettingPage {
         let mut application = SettingGroup::new()
             .title(t!("settings.group.application").to_string())

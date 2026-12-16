@@ -683,6 +683,10 @@ impl CaptureIntent {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent options and hover flags of one capture, not the states of one machine"
+)]
 pub struct CaptureSession {
     /// One entry per overlay window; `frames` is filled after the freeze.
     slots: Vec<SessionSlot>,
@@ -1603,14 +1607,14 @@ impl CaptureSession {
         if !self.element_snap || !still_here {
             return;
         }
+        let (levels, preferred) = element_levels(&elements, pending.window);
         self.element_cache = Some(ElementCache {
             frame_ix: pending.frame_ix,
             window_id: pending.window_id,
             window: pending.window,
             queried_at: Instant::now(),
-            elements: elements.clone(),
+            elements,
         });
-        let (levels, preferred) = element_levels(&elements, pending.window);
         self.apply_hover(
             pending.frame_ix,
             pending.window_id,
@@ -1924,6 +1928,10 @@ impl CaptureSession {
         cx.notify();
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "an entity action called through `update`; it emits through `cx`"
+    )]
     pub fn request(&mut self, command: SessionCommand, cx: &mut Context<Self>) {
         cx.emit(command);
     }
@@ -2071,7 +2079,7 @@ impl CaptureSession {
             scale = scale.max(frame.physical_scale());
         }
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
-        Some((stitch_vertical(images), bounds, scale))
+        Some((stitch_vertical(&images), bounds, scale))
     }
 
     /// HDR pixels for Save, when they represent one uncombined source region.
@@ -2098,7 +2106,7 @@ impl CaptureSession {
 }
 
 /// Stack crops top to bottom on a transparent canvas wide enough for the widest.
-fn stitch_vertical(images: Vec<RgbaImage>) -> RgbaImage {
+fn stitch_vertical(images: &[RgbaImage]) -> RgbaImage {
     let width = images
         .iter()
         .map(RgbaImage::width)
@@ -2108,7 +2116,7 @@ fn stitch_vertical(images: Vec<RgbaImage>) -> RgbaImage {
     let height = images.iter().map(RgbaImage::height).sum::<u32>().max(1);
     let mut out = RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 0]));
     let mut y = 0;
-    for image in &images {
+    for image in images {
         image::imageops::replace(&mut out, image, 0, i64::from(y));
         y += image.height();
     }
@@ -2343,7 +2351,7 @@ mod tests {
     fn stitched_regions_stack_without_overlap() {
         let red = RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
         let green = RgbaImage::from_pixel(1, 1, image::Rgba([0, 255, 0, 255]));
-        let stitched = stitch_vertical(vec![red, green]);
+        let stitched = stitch_vertical(&[red, green]);
         assert_eq!(stitched.dimensions(), (2, 3));
         assert_eq!(stitched.get_pixel(0, 0), &image::Rgba([255, 0, 0, 255]));
         assert_eq!(stitched.get_pixel(1, 1), &image::Rgba([255, 0, 0, 255]));

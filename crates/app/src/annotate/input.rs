@@ -200,6 +200,8 @@ pub fn ime_caret_bounds(layer: &Layer, origin: Point<Pixels>, zoom: f32) -> Opti
 
 #[cfg(test)]
 mod tests {
+    use snapit_store::AnnotationConfig;
+
     use super::*;
     use crate::annotate::Tool;
 
@@ -265,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_draw_only_layer_draws_over_existing_shapes() {
-        let mut layer = Layer::draw_only(Default::default());
+        let mut layer = Layer::draw_only(AnnotationConfig::default());
         rect(&mut layer, [0.0, 0.0], [100.0, 100.0]);
         assert_eq!(layer.selected(), Some(0), "the last stroke stays picked");
         let first = format!("{:?}", layer.committed()[0]);
@@ -279,7 +281,7 @@ mod tests {
 
     #[test]
     fn the_laser_never_reaches_the_layer() {
-        let mut layer = Layer::draw_only(Default::default());
+        let mut layer = Layer::draw_only(AnnotationConfig::default());
         layer.set_tool(Tool::Text);
         press(&mut layer, [10.0, 10.0], false);
         apply_text_key(&mut layer, TextKey::Insert("Hi"));

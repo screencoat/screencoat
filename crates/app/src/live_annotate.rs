@@ -167,6 +167,10 @@ impl LiveSession {
     }
 
     /// Open one canvas per display and the toolbar, then start drawing.
+    #[expect(
+        clippy::unused_self,
+        reason = "an entity action called through `update`; it works through `cx`"
+    )]
     pub fn open(&mut self, cx: &mut Context<Self>) {
         let session = cx.entity();
         let displays: Vec<_> = cx
@@ -333,6 +337,10 @@ impl LiveSession {
 
     /// macOS: keep the toolbar out of the frozen screenshot. Windows keeps it
     /// out of every capture already (`WDA_EXCLUDEFROMCAPTURE`).
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(clippy::unused_self, reason = "only macOS hides the toolbar")
+    )]
     pub fn set_toolbar_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if let Some(toolbar) = &self.toolbar {
@@ -1130,7 +1138,7 @@ impl LiveCanvas {
     /// While drawing, the wheel (or Alt+wheel) changes the active tool's size
     /// like in every annotation view: the canvas has nothing to scroll.
     fn on_scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.drawing || !wheel_changes_size(&event.modifiers, false) {
+        if !self.drawing || !wheel_changes_size(event.modifiers, false) {
             return;
         }
         cx.stop_propagation();
@@ -1373,6 +1381,10 @@ pub struct LiveToolbar {
     /// Whether the pointer is on the card.
     card_hovered: bool,
     /// The part of the window that last took the mouse (`None`: all of it).
+    #[expect(
+        clippy::option_option,
+        reason = "`None`: no area applied yet; `Some(None)`: the whole window takes the mouse"
+    )]
     hit_area: Option<Option<Bounds<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }

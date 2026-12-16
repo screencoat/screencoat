@@ -201,6 +201,10 @@ fn scroll_status_info(snap: &ScrollSnapshot) -> ScrollStatusInfo {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a snapshot of independent display flags, compared to skip redundant renders"
+)]
 struct ScrollBarDisplayState {
     started: bool,
     finishing: bool,
@@ -245,6 +249,10 @@ fn drag_window(window: &mut Window) {
 /// Unified scrolling-capture control bar card shared by the floating
 /// `ScrollBar` window and the in-place `OverlayView` annotation state.
 #[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "each flag enables one independent control of the card"
+)]
 pub(crate) fn render_scroll_bar_card(
     controller: Entity<Controller>,
     snap: &ScrollSnapshot,
@@ -737,7 +745,7 @@ impl ScrollPreview {
         cx: &mut Context<Self>,
     ) -> Self {
         exclude_from_capture(window);
-        let _subscription = cx.observe(&controller, |_, _, cx| cx.notify());
+        let subscription = cx.observe(&controller, |_, _, cx| cx.notify());
         Self {
             controller,
             tile: None,
@@ -755,12 +763,8 @@ impl ScrollPreview {
             canvas_bounds: Rc::new(Cell::new(None)),
             viewport_height: Rc::new(Cell::new(None)),
             mosaics: Arc::new(Mutex::new(annotate::MosaicCache::default())),
-            _subscription,
+            _subscription: subscription,
         }
-    }
-
-    fn drag(&mut self, window: &mut Window) {
-        crate::native_window::begin_drag(window);
     }
 
     fn content_width(&self) -> f32 {
@@ -962,7 +966,7 @@ impl Render for ScrollPreview {
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, window, _| this.drag(window)),
+                        cx.listener(|_, _, window, _| drag_window(window)),
                     )
                     .child(
                         h_flex()

@@ -228,13 +228,13 @@ impl HistoryView {
                 }
                 match result {
                     Ok(image) => {
-                        clipboard::write_image(image, cx);
+                        clipboard::write_image(&image, cx);
                         Controller::global(cx).update(cx, |controller, cx| {
-                            controller.inform(t!("history.copied").to_string(), cx);
+                            controller.inform(&t!("history.copied"), cx);
                         });
                     }
                     Err(err) => Controller::global(cx).update(cx, |controller, cx| {
-                        controller.inform(t!("history.copy_failed", error = err).to_string(), cx);
+                        controller.inform(&t!("history.copy_failed", error = err), cx);
                     }),
                 }
             });

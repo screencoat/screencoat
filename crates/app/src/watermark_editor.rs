@@ -454,6 +454,10 @@ fn watermark_retained_references(
     retained
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent view and worker flags, not the states of one machine"
+)]
 pub(crate) struct WatermarkEditor {
     window_handle: AnyWindowHandle,
     target: WatermarkTarget,
@@ -1678,15 +1682,15 @@ impl WatermarkEditor {
         let mut saved_id = template_id.clone();
         AppSettings::update(cx, |config| {
             if let Some(id) = template_id.as_deref() {
-                config.watermark.rename_template(id, name.clone());
+                config.watermark.rename_template(id, &name);
             }
             saved_id = Some(
                 config
                     .watermark
-                    .save_template_design(template_id, name, design),
+                    .save_template_design(template_id, &name, design),
             );
         });
-        self.template_id = saved_id.clone();
+        self.template_id.clone_from(&saved_id);
         if let Some(id) = saved_id.as_deref()
             && let Some(saved) = AppSettings::get(cx).watermark.templates.get(id).cloned()
         {
@@ -1729,7 +1733,7 @@ impl WatermarkEditor {
         ))
     }
 
-    fn hit_test_handles(&self, pos: Point<Pixels>, rect: Bounds<Pixels>) -> HandleHit {
+    fn hit_test_handles(pos: Point<Pixels>, rect: Bounds<Pixels>) -> HandleHit {
         let rot_pt = point(
             rect.origin.x + rect.size.width * 0.5,
             rect.origin.y - px(ROTATE_STEM_PX),
@@ -1776,7 +1780,7 @@ impl WatermarkEditor {
                 rect.origin.x + rect.size.width * 0.5,
                 rect.origin.y + rect.size.height * 0.5,
             );
-            match self.hit_test_handles(event.position, rect) {
+            match Self::hit_test_handles(event.position, rect) {
                 HandleHit::Rotate => {
                     let start_angle = (event.position.y - center.y)
                         .as_f32()
@@ -2021,7 +2025,7 @@ impl WatermarkEditor {
         let mut next = CursorStyle::Arrow;
         if let (Some(layout), Some(preview)) = (self.preview_layout.get(), &self.preview) {
             if let Some(rect) = self.selected_screen_rect(&layout, preview) {
-                match self.hit_test_handles(pos, rect) {
+                match Self::hit_test_handles(pos, rect) {
                     HandleHit::Rotate => next = CursorStyle::OpenHand,
                     HandleHit::Corner(true) => next = CursorStyle::ResizeUpLeftDownRight,
                     HandleHit::Corner(false) => next = CursorStyle::ResizeUpRightDownLeft,
@@ -3444,11 +3448,7 @@ impl WatermarkEditor {
                                             let editor = editor.clone();
                                             let element_id = element.id.clone();
                                             move |_, _, cx| {
-                                                replace_image(
-                                                    editor.clone(),
-                                                    element_id.clone(),
-                                                    cx,
-                                                );
+                                                replace_image(&editor, element_id.clone(), cx);
                                             }
                                         }),
                                 ),
@@ -3613,7 +3613,7 @@ impl Render for WatermarkEditor {
         let selected_value = self.template_id.clone().unwrap_or_default();
         self.template_select.update(cx, |state, cx| {
             if choices != self.last_template_choices {
-                self.last_template_choices = choices.clone();
+                self.last_template_choices.clone_from(&choices);
                 state.set_items(choices.into(), window, cx);
             }
             if state.selected_value() != Some(&selected_value) {
@@ -3856,7 +3856,7 @@ fn add_images(editor: Entity<WatermarkEditor>, cx: &mut App) {
     .detach();
 }
 
-fn replace_image(editor: Entity<WatermarkEditor>, element_id: String, cx: &mut App) {
+fn replace_image(editor: &Entity<WatermarkEditor>, element_id: String, cx: &mut App) {
     let editor = editor.downgrade();
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: true,

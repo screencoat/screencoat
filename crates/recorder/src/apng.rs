@@ -19,17 +19,11 @@ pub(crate) fn encode(
     let started = std::time::Instant::now();
     let mut raw_writer = ApngWriter::new(BufWriter::new(file));
     let mut pending = receiver.into_iter();
-    let first = loop {
-        if let Some(frame) = pending.next() {
-            if let Some(scaled) = prepared(&frame.image, max_width) {
-                break (frame, scaled);
-            }
-        } else {
-            raw_writer.flush().context("failed to flush APNG file")?;
-            return Ok(());
-        }
+    let Some(first) = pending.next() else {
+        raw_writer.flush().context("failed to flush APNG file")?;
+        return Ok(());
     };
-    let (first, first_image) = first;
+    let first_image = prepared(&first.image, max_width);
     let (width, height) = first_image.dimensions();
     let mut encoder = Encoder::new(&mut raw_writer, width, height);
     encoder.set_depth(BitDepth::Eight);
@@ -54,9 +48,7 @@ pub(crate) fn encode(
     let mut write_time = std::time::Duration::ZERO;
 
     for frame in pending {
-        let Some(image) = prepared(&frame.image, max_width) else {
-            continue;
-        };
+        let image = prepared(&frame.image, max_width);
         if image.dimensions() != (width, height) {
             continue;
         }
@@ -95,10 +87,10 @@ pub(crate) fn encode(
     Ok(())
 }
 
-fn prepared(image: &Arc<RgbaImage>, max_width: Option<u32>) -> Option<Arc<RgbaImage>> {
+fn prepared(image: &Arc<RgbaImage>, max_width: Option<u32>) -> Arc<RgbaImage> {
     match video::prepare(image, max_width) {
-        Cow::Borrowed(_) => Some(Arc::clone(image)),
-        Cow::Owned(image) => Some(Arc::new(image)),
+        Cow::Borrowed(_) => Arc::clone(image),
+        Cow::Owned(image) => Arc::new(image),
     }
 }
 

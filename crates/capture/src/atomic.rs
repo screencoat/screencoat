@@ -64,7 +64,8 @@ fn create_sibling(path: &Path) -> Result<(PathBuf, File)> {
             .open(&temporary)
         {
             Ok(file) => return Ok((temporary, file)),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // The name is taken: the loop tries the next sequence number.
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => {
                 return Err(err)
                     .with_context(|| format!("failed to create {}", temporary.display()));

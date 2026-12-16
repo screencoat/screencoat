@@ -44,7 +44,7 @@ impl PermissionView {
     }
 
     /// Permissions worth showing, each with its current grant state.
-    fn rows(&self, cx: &App) -> Vec<(Permission, bool)> {
+    fn rows(cx: &App) -> Vec<(Permission, bool)> {
         let mut rows = vec![(
             Permission::ScreenRecording,
             permissions::screen_recording_granted(),
@@ -124,7 +124,7 @@ impl Render for PermissionView {
         let background = cx.theme().background;
         let foreground = cx.theme().foreground;
         let muted_foreground = cx.theme().muted_foreground;
-        let rows = self.rows(cx);
+        let rows = Self::rows(cx);
         let ready = rows.iter().all(|(_, granted)| *granted);
         let pending_capture = self.controller.read(cx).pending_capture().is_some();
         let screen_granted = permissions::screen_recording_granted();

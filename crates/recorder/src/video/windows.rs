@@ -136,7 +136,7 @@ pub(crate) fn open(
 pub(crate) struct Mp4Sink {
     writer: IMFSinkWriter,
     /// Must follow `writer`: dropping the sink releases the writer first.
-    _mf: MfSession,
+    mf: MfSession,
     stream: u32,
     width: u32,
     height: u32,
@@ -211,7 +211,7 @@ impl Mp4Sink {
 
         Ok(Self {
             writer,
-            _mf: mf,
+            mf,
             stream,
             width,
             height,
@@ -320,7 +320,7 @@ impl FrameSink for Mp4Sink {
         // Release the writer before MFShutdown; both explicit drops also make
         // the ordering independent of sink field destruction.
         drop(self.writer);
-        drop(self._mf);
+        drop(self.mf);
         log::info!("encoded {} frames to MP4", self.frames);
         log::info!(
             target: "timing",
@@ -344,7 +344,7 @@ pub(crate) struct HdrMp4Sink {
     path: PathBuf,
     writer: IMFSinkWriter,
     /// Must follow `writer`: dropping the sink releases the writer first.
-    _mf: MfSession,
+    mf: MfSession,
     stream: u32,
     width: u32,
     height: u32,
@@ -452,7 +452,7 @@ impl HdrMp4Sink {
         Ok(Self {
             path: path.to_path_buf(),
             writer,
-            _mf: mf,
+            mf,
             stream,
             width,
             height,
@@ -605,7 +605,7 @@ impl FrameSink for HdrMp4Sink {
         if let Err(err) = mp4_colour::insert(&self.path, &Nclx::HDR10) {
             log::warn!("failed to tag {} as HDR10: {err:#}", self.path.display());
         }
-        drop(self._mf);
+        drop(self.mf);
         log::info!("encoded {} HDR frames to MP4", self.frames);
         log::info!(
             target: "timing",

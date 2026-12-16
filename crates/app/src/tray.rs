@@ -265,6 +265,10 @@ fn with_platform_icon(builder: TrayIconBuilder, icon: Icon) -> TrayIconBuilder {
 }
 
 fn tray_icon_rgba() -> (Vec<u8>, u32, u32) {
+    const T: u32 = 4;
+    const ARM: u32 = 10;
+    const INSET: u32 = 3;
+
     // macOS only reads the alpha channel of a template icon; Windows draws the
     // pixels as-is, where white disappears on a light taskbar.
     let ink: [u8; 4] = if cfg!(target_os = "macos") {
@@ -281,9 +285,6 @@ fn tray_icon_rgba() -> (Vec<u8>, u32, u32) {
             }
         }
     };
-    const T: u32 = 4;
-    const ARM: u32 = 10;
-    const INSET: u32 = 3;
     let far = ICON_SIZE - INSET - T;
     let far_arm = ICON_SIZE - INSET - ARM;
     paint(&mut rgba, INSET, INSET, ARM, T);

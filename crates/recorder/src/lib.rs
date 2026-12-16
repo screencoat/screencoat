@@ -505,7 +505,7 @@ impl Recorder {
             region,
             options,
             output,
-            RecorderStart::default(),
+            &RecorderStart::default(),
         )
     }
 
@@ -514,7 +514,7 @@ impl Recorder {
         region: Region,
         options: RecordOptions,
         output: impl AsRef<Path>,
-        start: RecorderStart,
+        start: &RecorderStart,
     ) -> Result<Self> {
         if start.cancelled.load(Ordering::Relaxed) {
             anyhow::bail!("recording start cancelled");
@@ -540,6 +540,7 @@ impl Recorder {
         // for the first one so the UI timer and the saved clip share an origin
         // and the first second is not silently lost.
         let (ready_tx, ready_rx) = sync_channel::<StartReady>(1);
+        let (max_duration, format) = (options.max_duration, options.format);
         let capture_thread = {
             let stop = stop.clone();
             let frames = frames.clone();
@@ -547,7 +548,7 @@ impl Recorder {
                 monitor_id,
                 region,
                 output: output.clone(),
-                options: options.clone(),
+                options,
                 stop,
                 paused: paused.clone(),
                 frames,
@@ -618,9 +619,9 @@ impl Recorder {
             frames,
             kept_windows,
             started: media_origin,
-            max_duration: options.max_duration,
+            max_duration,
             output,
-            format: options.format,
+            format,
             capture_thread: Some(capture_thread),
         })
     }
@@ -1355,6 +1356,10 @@ fn spatial_sample_regions(frame: &RgbaImage, regions: &[PixelRect], target: usiz
 }
 
 /// Quantize and append frames to the file until the channel closes.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "writer-thread entry, like apng::encode: the thread owns the channel and watermark"
+)]
 fn encode_gif(
     receiver: Receiver<PendingFrame>,
     file: File,
@@ -2970,7 +2975,7 @@ mod tests {
             Region::new(0., 0., 1., 1.),
             RecordOptions::default(),
             std::env::temp_dir().join("snapit-cancelled-start.gif"),
-            start,
+            &start,
         );
         let error = result.err().expect("a cancelled start fails");
         assert!(

@@ -158,8 +158,9 @@ pub fn open_file(
             Ok(image) => Controller::global(cx).update(cx, |controller, cx| {
                 controller.open_image_editor_from_history(image, scale, display_id, cx);
             }),
-            Err(err) => Controller::global(cx)
-                .update(cx, |controller, cx| controller.fail(format!("{err:#}"), cx)),
+            Err(err) => Controller::global(cx).update(cx, |controller, cx| {
+                controller.fail(&format!("{err:#}"), cx);
+            }),
         });
     })
     .detach();
@@ -483,12 +484,11 @@ fn crop_and_shift_shapes(
     let bottom = crop.bottom.clamp(top + 1, height);
     let full = left == 0 && top == 0 && right == width && bottom == height;
     let cropped = match image {
-        ImageSource::Memory(_) if full => image.clone(),
+        ImageSource::Memory(_) | ImageSource::Disk(_) if full => image.clone(),
         ImageSource::Memory(image) => ImageSource::Memory(Arc::new(
             image::imageops::crop_imm(image.as_ref(), left, top, right - left, bottom - top)
                 .to_image(),
         )),
-        ImageSource::Disk(_) if full => image.clone(),
         ImageSource::Disk(image) => {
             ImageSource::Disk(Arc::new(image.crop(left, top, right, bottom)?))
         }
@@ -582,6 +582,10 @@ fn zoomed_scroll_offset(
     )
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "crop_mode and pan_mode toggle as exclusive modes; the other flags are independent"
+)]
 pub struct ImageEditorView {
     image: Arc<ImageSource>,
     hdr: Option<Arc<HdrImage>>,
@@ -1113,7 +1117,7 @@ impl ImageEditorView {
     ) {
         // The plain wheel scrolls the image; Alt+wheel changes the size, as in
         // every annotation view.
-        if !self.crop_mode && wheel_changes_size(&event.modifiers, true) {
+        if !self.crop_mode && wheel_changes_size(event.modifiers, true) {
             let current = self.annotations.style().size;
             self.style_controls.update(cx, |controls, cx| {
                 controls.wheel_size(current, event.delta, cx);

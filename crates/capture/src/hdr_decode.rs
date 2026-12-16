@@ -19,9 +19,8 @@ use crate::HDR_CICP;
 /// `Ok(None)` for any ordinary PNG (callers fall back to the generic decoder).
 pub fn decode_hdr_png_preview(bytes: &[u8]) -> Result<Option<RgbaImage>> {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    let mut reader = match decoder.read_info() {
-        Ok(reader) => reader,
-        Err(_) => return Ok(None),
+    let Ok(mut reader) = decoder.read_info() else {
+        return Ok(None);
     };
     let (width, height, is_hdr) = {
         let info = reader.info();

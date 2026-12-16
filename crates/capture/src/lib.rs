@@ -886,7 +886,10 @@ fn pq_lut() -> &'static [u16; PQ_STEPS] {
         const C1: f64 = 3424.0 / 4096.0;
         const C2: f64 = 2413.0 / 128.0;
         const C3: f64 = 2392.0 / 128.0;
-        let mut lut = Box::new([0u16; PQ_STEPS]);
+        let mut lut: Box<[u16; PQ_STEPS]> = vec![0; PQ_STEPS]
+            .into_boxed_slice()
+            .try_into()
+            .expect("the vector has PQ_STEPS items");
         for (index, code) in lut.iter_mut().enumerate() {
             let normalized = index as f64 / (PQ_STEPS - 1) as f64;
             let luminance = normalized * normalized;

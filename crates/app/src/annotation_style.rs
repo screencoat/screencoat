@@ -159,6 +159,10 @@ impl StyleControls {
     /// host is editing. Call it from the host's `render`. `set_value` emits no
     /// change event and preserves the slider's drag state, so this is safe
     /// during a drag.
+    #[expect(
+        clippy::float_cmp,
+        reason = "change detection: any other value must reach the slider"
+    )]
     pub fn sync(&mut self, tool: Tool, style: Style, window: &mut Window, cx: &mut Context<Self>) {
         self.active = tool.key();
         let ix = self.active.index();
@@ -239,6 +243,10 @@ impl StyleControls {
     /// the active tool's size from `current`, the host's style, by the whole
     /// notches turned so far. Wheel up is bigger. Saved like a slider change;
     /// the host's next [`Self::sync`] moves the slider.
+    #[expect(
+        clippy::float_cmp,
+        reason = "change detection: an equal size means the clamp absorbed the wheel step"
+    )]
     pub fn wheel_size(&mut self, current: f32, delta: ScrollDelta, cx: &mut Context<Self>) {
         let notches = match delta {
             ScrollDelta::Lines(lines) => lines.y / native_window::wheel_lines_per_notch(),
@@ -315,7 +323,7 @@ const WHEEL_PIXELS_PER_NOTCH: f32 = 40.;
 /// does in every view, the plain wheel too where it has nothing to scroll
 /// (`view_scrolls`: the image editor and scroll annotation scroll with it).
 /// Other modifiers keep their meaning (Ctrl zooms, Shift scrolls sideways).
-pub fn wheel_changes_size(modifiers: &Modifiers, view_scrolls: bool) -> bool {
+pub fn wheel_changes_size(modifiers: Modifiers, view_scrolls: bool) -> bool {
     if modifiers.control || modifiers.platform || modifiers.shift || modifiers.function {
         return false;
     }
@@ -382,11 +390,11 @@ mod tests {
             control: true,
             ..Modifiers::default()
         };
-        assert!(wheel_changes_size(&plain, false));
-        assert!(!wheel_changes_size(&plain, true));
-        assert!(wheel_changes_size(&alt, true));
-        assert!(wheel_changes_size(&alt, false));
-        assert!(!wheel_changes_size(&ctrl, false), "Ctrl zooms");
+        assert!(wheel_changes_size(plain, false));
+        assert!(!wheel_changes_size(plain, true));
+        assert!(wheel_changes_size(alt, true));
+        assert!(wheel_changes_size(alt, false));
+        assert!(!wheel_changes_size(ctrl, false), "Ctrl zooms");
     }
 
     #[test]

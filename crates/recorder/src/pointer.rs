@@ -17,6 +17,10 @@ pub const CLICK_PALETTE: [[u8; 3]; 7] = [
 ];
 const CLICK_PREVIEW_SIZE: u32 = 64;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent recording options and dirty flags, not the states of one machine"
+)]
 pub(crate) struct PointerState {
     monitor: Option<MonitorInfo>,
     region: Region,
@@ -169,7 +173,7 @@ impl PointerState {
     }
 
     pub(crate) fn sample(&mut self, at: Duration) {
-        let Some(sample) = self.poll() else {
+        let Some(sample) = Self::poll() else {
             return;
         };
         let pressed = sample.buttons & !self.buttons;
@@ -231,7 +235,7 @@ impl PointerState {
     }
 
     pub(crate) fn sample_paused(&mut self) {
-        let Some(sample) = self.poll() else {
+        let Some(sample) = Self::poll() else {
             return;
         };
         self.buttons = sample.buttons;
@@ -501,7 +505,7 @@ impl PointerState {
     }
 
     #[cfg(target_os = "macos")]
-    fn poll(&self) -> Option<PointerSample> {
+    fn poll() -> Option<PointerSample> {
         use objc2_app_kit::NSEvent;
         use objc2_core_graphics::{CGEvent, CGEventSource, CGEventSourceStateID, CGMouseButton};
         let event = CGEvent::new(None)?;
@@ -524,7 +528,7 @@ impl PointerState {
     }
 
     #[cfg(target_os = "windows")]
-    fn poll(&self) -> Option<PointerSample> {
+    fn poll() -> Option<PointerSample> {
         use windows::Win32::{
             Foundation::POINT,
             UI::{
@@ -559,7 +563,7 @@ impl PointerState {
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    fn poll(&self) -> Option<PointerSample> {
+    fn poll() -> Option<PointerSample> {
         None
     }
 }
@@ -1749,16 +1753,15 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
             },
             bmiColors: [zeroed()],
         };
-        let bitmap = match CreateDIBSection(
+        let Ok(bitmap) = CreateDIBSection(
             Some(dc),
             &raw const info,
             DIB_RGB_COLORS,
             &raw mut bits,
             Some(HANDLE::default()),
             0,
-        ) {
-            Ok(bitmap) => bitmap,
-            Err(_) => return None,
+        ) else {
+            return None;
         };
         resources.bitmap = Some(bitmap);
         if bits.is_null() {

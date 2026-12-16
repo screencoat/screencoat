@@ -58,8 +58,7 @@ impl ScrollSpeed {
             20.0_f32
         } else {
             match self {
-                Self::Slow => 16.0,
-                Self::Medium => 16.0,
+                Self::Slow | Self::Medium => 16.0,
                 Self::Fast => 12.0,
             }
         };
@@ -595,6 +594,10 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
+    #[expect(
+        clippy::decimal_bitwise_operands,
+        reason = "decimal words match the inputs: 40 000, and 65 526 for -10 as u16"
+    )]
     fn wheel_coordinates_preserve_signed_virtual_desktop_positions() {
         assert_eq!(
             wheel_lparam(-10.0, 40_000.0).0 as u32,

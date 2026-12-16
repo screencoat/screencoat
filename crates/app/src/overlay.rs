@@ -466,9 +466,13 @@ impl OverlayView {
         cx.notify();
     }
 
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "the field only keeps the subscription alive; it is never read"
+    )]
     pub fn enter_scroll_annotation(
         &mut self,
-        controller: Entity<Controller>,
+        controller: &Entity<Controller>,
         selection: Bounds<Pixels>,
         toolbar_origin: Option<Point<Pixels>>,
         window: &mut Window,
@@ -485,7 +489,7 @@ impl OverlayView {
         self.style_bounds.set(None);
         self.toolbar_position = toolbar_origin;
         self.toolbar_drag = None;
-        self._scroll_subscription = Some(cx.observe(&controller, |_, _, cx| cx.notify()));
+        self._scroll_subscription = Some(cx.observe(controller, |_, _, cx| cx.notify()));
         self.scroll_annotation = Some(controller.downgrade());
         #[cfg(target_os = "macos")]
         {
@@ -498,6 +502,10 @@ impl OverlayView {
         cx.notify();
     }
 
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "the field only keeps the subscription alive; dropping it ends the subscription"
+    )]
     pub fn exit_scroll_annotation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The pending style edits belong to the scroll layer that is going away.
         self.flush_style_persist(cx);
@@ -963,6 +971,13 @@ impl OverlayView {
     /// `on_mouse_up(Left)` never closes a drag whose hotkey is still held.
     /// Nothing to rewrite anywhere else, which leaves the parameters unread.
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(
+            clippy::unused_self,
+            reason = "a `cx.listener` handler; only macOS reads the event"
+        )
+    )]
     fn on_right_mouse_up(
         &mut self,
         event: &MouseUpEvent,
@@ -983,7 +998,7 @@ impl OverlayView {
             cx.stop_propagation();
             // The plain wheel scrolls the capture; Alt+wheel changes the size,
             // as in every annotation view.
-            if wheel_changes_size(&event.modifiers, true) {
+            if wheel_changes_size(event.modifiers, true) {
                 self.wheel_size(event.delta, cx);
                 return;
             }
@@ -1000,7 +1015,7 @@ impl OverlayView {
         }
         // Annotating, the wheel changes the size, as in every annotation view.
         if self.annotating(cx) {
-            if wheel_changes_size(&event.modifiers, false) {
+            if wheel_changes_size(event.modifiers, false) {
                 cx.stop_propagation();
                 self.wheel_size(event.delta, cx);
             }
@@ -1244,7 +1259,6 @@ impl OverlayView {
     }
 
     fn render_mask(
-        &self,
         selections: &[Bounds<Pixels>],
         dim: bool,
         viewport: Bounds<Pixels>,
@@ -2110,7 +2124,7 @@ impl OverlayView {
         let Some(controller) = self.scroll_controller() else {
             return recording_frame(
                 selection,
-                Bounds::new(Default::default(), window.viewport_size()),
+                Bounds::new(Point::default(), window.viewport_size()),
                 window.scale_factor(),
                 false,
                 cx,
@@ -2122,7 +2136,7 @@ impl OverlayView {
         else {
             return recording_frame(
                 selection,
-                Bounds::new(Default::default(), window.viewport_size()),
+                Bounds::new(Point::default(), window.viewport_size()),
                 window.scale_factor(),
                 false,
                 cx,
@@ -2138,7 +2152,7 @@ impl OverlayView {
         let finishing = controller.read(cx).is_finishing_scroll();
         let can_act = !finishing;
         let can_export = snap.started && !finishing;
-        let viewport = Bounds::new(Default::default(), window.viewport_size());
+        let viewport = Bounds::new(Point::default(), window.viewport_size());
         let theme = cx.theme().clone();
         let current = layer.tool();
         let can_undo = layer.can_undo();
@@ -2415,7 +2429,7 @@ impl Render for OverlayView {
             if self.scroll_annotation.is_some() {
                 return self.render_scroll_annotation(selection, window, cx);
             }
-            let viewport = Bounds::new(Default::default(), window.viewport_size());
+            let viewport = Bounds::new(Point::default(), window.viewport_size());
             return recording_frame(
                 selection,
                 viewport,
@@ -2491,7 +2505,7 @@ impl Render for OverlayView {
             let (w, h) = physical_size(bounds);
             format!("{w} × {h}")
         });
-        let viewport = Bounds::new(Default::default(), window.viewport_size());
+        let viewport = Bounds::new(Point::default(), window.viewport_size());
         let shadows = selection_shadow(AppSettings::get(cx).capture.selection_shadow);
         let theme = cx.theme();
         let (ring, label_bg, label_fg, muted, radius, toast_border, danger) = (
@@ -2631,7 +2645,7 @@ impl Render for OverlayView {
                     .size_full()
                     .object_fit(ObjectFit::Fill),
             )
-            .children(self.render_mask(
+            .children(Self::render_mask(
                 &mask_holes,
                 session.selection().is_some() || hover_bounds.is_some(),
                 viewport,

@@ -188,7 +188,7 @@ pub(crate) fn dispatch(request: LaunchRequest, cx: &mut App) {
             controller.start_capture(CaptureIntent::Choose, cx);
         }),
         LaunchRequest::Draw => {
-            Controller::global(cx).update(cx, Controller::toggle_live_annotation)
+            Controller::global(cx).update(cx, Controller::toggle_live_annotation);
         }
         LaunchRequest::Settings => Controller::global(cx).update(cx, |controller, cx| {
             controller.open_panel(Panel::Settings, cx);

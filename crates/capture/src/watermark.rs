@@ -576,6 +576,7 @@ fn blend_hdr_pixel(
     alpha: u32,
 ) {
     let start = (y as usize * image_width as usize + x as usize) * 6;
+    let opaque = alpha == 255;
     let alpha = alpha as f32 / 255.0;
     let inverse = 1.0 - alpha;
     let linear = srgb_to_linear_table();
@@ -583,7 +584,7 @@ fn blend_hdr_pixel(
         let at = start + channel * 2;
         let old = f16_bits_to_f32(u16::from_le_bytes([raw[at], raw[at + 1]]));
         let source = linear[src[channel] as usize] * white_scale;
-        let mixed = if alpha == 1.0 {
+        let mixed = if opaque {
             source
         } else {
             source * alpha + old * inverse

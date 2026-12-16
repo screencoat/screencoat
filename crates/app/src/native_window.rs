@@ -35,6 +35,13 @@ pub mod level {
 }
 
 /// Run after the window has presented a frame with its current content.
+#[cfg_attr(
+    target_os = "macos",
+    expect(
+        clippy::used_underscore_binding,
+        reason = "only macOS reads `_cx`; the underscore avoids unused_variables elsewhere"
+    )
+)]
 pub(crate) fn after_presented_frame(
     window: &mut Window,
     _cx: &mut App,
@@ -166,7 +173,7 @@ pub(crate) fn open_popup<R: OpenedWindow>(
         let opened = open(options, cx);
         let cloaked = cloak.map(win::CloakNewWindows::finish).unwrap_or_default();
         match &opened {
-            Ok(window) => win::settle_popup(popup, window.any_window(), target, cloaked, cx),
+            Ok(window) => win::settle_popup(popup, window.any_window(), target, &cloaked, cx),
             Err(_) => win::uncloak_strays(popup.label, &cloaked, None),
         }
         opened
@@ -530,6 +537,14 @@ impl FocusTarget {
 
     /// The macOS app to hand focus back to, in the form the capture overlay
     /// keeps it (`None` on other platforms).
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(clippy::unused_self, reason = "only macOS keeps a pid")
+    )]
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unnecessary_wraps, reason = "the other platforms return None")
+    )]
     pub(crate) fn pid(self) -> Option<i32> {
         #[cfg(target_os = "macos")]
         {
@@ -1108,7 +1123,7 @@ pub(crate) mod win {
         popup: super::Popup,
         handle: AnyWindowHandle,
         target: Option<DeviceRect>,
-        cloaked: Vec<isize>,
+        cloaked: &[isize],
         cx: &mut App,
     ) {
         let label = popup.label;
@@ -1117,7 +1132,7 @@ pub(crate) mod win {
             .ok()
             .flatten()
             .map(|hwnd| hwnd as isize);
-        uncloak_strays(label, &cloaked, own);
+        uncloak_strays(label, cloaked, own);
         let Some(own) = own else {
             log::warn!("popup {label}: no native window handle; left where GPUI put it");
             return;
@@ -1535,8 +1550,8 @@ pub(crate) mod macos {
     }
 
     /// Follow the user across Spaces and over full-screen apps, and stay out
-    /// of Cmd-` cycling. The previous value is logged, since GPUI's defaults
-    /// for its panels are not documented.
+    /// of the Cmd+backtick window cycling. The previous value is logged, since
+    /// GPUI's defaults for its panels are not documented.
     pub fn set_collection_behavior(window: &mut Window) {
         const CAN_JOIN_ALL_SPACES: usize = 1 << 0;
         const STATIONARY: usize = 1 << 4;

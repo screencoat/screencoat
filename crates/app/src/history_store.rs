@@ -215,7 +215,7 @@ impl HistoryStore {
                 )
             }
         });
-        self.insert_returning_path(task, epoch, cx)
+        Self::insert_returning_path(task, epoch, cx)
     }
 
     /// The returned task finishes once `path` has been copied, so the caller
@@ -236,23 +236,21 @@ impl HistoryStore {
         let task = cx.background_spawn(async move {
             NewEntry::file(&dir, &path, kind, &preview, scale_factor)
         });
-        self.insert_when_ready(task, epoch, cx)
+        Self::insert_when_ready(task, epoch, cx)
     }
 
     fn insert_when_ready(
-        &mut self,
         task: Task<Result<NewEntry>>,
         epoch: u64,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let task = self.insert_returning_path(task, epoch, cx);
+        let task = Self::insert_returning_path(task, epoch, cx);
         cx.spawn(async move |_, _| {
             let _ = task.await;
         })
     }
 
     fn insert_returning_path(
-        &mut self,
         task: Task<Result<NewEntry>>,
         epoch: u64,
         cx: &mut Context<Self>,
