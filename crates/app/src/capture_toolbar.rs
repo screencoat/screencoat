@@ -136,7 +136,10 @@ pub fn toolbar_button(
 /// Appends `tools` (e.g. [`Tool::CAPTURE`]) plus Undo and Clear onto `toolbar`,
 /// then the style section when the host shows it inline in the same row
 /// (`inline_style`, from [`render_style_section`]).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row state plus one callback per button"
+)]
 pub fn append_annotation_tools(
     mut toolbar: Toolbar,
     id_prefix: &'static str,
@@ -196,7 +199,7 @@ pub fn append_annotation_tools(
 }
 
 /// Appends the trailing OCR, Pin, Save, Cancel, and primary Copy actions.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one callback per export button")]
 pub fn append_export_actions(
     toolbar: Toolbar,
     id_prefix: &'static str,

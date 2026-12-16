@@ -63,13 +63,19 @@ pub(crate) fn display(monitor: &Monitor) -> Result<RgbaImage> {
 
 // ScreenCaptureKit is the supported replacement, but its first frame needs an
 // async stream setup that costs more than this deprecated synchronous grab.
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "ScreenCaptureKit needs a slower async stream setup for its first frame"
+)]
 fn display_bitmap(id: u32) -> Option<CFRetained<CGImage>> {
     use objc2_core_graphics::CGDisplayCreateImage;
     CGDisplayCreateImage(id)
 }
 
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "ScreenCaptureKit needs a slower async stream setup for its first frame"
+)]
 fn screen_bitmap(bounds: CGRect) -> Option<CFRetained<CGImage>> {
     use objc2_core_graphics::CGWindowListCreateImage;
     CGWindowListCreateImage(

@@ -959,7 +959,10 @@ struct Downloaded {
 
 /// Put `new` in place of the binary `exe`, which may be running. On Windows
 /// the running exe cannot be overwritten but can be renamed out of the way.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(
+    all(target_os = "macos", not(test)),
+    expect(dead_code, reason = "macOS hands the disk image to the user instead")
+)]
 fn replace_binary(new: &Path, exe: &Path) -> Result<()> {
     let staged = with_suffix(exe, ".new");
     let _ = fs::remove_file(&staged);
@@ -1554,7 +1557,10 @@ pub(crate) enum Phase {
     /// Downloaded and verified, waiting for the user's click.
     Ready,
     /// Windows only: the installer helper is running.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(
+        target_os = "macos",
+        expect(dead_code, reason = "only Windows runs an installer helper")
+    )]
     Installing,
     Failed(String),
 }

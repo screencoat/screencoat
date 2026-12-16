@@ -33,7 +33,13 @@ use anyhow::{Result, bail};
 use crate::{OcrEngine, RgbaImage, TextBlock};
 
 /// Pixel-space OCR lines, independent of `WinRT`, so fixtures run on any host.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Windows engine uses the mapping outside tests"
+    )
+)]
 mod mapping {
     use crate::{RgbaImage, TextBlock, TextBounds};
 

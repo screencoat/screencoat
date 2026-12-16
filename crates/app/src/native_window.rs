@@ -65,7 +65,13 @@ pub(crate) fn after_presented_frame(
 /// How a `WindowKind::PopUp` window goes on screen; see [`open_popup`]. Only
 /// Windows acts on it.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "windows"),
+    expect(
+        dead_code,
+        reason = "only the Windows open path reads the label and reveal"
+    )
+)]
 pub(crate) struct Popup {
     /// Names the window in the log.
     label: &'static str,
@@ -107,7 +113,13 @@ impl Popup {
 }
 
 /// What an open call returns, reduced to its window.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "windows"),
+    expect(
+        dead_code,
+        reason = "only the Windows open path needs the window handle"
+    )
+)]
 pub(crate) trait OpenedWindow {
     fn any_window(&self) -> AnyWindowHandle;
 }

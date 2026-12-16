@@ -934,7 +934,10 @@ impl OverlayView {
 
     /// The ctrl+left rewrite is a macOS thing, so only macOS reads the event
     /// and the window.
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, reason = "only macOS reads the event and the window")
+    )]
     fn on_right_click(
         &mut self,
         event: &MouseDownEvent,
@@ -970,7 +973,10 @@ impl OverlayView {
     /// macOS GPUI also rewrites ctrl+left *up* into a right up, so the regular
     /// `on_mouse_up(Left)` never closes a drag whose hotkey is still held.
     /// Nothing to rewrite anywhere else, which leaves the parameters unread.
-    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, reason = "only macOS reads the event and the window")
+    )]
     #[cfg_attr(
         not(target_os = "macos"),
         expect(

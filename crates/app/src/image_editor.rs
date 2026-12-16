@@ -82,7 +82,10 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the image editor's inputs plus the app"
+)]
 pub fn open(
     image: ImageSource,
     hdr: Option<Arc<HdrImage>>,
@@ -621,7 +624,10 @@ pub struct ImageEditorView {
 }
 
 impl ImageEditorView {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the image editor's inputs plus the window and context"
+    )]
     fn new(
         image: ImageSource,
         hdr: Option<Arc<HdrImage>>,

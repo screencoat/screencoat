@@ -3763,7 +3763,10 @@ impl Controller {
         cx.notify();
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the image editor's inputs, passed on unchanged"
+    )]
     fn open_image_editor(
         &mut self,
         image: ImageSource,
@@ -3805,7 +3808,10 @@ impl Controller {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the image editor's inputs, passed on unchanged"
+    )]
     fn open_image_editor_inner(
         &mut self,
         image: ImageSource,

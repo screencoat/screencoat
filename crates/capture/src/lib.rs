@@ -610,7 +610,10 @@ impl LiveRecorder {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument sets one xcap recorder option"
+    )]
     pub fn start_with_tuning(
         monitor_id: u32,
         region: Region,

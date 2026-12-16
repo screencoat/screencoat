@@ -147,7 +147,10 @@ struct WatermarkTemplateSelect {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "kept for future callers: each variant names a page; only General and History are opened by name"
+)]
 pub enum SettingsPage {
     #[default]
     General = 0,

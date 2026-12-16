@@ -355,7 +355,6 @@ impl FrameQueue {
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 enum QueuePop {
     Frame {
         image: Arc<stitch::PooledImage>,

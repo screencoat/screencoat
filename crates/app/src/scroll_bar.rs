@@ -248,7 +248,10 @@ fn drag_window(window: &mut Window) {
 
 /// Unified scrolling-capture control bar card shared by the floating
 /// `ScrollBar` window and the in-place `OverlayView` annotation state.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the card state plus one callback per control"
+)]
 #[expect(
     clippy::fn_params_excessive_bools,
     reason = "each flag enables one independent control of the card"

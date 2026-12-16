@@ -51,7 +51,6 @@ fn decode_operation(encoded: u64) -> Option<(u64, u64)> {
 
 /// The CAS result for retiring `id`: `None` means a newer operation owns the
 /// slot, while `Some(0)` means this operation was retired.
-#[allow(dead_code)] // Used by the retirement API and its lifecycle tests.
 fn retire_matching(encoded: u64, id: u64) -> Option<u64> {
     decode_operation(encoded)
         .is_some_and(|(current, _)| current == id)
@@ -86,7 +85,6 @@ fn begin(kind: u64) -> u64 {
 
 /// Retire the active operation only if `id` still owns the correlation slot.
 /// Returns `false` when a later capture/record/scroll has replaced it.
-#[allow(dead_code)] // Controller/scroll lifecycle integration calls this next.
 pub fn retire_operation(id: u64) -> bool {
     let mut current = ACTIVE_OPERATION.load(Ordering::Acquire);
     loop {

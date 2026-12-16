@@ -1348,7 +1348,13 @@ mod tests {
         assert!(!dir.path().join(format!("{pending_id}.thumb.png")).exists());
     }
 
-    #[cfg_attr(windows, allow(clippy::permissions_set_readonly_false))]
+    #[cfg_attr(
+        windows,
+        expect(
+            clippy::permissions_set_readonly_false,
+            reason = "Windows has no Unix mode bits to make world-writable"
+        )
+    )]
     #[test]
     fn permission_failure_cleans_the_candidate_and_preserves_indexed_files() {
         let dir = tempfile::tempdir().unwrap();

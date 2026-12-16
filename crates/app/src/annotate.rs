@@ -1939,7 +1939,10 @@ pub(crate) fn paint_layer(
     paint_layer_zoomed(layer, origin, scale, 1.0, source, mosaics, window, cx);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a GPUI paint helper: the layer inputs plus the window and app"
+)]
 pub(crate) fn paint_layer_zoomed(
     layer: &Layer,
     origin: Point<Pixels>,
@@ -1968,7 +1971,10 @@ pub(crate) fn paint_layer_zoomed(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a GPUI paint helper: the layer inputs plus the window and app"
+)]
 pub(crate) fn paint_layer_zoomed_clipped(
     layer: &Layer,
     origin: Point<Pixels>,
@@ -2376,7 +2382,10 @@ fn paint_gpui_mosaic_zoomed(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a GPUI paint helper: the text inputs plus the window and app"
+)]
 fn paint_gpui_text(
     window: &mut Window,
     cx: &mut App,

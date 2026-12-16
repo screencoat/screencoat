@@ -1301,7 +1301,10 @@ fn rotate_rgba_with_offset(image: &RgbaImage, degrees: f32) -> Result<(RgbaImage
     Ok((image, min_x, min_y))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the resolved layout values of one watermark element"
+)]
 fn layout_tiles(
     base: &RgbaImage,
     canvas_width: u32,

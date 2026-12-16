@@ -324,7 +324,10 @@ impl FrameSink for Mp4Sink {
         // The completion-handler variant needs a block and a semaphore for the
         // same result; this thread has nothing else to do anyway.
         let finish_started = Instant::now();
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "the completion-handler variant needs a block and a semaphore for the same result"
+        )]
         let finished = unsafe { self.writer.finishWriting() };
         let finished_in = finish_started.elapsed();
         if !finished {
@@ -679,7 +682,10 @@ impl FrameSink for HdrMp4Sink {
         }
         unsafe { self.input.markAsFinished() };
         let finish_started = Instant::now();
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "the completion-handler variant needs a block and a semaphore for the same result"
+        )]
         let finished = unsafe { self.writer.finishWriting() };
         let finished_in = finish_started.elapsed();
         if !finished {
