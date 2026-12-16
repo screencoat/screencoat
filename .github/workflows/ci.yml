@@ -53,8 +53,9 @@ jobs:
       app: ${{ steps.diff.outputs.app }}
       xcap: ${{ steps.diff.outputs.xcap }}
       scripts: ${{ steps.diff.outputs.scripts }}
+      deps: ${{ steps.diff.outputs.deps }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The checkout is a merge commit whose first parent is the base
           # branch, so HEAD^1..HEAD is what the pull request changes.
@@ -66,8 +67,9 @@ jobs:
           files="$(git diff --name-only HEAD^1 HEAD)"
           echo "$files"
           # Docs, screenshots and packaging files do not change what the
-          # tests build.
-          if grep -qvE '\.md$|^assets/screenshots/|^\.agents/|^skills-lock\.json$|^LICENSE$|^macos/|^scripts/' <<< "$files"; then
+          # checks build. scripts/check.sh is the check itself, so it
+          # counts as app.
+          if grep -qvE '\.md$|^assets/screenshots/|^\.agents/|^skills-lock\.json$|^LICENSE$|^macos/|^scripts/(bundle|package|release|test-release|generate)|^scripts/windows/' <<< "$files"; then
             echo "app=true" >> "$GITHUB_OUTPUT"
           fi
           if grep -qE '^vendor/xcap$|^\.gitmodules$' <<< "$files"; then
@@ -75,6 +77,9 @@ jobs:
           fi
           if grep -qE '^scripts/|^\.github/workflows/ci\.yml$' <<< "$files"; then
             echo "scripts=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '(^|/)Cargo\.(toml|lock)$|^deny\.toml$|^\.github/workflows/ci\.yml$' <<< "$files"; then
+            echo "deps=true" >> "$GITHUB_OUTPUT"
           fi
 
   # One job per OS, in parallel. Clippy runs on each OS, because the code
@@ -90,7 +95,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
@@ -98,14 +103,14 @@ jobs:
       # the cache that main saved.
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: test
+          cache-key: checks
 
-      - name: Test
-        run: cargo test --locked --workspace
-
-      # With the cache, clippy checks only the workspace's own crates.
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # rustfmt, clippy, rustdoc and the tests. The macOS type check and
+      # cargo-deny skip themselves here: each OS runs its own clippy, and
+      # the deny job checks the dependencies.
+      - name: Checks
+        shell: bash
+        run: scripts/check.sh
 
       # vendor/xcap is excluded from the root workspace and ignores its
       # library Cargo.lock, so cargo resolves it on its own here.
@@ -121,7 +126,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The tests replace cargo with fakes, so no Rust toolchain is needed.
       - name: Release script syntax and version failure tests
@@ -201,12 +206,34 @@ jobs:
           grep -qx 'foo = { version = "1.2.3" }' "$fake_dir/version/Cargo.toml" \
             || { echo "release-version.sh changed another version" >&2; exit 1; }
 
+  # Licences, RustSec advisories, the crate hierarchy and the sources of
+  # dependencies (deny.toml). The schedule runs it too, so a new advisory
+  # shows up without a pull request.
+  deny:
+    name: Dependencies
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || needs.changes.outputs.deps == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # vendor/xcap is a path dependency: cargo metadata reads it.
+          submodules: recursive
+
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-deny@0.22.3
+
+      - name: cargo deny
+        run: cargo deny --locked check
+
   # The only check that main's ruleset requires: its name stays the same
   # when the jobs above change. A job that the pull request does not need
   # is skipped, and a skipped job counts as passed.
   ci:
     name: CI
-    needs: [changes, test, release-scripts]
+    needs: [changes, test, release-scripts, deny]
     if: github.event_name == 'pull_request' && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -223,7 +250,7 @@ jobs:
           done
 
   # Builds what the test job builds, so that main's caches hold the
-  # dependencies of both commands. No test runs, and lints do not fail it.
+  # dependencies of its commands. No test runs, and lints do not fail it.
   # If main already has the cache of this key, the job only restores it.
   cache:
     name: Main's cache (${{ matrix.os }})
@@ -235,14 +262,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
-          cache-key: test
+          cache-key: checks
 
       - name: Build
         if: steps.rust.outputs.cache-hit != 'true'
@@ -250,3 +277,4 @@ jobs:
         run: |
           cargo test --locked --workspace --no-run
           cargo clippy --locked --workspace --all-targets
+          cargo doc --locked --workspace --no-deps --document-private-items
