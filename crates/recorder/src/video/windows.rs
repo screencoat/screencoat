@@ -21,11 +21,12 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
     MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
     MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_VERSION, MFCreateAttributes, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Video,
-    MFNominalRange_16_235, MFSTARTUP_LITE, MFShutdown, MFStartup, MFVideoFormat_H264,
-    MFVideoFormat_HEVC, MFVideoFormat_P010, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
-    MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_TRANSCODE_CONTAINERTYPE, MF_VERSION,
+    MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFCreateSinkWriterFromURL, MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_LITE,
+    MFShutdown, MFStartup, MFTranscodeContainerType_MPEG4, MFVideoFormat_H264, MFVideoFormat_HEVC,
+    MFVideoFormat_P010, MFVideoFormat_RGB32, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
+    MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084,
     MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10, eAVEncH265VProfile_Main_420_10,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
@@ -168,9 +169,11 @@ impl Mp4Sink {
         let fps = options.fps.max(1);
         let bitrate = bitrate(width, height, options);
 
-        let writer =
-            unsafe { MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, None) }
-                .with_context(|| format!("failed to open {}", path.display()))?;
+        let attributes = mp4_writer_attributes()?;
+        let writer = unsafe {
+            MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, Some(&attributes))
+        }
+        .with_context(|| format!("failed to open {}", path.display()))?;
 
         // Output: what the container stores.
         let output = unsafe { MFCreateMediaType() }?;
@@ -389,9 +392,7 @@ impl HdrMp4Sink {
         // profile, so the writer has to be told to consider hardware MFTs. It
         // inserts the staging that lets this sink keep handing it ordinary
         // memory buffers.
-        let mut attributes: Option<IMFAttributes> = None;
-        unsafe { MFCreateAttributes(&mut attributes, 1) }.context("failed to create attributes")?;
-        let attributes = attributes.context("failed to create attributes")?;
+        let attributes = mp4_writer_attributes()?;
         unsafe { attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) }
             .context("failed to enable hardware encoders")?;
         let writer = unsafe {
@@ -622,6 +623,18 @@ impl FrameSink for HdrMp4Sink {
     }
 }
 
+/// Sink writer attributes that select the MP4 muxer. Without the container
+/// type, Media Foundation chooses the muxer from the file extension and
+/// rejects the `.mp4.part` files that recordings are written to.
+fn mp4_writer_attributes() -> Result<IMFAttributes> {
+    let mut attributes: Option<IMFAttributes> = None;
+    unsafe { MFCreateAttributes(&mut attributes, 2) }.context("failed to create attributes")?;
+    let attributes = attributes.context("failed to create attributes")?;
+    unsafe { attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4) }
+        .context("failed to select the MP4 container")?;
+    Ok(attributes)
+}
+
 /// Media Foundation packs two 32-bit attributes (size, ratio) into one
 /// `UINT64`: high half first.
 fn pack(high: u32, low: u32) -> u64 {
@@ -666,6 +679,31 @@ mod tests {
             Duration::from_micros(100_500)
         );
         assert!(closing_sample(Duration::from_secs(1), Duration::from_secs(1), 666_667).is_none());
+    }
+
+    /// The app records to `<name>.mp4.part`, an extension Media Foundation
+    /// cannot map to a container.
+    #[test]
+    #[ignore = "encodes with the machine's H.264 encoder and writes a file"]
+    fn sdr_sink_writes_an_mp4_to_a_part_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("recording.mp4.part");
+        let options = RecordOptions::default()
+            .with_format(crate::RecordFormat::Mp4)
+            .with_fps(15);
+        let frame = Arc::new(RgbaImage::from_pixel(
+            160,
+            120,
+            image::Rgba([255, 0, 0, 255]),
+        ));
+
+        let mut sink = Box::new(Mp4Sink::new(&path, &options, &frame).expect("open the sink"));
+        sink.push(FrameData::Sdr(frame), Duration::ZERO)
+            .expect("push");
+        sink.finish(Duration::from_millis(100)).expect("finalize");
+
+        let bytes = std::fs::read(&path).expect("the encoder wrote nothing");
+        assert_eq!(bytes.get(4..8), Some(&b"ftyp"[..]), "not an MP4 file");
     }
 }
 
