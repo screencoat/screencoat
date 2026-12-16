@@ -97,7 +97,7 @@ Diagnostic logging: `crates/app/src/logging.rs` is the app's single global `log:
 - **The laser repaints only while it fades.** `LaserTrails::next_change` is zero while a point fades (animation frames), the hold time otherwise (one timer), `None` when nothing is left: an idle live canvas schedules nothing.
 - **`gpui_kit::open_window` via `cx.defer`** when the caller still holds `Controller` (or any entity the new view will `read`). `open_window` renders immediately. Overlays are opened after `CaptureSession` exists and the controller update that created it has ended; panel/pin/tray attach already defer.
 - **`KeyBinding` rejects `secondary-`.** Use `crate::shortcut!("c")` (`cmd-` / `ctrl-`), never `secondary-c`.
-- Keep `cargo check --workspace`, `cargo build`, and `cargo clippy --workspace --all-targets -- -D warnings` clean.
+- **Run `scripts/check.sh` before you finish a change; it must pass.** It runs the checks of CI (see "Lints and checks"). An exception to a lint is `#[expect(lint, reason = "...")]` on the item, never `#[allow]`. When the lint fires on one OS only, put the expectation in `cfg_attr`.
 
 ## Config and data
 
@@ -121,6 +121,7 @@ UI strings come from rust-i18n: `crates/app/locales/en.yml` (flat dotted keys, `
 ## Build, test, smoke
 
 ```bash
+scripts/check.sh            # every check of a pull request, fastest first; stops at the first failure
 cargo check --workspace --all-targets
 cargo build                 # binary: snapit
 cargo clippy --workspace --all-targets -- -D warnings
@@ -151,11 +152,11 @@ Windows setup: `./scripts/bundle.sh windows|all` (`scripts/bundle-windows.sh`) c
 
 Checks run on pull requests only: code merged into `main` passed them, and no workflow tests it again. A ruleset on `main` requires a pull request and the check `CI` on a branch that is up to date with `main`. So the merged code is the code that CI tested. CI is `.github/workflows/ci.yml`, on every pull request. Its job `changes` reads the changed files and starts only the jobs that the pull request needs. The job `CI` passes when each needed job passed, because GitHub counts a skipped job as passed.
 
-The `test` job runs on `macos-latest` and `windows-latest` in parallel. Each one runs `cargo test`, clippy with `-D warnings`, and the xcap tests when the pull request changes `vendor/xcap`. Clippy runs on both OSes because the code of each platform compiles only on that platform. A pull request that changes only docs, screenshots, `.agents/`, `macos/` or `scripts/` starts no `test` job. The `release-scripts` job tests the release scripts when the pull request changes `scripts/`.
+The `test` job runs on `macos-latest` and `windows-latest` in parallel. Each one runs `scripts/check.sh` (rustfmt, clippy, rustdoc and the tests), and the xcap tests when the pull request changes `vendor/xcap`. Clippy runs on both OSes because the code of each platform compiles only on that platform. A pull request that changes only docs, screenshots, `.agents/`, `macos/` or the release scripts starts no `test` job. The `release-scripts` job tests the release scripts when the pull request changes `scripts/`. The `deny` job runs cargo-deny when the pull request changes `Cargo.lock`, a `Cargo.toml`, `deny.toml` or `ci.yml`, and on the schedule, so that a new advisory shows up without a pull request. Third-party actions are pinned to a commit SHA, with the version in a comment.
 
-The local action `.github/actions/setup-rust` installs the toolchain and restores the cache. It uses one `Swatinem/rust-cache` key per build kind, `test` for CI and `release-<arch>` for the release builds, and caches only the dependencies. Its key changes only when `Cargo.lock`, the `Cargo.toml` of a workspace member, `rust-toolchain.toml` or a `.cargo/config.toml` changes. The key does not include the root `Cargo.toml` or the `CARGO_*` environment. The rust-cache action does not save a cache whose key exists already. So change `cache-key` when a job builds something else, or when its `CARGO_*` environment or the root profiles change.
+The local action `.github/actions/setup-rust` installs the toolchain and restores the cache. It uses one `Swatinem/rust-cache` key per build kind, `checks` for CI and `release-<arch>` for the release builds, and caches only the dependencies. Its key changes only when `Cargo.lock`, the `Cargo.toml` of a workspace member, `rust-toolchain.toml` or a `.cargo/config.toml` changes. The key does not include the root `Cargo.toml` or the `CARGO_*` environment. The rust-cache action does not save a cache whose key exists already. So change `cache-key` when a job builds something else, or when its `CARGO_*` environment or the root profiles change.
 
-A pull request restores the cache of `main`, but a cache that a pull request saves is visible to that pull request only. So a push to `main` that changes one of those files, or the cache setup, starts the `cache` job of `ci.yml`. That job builds the tests and runs clippy without checks, and saves the cache of `main`. If `main` already has the cache of that key, the job only restores it. A schedule runs it twice a week, because GitHub removes a cache that no run restored for 7 days. CI builds drop debug info (`CARGO_PROFILE_DEV_DEBUG=0`) to keep the cache small.
+A pull request restores the cache of `main`, but a cache that a pull request saves is visible to that pull request only. So a push to `main` that changes one of those files, or the cache setup, starts the `cache` job of `ci.yml`. That job builds the tests, clippy and the docs without failing on findings, and saves the cache of `main`. If `main` already has the cache of that key, the job only restores it. A schedule runs it twice a week, because GitHub removes a cache that no run restored for 7 days. CI builds drop debug info (`CARGO_PROFILE_DEV_DEBUG=0`) to keep the cache small.
 
 Releases start from `.github/workflows/auto-release.yml`, on a merged pull request that changes the app. It skips pull requests that only touch `*.md`, `.github/`, `.agents/`, `assets/screenshots/`, `skills-lock.json`, `LICENSE` or `.gitignore`, and those with the label `no-release`. It starts `release.yml` on `main` with `gh workflow run`, and gives the merge commit as the input `commit`. A merge already contained in a `v*` tag is not released again, and a manual run releases `main` as it is. `release.yml` without a commit is a dry run of the selected branch: it builds everything, keeps the packages as workflow artifacts and publishes nothing.
 
@@ -174,6 +175,18 @@ Updates follow SwitchHostsLite too. `releases/latest` skips pre-releases, so the
 Downloads are staged beside their target (`.part`, then atomically claimed under the public name) and a package that fails the size/SHA-256 check is deleted, so nothing unverified is ever left looking installable. macOS asks for a download folder before creating the job, fetches the DMG there and reveals it in Finder; cancelling the picker starts no download. Replacing a running app is left to the user, and the bundle-patching code was removed for that reason, so do not reintroduce it. Windows copies itself to `%TEMP%` as an update helper, waits for the app to exit, runs the setup with `/S` elevated and restarts. The installer kills a running SnapIt with `taskkill` (after a prompt when interactive, directly under `/S`), so do not add in-app state that is only flushed on a normal quit. Before you merge a pull request that changes the updater or the release packages, run the ignored `simulate_update` test against a locally served manifest: `SNAPIT_TEST_MANIFEST_URL=… cargo test simulate_update -- --ignored` (`SNAPIT_TEST_CURRENT` overrides the running version).
 
 `QuitMode::Explicit`: closing settings / history / OCR panel / pin / overlay does not quit; tray **Quit SnapIt** or `⌘Q`/`Ctrl+Q` does. The Dock icon appears only while a panel (settings / history / OCR / permissions / update), a crop & edit window or the watermark designer is open. Overlays, the recording bar and pins stay Dock-less. Legacy `open_window_on_launch` and `show_dock_icon` in `config.toml` are ignored and stripped on load.
+
+### Lints and checks
+
+`scripts/check.sh` runs rustfmt, clippy, the macOS type check, rustdoc with `-D warnings`, the tests and cargo-deny. The macOS type check runs on a Windows or Linux host that has the `aarch64-apple-darwin` target, and builds in `target/macos-check`. On macOS, the plain clippy step covers it. cargo-deny runs when it is installed (`cargo install --locked cargo-deny`).
+
+Lint levels are in `[workspace.lints]` in the root `Cargo.toml`, and each crate sets `[lints] workspace = true`. `clippy.toml` holds the thresholds, lets tests unwrap and print, and forbids the per-frame `gif::Frame` constructors (see the GIF invariant).
+
+Clippy adds `pedantic` to its default groups. Five kinds of pedantic lints stay off: casts, API documentation, short names, long literals and function length. `Cargo.toml` gives the reason for each. It also adds the `cargo` group and `cognitive_complexity`. From the restriction group it adds `unwrap_used`, `print_stdout`, `print_stderr`, `allow_attributes`, `undocumented_unsafe_blocks`, `mod_module_files` and `tests_outside_test_module`. Rustc adds `unused_qualifications`, `unused_crate_dependencies`, `trivial_numeric_casts` and `unused_lifetimes`.
+
+Code written before `cognitive_complexity`, `excessive_nesting` (threshold 6) and `undocumented_unsafe_blocks` carries `#[expect(..., reason = "lint baseline: ...")]`. New code must comply: write a `// SAFETY:` comment on each new `unsafe` block, and simplify a function rather than add it to a baseline.
+
+`deny.toml` checks licences, RustSec advisories, the sources of dependencies and the crate hierarchy of the crate map. Only `snapit` may depend on the recorder, scroll, OCR and store crates and on `gpui-kit`, `global-hotkey` and `tray-icon`. Only `snapit`, the recorder and scroll may depend on `snapit-capture`, and only `snapit-capture` on `xcap`. `env_logger` is banned. The advisory for the unmaintained `chrono` is ignored, because `gpui-pre`, which `gpui-kit` pins, depends on it.
 
 ## Stubbed or limited
 
