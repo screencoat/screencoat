@@ -19,7 +19,7 @@ impl AppSettings {
     pub fn init(dirs: &AppDirs, cx: &mut App) {
         let path = dirs.config_file();
         let store = ConfigStore::open(&path).unwrap_or_else(|err| {
-            log::error!("settings unavailable, using defaults: {err:#}");
+            log::error!("settings unavailable, using defaults that are not saved: {err:#}");
             ConfigStore::detached(&path)
         });
         log::info!("settings: {}", store.path().display());

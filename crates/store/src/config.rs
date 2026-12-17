@@ -1244,16 +1244,20 @@ impl Config {
     }
 }
 
-/// Settings bound to their file. Every successful update is written back.
+/// Settings bound to their file. Every successful update is written back,
+/// except in a detached store.
 #[derive(Debug)]
 pub struct ConfigStore {
     path: PathBuf,
     config: Config,
+    /// False for a detached store, which never writes its file.
+    persist: bool,
 }
 
 impl ConfigStore {
-    /// Load `path`, creating it with defaults on first run. An unreadable file is
-    /// moved aside to `*.bak` and replaced with defaults.
+    /// Load `path`, creating it with defaults on first run. A file that does not
+    /// parse is moved aside to `*.bak` and replaced with defaults; a file that
+    /// cannot be read is an error.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self> {
         let path = path.into();
         let (config, drop_legacy_keys) = match std::fs::read_to_string(&path) {
@@ -1277,7 +1281,11 @@ impl ConfigStore {
                 return Err(err).with_context(|| format!("failed to read {}", path.display()));
             }
         };
-        let store = Self { path, config };
+        let store = Self {
+            path,
+            config,
+            persist: true,
+        };
         if drop_legacy_keys {
             log::info!("rewriting {} without legacy settings", store.path.display());
             store.save()?;
@@ -1287,11 +1295,13 @@ impl ConfigStore {
         Ok(store)
     }
 
-    /// In-memory settings when the config file cannot be used.
+    /// In-memory settings when the config file cannot be used. Updates change
+    /// only the memory, so the file at `path` is never replaced.
     pub fn detached(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
             config: Config::default(),
+            persist: false,
         }
     }
 
@@ -1311,17 +1321,20 @@ impl ConfigStore {
         if next == self.config {
             return Ok(false);
         }
-        Self::save_config(&self.path, &next)?;
+        self.write(&next)?;
         self.config = next;
         Ok(true)
     }
 
     pub fn save(&self) -> Result<()> {
-        Self::save_config(&self.path, &self.config)
+        self.write(&self.config)
     }
 
-    fn save_config(path: &Path, config: &Config) -> Result<()> {
-        write_atomic(path, config.to_toml()?.as_bytes())
+    fn write(&self, config: &Config) -> Result<()> {
+        if !self.persist {
+            return Ok(());
+        }
+        write_atomic(&self.path, config.to_toml()?.as_bytes())
     }
 }
 
@@ -1399,6 +1412,30 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(store.config(), &before);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), disk_before);
+    }
+
+    #[test]
+    fn a_detached_store_changes_memory_and_never_writes_the_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // UTF-16 text makes `read_to_string` fail with InvalidData.
+        let original: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain("[general]\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        std::fs::write(&path, &original).unwrap();
+        assert!(ConfigStore::open(&path).is_err());
+
+        let mut store = ConfigStore::detached(&path);
+        let changed = store
+            .update(|config| config.general.theme = ThemePreference::Dark)
+            .unwrap();
+        assert!(changed);
+        assert_eq!(store.config().general.theme, ThemePreference::Dark);
+        assert!(
+            std::fs::read(&path).unwrap() == original,
+            "config.toml was replaced"
+        );
     }
 
     #[test]

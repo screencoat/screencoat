@@ -1566,6 +1566,47 @@ fn checked_dib_size(width: i32, height: i32) -> Option<usize> {
     u32::try_from(bytes).ok().map(|bytes| bytes as usize)
 }
 
+/// Row length in bytes of a 1-bpp DIB: rows are padded to 32-bit words.
+#[cfg(target_os = "windows")]
+fn mask_stride(width: u32) -> usize {
+    (width as usize).div_ceil(32) * 4
+}
+
+/// One bit of a top-down 1-bpp DIB, most significant bit first.
+#[cfg(target_os = "windows")]
+fn mask_bit(bits: &[u8], width: u32, x: u32, y: u32) -> bool {
+    bits.get(y as usize * mask_stride(width) + x as usize / 8)
+        .is_some_and(|byte| byte & (0x80 >> (x % 8)) != 0)
+}
+
+/// Builds a monochrome cursor from its mask: the AND mask in the top `height`
+/// rows, the XOR mask below. AND 0 paints black, or white with XOR 1. AND 1
+/// keeps the screen, or inverts it with XOR 1. Blending cannot invert, so an
+/// inverting pixel is black with a white edge, visible on any content.
+#[cfg(target_os = "windows")]
+fn monochrome_cursor_image(bits: &[u8], width: u32, height: u32) -> RgbaImage {
+    let masks = |x: u32, y: u32| {
+        (
+            mask_bit(bits, width, x, y),
+            mask_bit(bits, width, x, y + height),
+        )
+    };
+    let inverts = |x: u32, y: u32| x < width && y < height && masks(x, y) == (true, true);
+    RgbaImage::from_fn(width, height, |x, y| match masks(x, y) {
+        (false, false) | (true, true) => image::Rgba([0, 0, 0, 255]),
+        (false, true) => image::Rgba([255, 255, 255, 255]),
+        (true, false) => {
+            let edge = (y.saturating_sub(1)..=y + 1)
+                .any(|y| (x.saturating_sub(1)..=x + 1).any(|x| inverts(x, y)));
+            if edge {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        }
+    })
+}
+
 #[cfg(target_os = "windows")]
 fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
     use std::mem::{size_of, zeroed};
@@ -1573,11 +1614,46 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
         Foundation::HANDLE,
         Graphics::Gdi::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
-            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetObjectW, HBITMAP, HDC, HGDIOBJ,
-            SelectObject,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ,
+            RGBQUAD, SelectObject,
         },
         UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, GetIconInfo, HICON, ICONINFO},
     };
+
+    /// Reads the cursor mask as a top-down 1-bpp DIB of `rows` rows.
+    fn read_mask(dc: HDC, mask: HBITMAP, width: i32, rows: i32) -> Option<Vec<u8>> {
+        // A 1-bpp DIB header is followed by two palette entries.
+        #[repr(C)]
+        struct MaskInfo {
+            header: BITMAPINFOHEADER,
+            colors: [RGBQUAD; 2],
+        }
+        let mut info = MaskInfo {
+            header: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -rows,
+                biPlanes: 1,
+                biBitCount: 1,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            colors: [RGBQUAD::default(); 2],
+        };
+        let mut bits = vec![0; mask_stride(width as u32) * rows as usize];
+        let copied = unsafe {
+            GetDIBits(
+                dc,
+                mask,
+                0,
+                rows as u32,
+                Some(bits.as_mut_ptr().cast()),
+                (&mut info as *mut MaskInfo).cast(),
+                DIB_RGB_COLORS,
+            )
+        };
+        (copied == rows).then_some(bits)
+    }
 
     // Every GDI allocation in this function has one owner. In particular, an
     // invalid DIB pointer or an early SelectObject failure cannot leak the icon
@@ -1631,14 +1707,24 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
         {
             return None;
         }
+        // A monochrome cursor has no colour bitmap: its mask holds the AND mask
+        // above the XOR mask, so the cursor is half as tall as the mask.
+        let monochrome = icon.hbmColor.is_invalid();
         let width = mask.bmWidth.max(1);
-        let height = mask.bmHeight.max(1);
+        let mask_rows = mask.bmHeight.max(1);
+        let height = if monochrome { mask_rows / 2 } else { mask_rows }.max(1);
+        let hotspot = (f64::from(icon.xHotspot), f64::from(icon.yHotspot));
         let byte_len = checked_dib_size(width, height)?;
         let dc = CreateCompatibleDC(None);
         if dc.is_invalid() {
             return None;
         }
         resources.dc = Some(dc);
+        if monochrome {
+            let bits = read_mask(dc, resources.mask?, width, mask_rows)?;
+            let image = monochrome_cursor_image(&bits, width as u32, height as u32);
+            return Some((image, hotspot));
+        }
         let mut bits = std::ptr::null_mut();
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -1688,7 +1774,7 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
             None,
             DI_NORMAL,
         );
-        let image = RgbaImage::from_fn(width as u32, height as u32, |x, y| {
+        let mut image = RgbaImage::from_fn(width as u32, height as u32, |x, y| {
             let pixel = &bgra[(y as usize * width as usize + x as usize) * 4..][..4];
             if result.is_ok() {
                 image::Rgba([pixel[2], pixel[1], pixel[0], pixel[3]])
@@ -1696,9 +1782,21 @@ fn windows_cursor_image(handle: isize) -> Option<(RgbaImage, (f64, f64))> {
                 image::Rgba([0, 0, 0, 0])
             }
         });
-        result
-            .is_ok()
-            .then_some((image, (f64::from(icon.xHotspot), f64::from(icon.yHotspot))))
+        // GDI leaves alpha 0 for a colour cursor without an alpha channel: its
+        // shape is the AND mask, where 0 is opaque.
+        if result.is_ok()
+            && image.pixels().all(|pixel| pixel.0[3] == 0)
+            && let Some(bits) = read_mask(dc, resources.mask?, width, height)
+        {
+            for (x, y, pixel) in image.enumerate_pixels_mut() {
+                pixel.0[3] = if mask_bit(&bits, width as u32, x, y) {
+                    0
+                } else {
+                    255
+                };
+            }
+        }
+        result.is_ok().then_some((image, hotspot))
     }
 }
 
@@ -1712,6 +1810,99 @@ mod tests {
         assert_eq!(checked_dib_size(0, 32), Some(0));
         assert!(checked_dib_size(-1, 32).is_none());
         assert!(checked_dib_size(i32::MAX, i32::MAX).is_none());
+    }
+
+    /// Sets one bit of a 32-pixel-wide monochrome plane (four bytes per row).
+    #[cfg(target_os = "windows")]
+    fn set_mask_bit(plane: &mut [u8], x: usize, y: usize, on: bool) {
+        let bit = 0x80 >> (x % 8);
+        let byte = &mut plane[y * 4 + x / 8];
+        if on {
+            *byte |= bit;
+        } else {
+            *byte &= !bit;
+        }
+    }
+
+    /// The text cursor (I-beam) and the cross are monochrome cursors made of
+    /// inverting pixels.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_monochrome_windows_cursor_is_drawn_opaque_at_its_own_height() {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateCursor, DestroyCursor};
+
+        let mut and = [0xff; 32 * 4];
+        let mut xor = [0; 32 * 4];
+        set_mask_bit(&mut and, 2, 2, false);
+        set_mask_bit(&mut and, 4, 2, false);
+        set_mask_bit(&mut xor, 4, 2, true);
+        for y in 10..=20 {
+            set_mask_bit(&mut xor, 10, y, true);
+        }
+        let cursor = unsafe {
+            CreateCursor(
+                None,
+                10,
+                15,
+                32,
+                32,
+                and.as_ptr().cast(),
+                xor.as_ptr().cast(),
+            )
+        }
+        .unwrap();
+        let drawn = windows_cursor_image(cursor.0 as isize);
+        unsafe { DestroyCursor(cursor) }.unwrap();
+
+        let (image, hotspot) = drawn.expect("the cursor has an image");
+        assert_eq!(image.dimensions(), (32, 32));
+        assert_eq!(hotspot, (10.0, 15.0));
+        assert_eq!(image.get_pixel(2, 2).0, [0, 0, 0, 255]);
+        assert_eq!(image.get_pixel(4, 2).0, [255, 255, 255, 255]);
+        // An inverting pixel is black with a white edge.
+        assert_eq!(image.get_pixel(10, 15).0, [0, 0, 0, 255]);
+        assert_eq!(image.get_pixel(9, 15).0, [255, 255, 255, 255]);
+        assert_eq!(image.get_pixel(10, 21).0, [255, 255, 255, 255]);
+        assert_eq!(image.get_pixel(20, 25).0[3], 0);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_windows_colour_cursor_without_alpha_takes_its_shape_from_the_mask() {
+        use windows::Win32::{
+            Graphics::Gdi::{CreateBitmap, DeleteObject},
+            UI::WindowsAndMessaging::{CreateIconIndirect, DestroyCursor, HCURSOR, ICONINFO},
+        };
+
+        let mut and = [0xff; 32 * 4];
+        set_mask_bit(&mut and, 3, 4, false);
+        // Red in BGRA, with the alpha byte 0 like a cursor from before alpha.
+        let colour = [0u8, 0, 255, 0].repeat(32 * 32);
+        let (mask, color) = unsafe {
+            (
+                CreateBitmap(32, 32, 1, 1, Some(and.as_ptr().cast())),
+                CreateBitmap(32, 32, 1, 32, Some(colour.as_ptr().cast())),
+            )
+        };
+        let info = ICONINFO {
+            fIcon: false.into(),
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        let cursor = unsafe { CreateIconIndirect(&info) };
+        unsafe {
+            let _ = DeleteObject(mask.into());
+            let _ = DeleteObject(color.into());
+        }
+        let cursor = cursor.unwrap();
+        let drawn = windows_cursor_image(cursor.0 as isize);
+        unsafe { DestroyCursor(HCURSOR(cursor.0)) }.unwrap();
+
+        let (image, _) = drawn.expect("the cursor has an image");
+        assert_eq!(image.get_pixel(3, 4).0, [255, 0, 0, 255]);
+        assert_eq!(image.get_pixel(5, 5).0[3], 0);
     }
 
     #[test]

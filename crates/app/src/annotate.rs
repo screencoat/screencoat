@@ -1534,22 +1534,21 @@ pub(crate) fn bake_strip(
     let output_end = start + rows;
     let mut read_start = start.saturating_sub(padding);
     let mut read_end = output_end.saturating_add(padding).min(source.height());
+    // `pixelate` puts the block grid at the mosaic's own origin, so the strip
+    // only has to hold the whole blocks that contain output rows.
     for shape in shapes {
         let Shape::Mosaic { from, to, style } = shape else {
             continue;
         };
         let (_, y, _, height) = scaled_aabb(*from, *to, scale);
         let block = ((style.size * scale).round().max(2.0) as u32) as i64;
-        let region_start = i64::from(y).max(0);
-        let region_end = (i64::from(y) + i64::from(height)).clamp(0, i64::from(source.height()));
+        let origin = i64::from(y);
+        let region_start = origin.max(0);
+        let region_end = (origin + i64::from(height)).clamp(0, i64::from(source.height()));
         if region_start < i64::from(output_end) && region_end > i64::from(start) {
-            let first = if i64::from(start) <= region_start {
-                region_start
-            } else {
-                region_start + (i64::from(start) - region_start) / block * block
-            };
-            let last = region_start + (i64::from(output_end - 1) - region_start) / block * block;
-            read_start = read_start.min(first as u32);
+            let first = origin + (i64::from(start).max(region_start) - origin) / block * block;
+            let last = origin + (i64::from(output_end - 1) - origin) / block * block;
+            read_start = read_start.min(first.max(0) as u32);
             read_end = read_end.max((last + block).min(region_end) as u32);
         }
     }
@@ -1662,37 +1661,18 @@ pub fn bake_hdr(
 }
 
 fn pixelate_hdr(raw: &mut [u8], width: u32, height: u32, region: (i32, i32, u32, u32), block: u32) {
-    let (x, y, w, h) = region;
-    let width = width as i32;
-    let height = height as i32;
-    let x0 = x.max(0);
-    let y0 = y.max(0);
-    let x1 = x.saturating_add_unsigned(w).min(width);
-    let y1 = y.saturating_add_unsigned(h).min(height);
-    if x1 <= x0 || y1 <= y0 {
-        return;
-    }
-    let block = block.max(2) as i32;
-    let mut row = y0;
-    while row < y1 {
-        let bh = block.min(y1 - row);
-        let mut col = x0;
-        while col < x1 {
-            let bw = block.min(x1 - col);
-            let average = average_hdr(raw, width as u32, col, row, col + bw, row + bh);
-            for py in row..row + bh {
-                for px in col..col + bw {
-                    let start = ((py as u32 * width as u32 + px as u32) * 6) as usize;
-                    for (channel, value) in average.iter().enumerate() {
-                        let bits = f32_to_f16_bits(*value);
-                        let at = start + channel * 2;
-                        raw[at..at + 2].copy_from_slice(&bits.to_le_bytes());
-                    }
+    for (rows, cols) in mosaic_cells(width, height, region, block) {
+        let average = average_hdr(raw, width, cols.start, rows.start, cols.end, rows.end);
+        for py in rows {
+            for px in cols.clone() {
+                let start = ((py as u32 * width + px as u32) * 6) as usize;
+                for (channel, value) in average.iter().enumerate() {
+                    let bits = f32_to_f16_bits(*value);
+                    let at = start + channel * 2;
+                    raw[at..at + 2].copy_from_slice(&bits.to_le_bytes());
                 }
             }
-            col += bw;
         }
-        row += bh;
     }
 }
 
@@ -2908,32 +2888,38 @@ fn blend_over(dest: &mut [u8], src: [u8; 4], cover: u8) {
 }
 
 fn pixelate(data: &mut [u8], width: u32, height: u32, region: (i32, i32, u32, u32), block: u32) {
-    let (x, y, w, h) = region;
-    let x0 = x.max(0);
-    let y0 = y.max(0);
-    let x1 = (x.saturating_add_unsigned(w)).min(width as i32);
-    let y1 = (y.saturating_add_unsigned(h)).min(height as i32);
-    if x1 <= x0 || y1 <= y0 {
-        return;
-    }
-    let block = block.max(2) as i32;
-    let mut row = y0;
-    while row < y1 {
-        let bh = block.min(y1 - row);
-        let mut col = x0;
-        while col < x1 {
-            let bw = block.min(x1 - col);
-            let color = average_buf(data, width, col, row, col + bw, row + bh);
-            for py in row..row + bh {
-                for px in col..col + bw {
-                    let i = ((py as u32 * width + px as u32) * 4) as usize;
-                    data[i..i + 4].copy_from_slice(&color);
-                }
+    for (rows, cols) in mosaic_cells(width, height, region, block) {
+        let color = average_buf(data, width, cols.start, rows.start, cols.end, rows.end);
+        for py in rows {
+            for px in cols.clone() {
+                let i = ((py as u32 * width + px as u32) * 4) as usize;
+                data[i..i + 4].copy_from_slice(&color);
             }
-            col += bw;
         }
-        row += bh;
     }
+}
+
+/// The blocks of a mosaic `region`, clipped to a `width` x `height` image.
+/// The grid starts at the region's origin, also when the origin is outside
+/// the image, so a strip or a crop of the image gets the same blocks.
+fn mosaic_cells(
+    width: u32,
+    height: u32,
+    region: (i32, i32, u32, u32),
+    block: u32,
+) -> impl Iterator<Item = (Range<i32>, Range<i32>)> {
+    let (x, y, w, h) = region;
+    let block = block.max(2) as i32;
+    let spans = move |origin: i32, len: u32, limit: u32| {
+        let low = origin.max(0);
+        let high = origin.saturating_add_unsigned(len).min(limit as i32);
+        let skew = ((i64::from(low) - i64::from(origin)) % i64::from(block)) as i32;
+        (low - skew..high)
+            .step_by(block as usize)
+            .map(move |cell| cell.max(low)..cell.saturating_add(block).min(high))
+    };
+    spans(y, h, height)
+        .flat_map(move |rows| spans(x, w, width).map(move |cols| (rows.clone(), cols)))
 }
 
 fn average_buf(data: &[u8], width: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> [u8; 4] {
@@ -4647,6 +4633,39 @@ mod tests {
             assert_eq!(
                 strip,
                 image::imageops::crop_imm(&full, 0, start, 64, 24).to_image(),
+                "strip starting at {start}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_bake_keeps_the_full_image_mosaic_grid_when_the_padding_is_off_the_grid() {
+        let source = RgbaImage::from_fn(96, 400, |x, y| {
+            image::Rgba([x as u8 * 2, (y * 7) as u8, (x * y) as u8, 255])
+        });
+        let mosaic = |left: f32, right: f32, top: f32, bottom: f32, size: f32| Shape::Mosaic {
+            from: [left, top],
+            to: [right, bottom],
+            style: Style { color: 0, size },
+        };
+        // Side by side: block 24 from row 20, and block 80 from row -10 (cut
+        // by the image top). No strip start is on both grids, and the padded
+        // start (start - 64) of most strips is on neither.
+        let shapes = [
+            mosaic(2.0, 40.0, 20.0, 300.0, 24.0),
+            mosaic(50.0, 94.0, -10.0, 380.0, 80.0),
+        ];
+        let mut full = source.clone();
+        bake(&mut full, &shapes, 1.0);
+        let disk = ImageSource::Memory(Arc::new(source));
+
+        for start in (0..400).step_by(13) {
+            let strip =
+                bake_strip(&disk, start, 24, &shapes, &WatermarkSpec::default(), 1.0).unwrap();
+            let rows = strip.height();
+            assert_eq!(
+                strip,
+                image::imageops::crop_imm(&full, 0, start, 96, rows).to_image(),
                 "strip starting at {start}"
             );
         }

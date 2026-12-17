@@ -174,8 +174,18 @@ fn visible_tile_range(
     first.saturating_sub(overscan)..end.saturating_add(overscan).min(count)
 }
 
-fn retain_visible_tiles(cache: &mut HashMap<usize, Arc<RenderImage>>, visible: &Range<usize>) {
-    cache.retain(|tile_id, _| visible.contains(tile_id));
+/// Removes the tiles outside `visible` and returns their images. GPUI keeps a
+/// painted image in the window's sprite atlas until `drop_image`, so the
+/// caller frees the returned images.
+#[must_use]
+fn retain_visible_tiles(
+    cache: &mut HashMap<usize, Arc<RenderImage>>,
+    visible: &Range<usize>,
+) -> Vec<Arc<RenderImage>> {
+    cache
+        .extract_if(|tile_id, _| !visible.contains(tile_id))
+        .map(|(_, image)| image)
+        .collect()
 }
 
 actions!(
@@ -488,7 +498,11 @@ impl PinView {
         }
         self.tile_range = range;
         self.tile_revision = self.tile_revision.wrapping_add(1);
-        retain_visible_tiles(&mut self.tile_cache, &self.tile_range);
+        // The cache is empty when `new` calls this. Later calls are deferred,
+        // outside any window update, so `None` also reaches the pin window.
+        for tile in retain_visible_tiles(&mut self.tile_cache, &self.tile_range) {
+            cx.drop_image(tile, None);
+        }
         self.tile_loads.retain(&self.tile_range);
         cx.notify();
         self.start_tile_worker(cx);
@@ -1049,9 +1063,17 @@ mod tests {
                 )])),
             );
         }
-        retain_visible_tiles(&mut cache, &(1..3));
+        let mut expected: Vec<_> = [0, 3, 4].iter().map(|id| cache[id].id).collect();
+        expected.sort_unstable();
+
+        let mut evicted: Vec<_> = retain_visible_tiles(&mut cache, &(1..3))
+            .iter()
+            .map(|image| image.id)
+            .collect();
+        evicted.sort_unstable();
         let mut ids: Vec<_> = cache.keys().copied().collect();
         ids.sort_unstable();
         assert_eq!(ids, vec![1, 2]);
+        assert_eq!(evicted, expected);
     }
 }

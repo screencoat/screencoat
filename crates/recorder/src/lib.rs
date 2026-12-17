@@ -43,8 +43,8 @@ use gif::Repeat;
 #[cfg(target_os = "windows")]
 use snapit_capture::RegionCapturer;
 use snapit_capture::{
-    DynamicRange, HdrImage, LiveFrameData, LiveFrameWait, LiveRecorder, OutputSize, PixelRect,
-    RasterLayer, Region, RgbaImage, WatermarkSpec,
+    DynamicRange, HdrImage, LiveFrame, LiveFrameData, LiveFrameWait, LiveRecorder, OutputSize,
+    PixelRect, RasterLayer, Region, RgbaImage, WatermarkSpec,
 };
 
 mod apng;
@@ -86,6 +86,9 @@ const GIF_PARTIAL_MAX_PERCENT: u64 = 70;
 /// Queued animation frames share this budget. The writer still needs its own
 /// scratch buffers, and capture keeps the previous/current frames separately.
 const ANIMATION_QUEUE_BUDGET: usize = 128 * 1024 * 1024;
+/// Shortest GIF/APNG frame: two GIF ticks. Browsers show a delay of 10 ms or
+/// less for 100 ms, so a shorter frame gives its place to the next one.
+const MIN_ANIMATION_FRAME: Duration = Duration::from_millis(20);
 /// DXGI only reports desktop changes. A static desktop therefore gets one
 /// bounded grace period before a still seeds the encoder and the recording.
 #[cfg(target_os = "windows")]
@@ -672,10 +675,12 @@ impl Recorder {
     /// Stop capturing and wait for the file to be fully written. Blocking.
     pub fn stop(mut self) -> Result<RecordingSummary> {
         let requested = Instant::now();
+        // Stop before the pause ends: the pause clock's lock publishes the
+        // flag, so the capture thread never encodes a frame kept over a pause.
+        self.stop.store(true, Ordering::Relaxed);
         // Freeze the pause clock so stopping while paused reports the effective
         // duration instead of one that keeps shrinking while the sinks flush.
         self.paused.set_paused(false);
-        self.stop.store(true, Ordering::Relaxed);
         let capture_thread = self
             .capture_thread
             .take()
@@ -911,6 +916,8 @@ struct AnimationSink {
     pending: Option<Arc<RgbaImage>>,
     pending_at: Option<Duration>,
     dropped: usize,
+    /// Frames shorter than `MIN_ANIMATION_FRAME` that the next frame replaced.
+    merged: usize,
 }
 
 impl AnimationSink {
@@ -971,6 +978,7 @@ impl AnimationSink {
             pending: None,
             pending_at: None,
             dropped: 0,
+            merged: 0,
         })
     }
 }
@@ -990,11 +998,20 @@ impl FrameSink for AnimationSink {
         validate_animation_queue_frame(frame.as_raw().len(), self.queue_capacity)?;
         if let (Some(image), Some(started)) = (self.pending.take(), self.pending_at) {
             let duration = at.saturating_sub(started).max(Duration::from_millis(1));
+            if duration < MIN_ANIMATION_FRAME {
+                // The new frame takes the short frame's place and start time.
+                self.merged += 1;
+                self.pending = Some(frame);
+                return Ok(false);
+            }
             match sender.try_send(PendingFrame { image, duration }) {
                 Ok(()) => {}
-                Err(TrySendError::Full(pending)) => {
+                Err(TrySendError::Full(_)) => {
+                    // Drop the older frame: the capture loop compares later
+                    // frames with this one, and on a static screen no later
+                    // frame may come to show it.
                     self.dropped += 1;
-                    self.pending = Some(pending.image);
+                    self.pending = Some(frame);
                     self.pending_at = Some(started);
                     return Ok(false);
                 }
@@ -1036,6 +1053,14 @@ impl FrameSink for AnimationSink {
                 "{:?} encoder fell behind; dropped {} frames",
                 self.format,
                 self.dropped
+            );
+        }
+        if self.merged > 0 {
+            log::info!(
+                "{:?} sink: {} frames shorter than {} ms gave their place to the next frame",
+                self.format,
+                self.merged,
+                MIN_ANIMATION_FRAME.as_millis()
             );
         }
         log::info!(
@@ -1802,12 +1827,12 @@ fn capture_loop(
     let mut first: Option<RgbaImage> = None;
     let mut previous: Option<FrameData> = None;
     let mut pending_duplicate_at: Option<Duration> = None;
+    let mut paused_frame: Option<LiveFrame> = None;
     let mut watermark_layer: Option<Arc<RasterLayer>> = None;
     // Presentation times must strictly increase: AVFoundation rejects two
     // samples sharing a time, and a resume can land a millisecond before the
     // pause clock has accumulated the whole stretch.
     let mut last_at = Duration::ZERO;
-    let mut last_animation_at = Duration::ZERO;
     let animation_interval = Duration::from_secs_f64(1.0 / options.fps.max(1) as f64);
     let mut pushed = 0usize;
     let mut stage_stats = CaptureStageStats::default();
@@ -1863,14 +1888,27 @@ fn capture_loop(
                 Err(err) => log::warn!("recorder could not refresh its keep-list: {err:#}"),
             }
         }
+        // The newest frame of a pause comes first once the recording runs
+        // again. Pause is read before stop: `Recorder::stop` sets the stop
+        // flag before it ends the pause, so a stopping recorder never uses it.
+        let kept = if paused.is_paused() || stop.load(Ordering::Relaxed) {
+            None
+        } else {
+            paused_frame.take()
+        };
         // Bounds how long a stop request waits for this thread to notice it
         // without busy-waiting: 4 ms costs ~0.1% of a core, 0 ms pegs one.
-        match live
-            .0
-            .as_ref()
-            .expect("recorder is active")
-            .recv_timeout(Duration::from_millis(4))
-        {
+        let (wait, resumed) = match kept {
+            Some(frame) => (LiveFrameWait::Frame(frame), true),
+            None => (
+                live.0
+                    .as_ref()
+                    .expect("recorder is active")
+                    .recv_timeout(Duration::from_millis(4)),
+                false,
+            ),
+        };
+        match wait {
             LiveFrameWait::Frame(frame) => {
                 if stop.load(Ordering::Relaxed) {
                     // Leave the closing path intact: it writes the final held
@@ -1880,12 +1918,29 @@ fn capture_loop(
                 if paused.is_paused() {
                     // Keep draining the platform recorder and the button baseline,
                     // but do not encode these frames or advance the timeline.
+                    // DXGI and ScreenCaptureKit send a frame only when the
+                    // screen changes, so the newest one is kept for the resume.
                     pointer.sample_paused();
+                    paused_frame = Some(frame);
                     continue;
                 }
+                // A live frame is newer than a frame kept over a pause.
+                paused_frame = None;
                 let first_frame = origin.is_none();
                 let frame_origin = *origin.get_or_insert(frame.timestamp);
-                let at = if rebase_next_frame {
+                let at = if resumed {
+                    // Media time stands still during a pause, so the kept frame
+                    // starts at the resume point, not at its capture time.
+                    let at = first_received
+                        .map(|received| received.elapsed())
+                        .unwrap_or_default()
+                        .saturating_sub(paused.paused_duration());
+                    log::info!(
+                        "recording resumed: the frame kept over the pause starts at {:.1} ms",
+                        ms(at)
+                    );
+                    at
+                } else if rebase_next_frame {
                     rebase_next_frame = false;
                     let wall_time = first_received
                         .expect("fallback frame established the media origin")
@@ -2026,14 +2081,15 @@ fn capture_loop(
                     .saturating_sub(paused.paused_duration());
                 pointer.sample(at);
                 let pointer_started = Instant::now();
+                // Live frames draw the pointer too, so a redraw waits one frame
+                // interval after the last frame of either kind.
                 if sink.is_some()
-                    && at.saturating_sub(last_animation_at) >= animation_interval
+                    && at.saturating_sub(last_at) >= animation_interval
                     && let Some(image) = pointer.apply_timeout(at)
                 {
                     let pointer_elapsed = pointer_started.elapsed();
                     let at = at.max(last_at + Duration::from_millis(1));
                     last_at = at;
-                    last_animation_at = at;
                     let sink_started = Instant::now();
                     push(
                         sink.as_mut().expect("sink was created on the first frame"),
@@ -2657,8 +2713,10 @@ mod tests {
         assert_eq!(duration_to_ticks(Duration::from_secs(700)), u16::MAX);
     }
 
+    /// The frame dropped on a full queue is the older one, so the newest screen
+    /// state reaches the file even when no later frame follows it.
     #[test]
-    fn a_full_animation_queue_keeps_the_oldest_pending_duration() {
+    fn a_full_animation_queue_keeps_the_newest_frame_from_the_pending_start() {
         let (sender, receiver) = sync_channel(1);
         let mut sink = AnimationSink {
             format: RecordFormat::Apng,
@@ -2668,6 +2726,7 @@ mod tests {
             pending: None,
             pending_at: None,
             dropped: 0,
+            merged: 0,
         };
         let first = Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([10, 0, 0, 255])));
         let second = Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([20, 0, 0, 255])));
@@ -2675,23 +2734,59 @@ mod tests {
 
         assert!(sink.push(FrameData::Sdr(first), Duration::ZERO).unwrap());
         assert!(
-            sink.push(FrameData::Sdr(second.clone()), Duration::from_millis(100))
+            sink.push(FrameData::Sdr(second), Duration::from_millis(100))
                 .unwrap()
         );
         assert!(
             !sink
-                .push(FrameData::Sdr(third), Duration::from_millis(200))
+                .push(FrameData::Sdr(third.clone()), Duration::from_millis(200))
                 .unwrap()
         );
         assert_eq!(sink.dropped, 1);
         assert_eq!(sink.pending_at, Some(Duration::from_millis(100)));
-        assert!(Arc::ptr_eq(sink.pending.as_ref().unwrap(), &second));
+        assert!(Arc::ptr_eq(sink.pending.as_ref().unwrap(), &third));
         let queued = receiver.try_recv().unwrap();
         assert_eq!(queued.duration, Duration::from_millis(100));
         let finish = thread::spawn(move || Box::new(sink).finish(Duration::from_millis(500)));
         let held = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(Arc::ptr_eq(&held.image, &third));
         assert_eq!(held.duration, Duration::from_millis(400));
         finish.join().unwrap().unwrap();
+    }
+
+    /// Browsers show a GIF or APNG delay of 10 ms or less for 100 ms, so a
+    /// frame that would last only a few milliseconds gives its place to the next.
+    #[test]
+    fn an_animation_frame_shorter_than_two_gif_ticks_is_replaced_by_the_next() {
+        let (sender, receiver) = sync_channel(4);
+        let mut sink = AnimationSink {
+            format: RecordFormat::Gif,
+            sender: Some(sender),
+            queue_capacity: 4,
+            writer: None,
+            pending: None,
+            pending_at: None,
+            dropped: 0,
+            merged: 0,
+        };
+        let frames = [10, 20, 30, 40]
+            .map(|red| Arc::new(RgbaImage::from_pixel(2, 2, image::Rgba([red, 0, 0, 255]))));
+        for (frame, at) in frames.iter().zip([0, 100, 103, 200]) {
+            sink.push(FrameData::Sdr(frame.clone()), Duration::from_millis(at))
+                .unwrap();
+        }
+        assert_eq!((sink.merged, sink.dropped), (1, 0));
+        Box::new(sink).finish(Duration::from_millis(300)).unwrap();
+
+        let written = receiver.iter().collect::<Vec<_>>();
+        let durations = written
+            .iter()
+            .map(|frame| frame.duration.as_millis())
+            .collect::<Vec<_>>();
+        assert_eq!(durations, [100, 100, 100]);
+        for (frame, expected) in written.iter().zip([&frames[0], &frames[2], &frames[3]]) {
+            assert!(Arc::ptr_eq(&frame.image, expected));
+        }
     }
 
     /// The sink must flush through its writer thread; hanging here is the same
@@ -2939,6 +3034,120 @@ mod tests {
         assert!(
             !output.exists(),
             "a cancelled recording left its file behind"
+        );
+    }
+
+    /// DXGI sends a frame only when the screen changes, so a change made while
+    /// paused must be recorded when the recording resumes.
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "needs a Windows desktop; shows two windows at the primary monitor's top-left"]
+    fn a_change_made_while_paused_is_recorded_at_resume() {
+        use windows::{
+            Win32::{
+                Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM},
+                Graphics::Gdi::CreateSolidBrush,
+                UI::WindowsAndMessaging::{
+                    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG,
+                    PM_REMOVE, PeekMessageW, RegisterClassW, TranslateMessage, WNDCLASSW,
+                    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+                },
+            },
+            core::{PCWSTR, w},
+        };
+
+        unsafe extern "system" fn window_proc(
+            window: HWND,
+            message: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(window, message, wparam, lparam) }
+        }
+        // Windows paint on this thread, so it pumps messages while it waits.
+        let pump = |duration: Duration| {
+            let until = Instant::now() + duration;
+            while Instant::now() < until {
+                let mut message = MSG::default();
+                while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe {
+                        let _ = TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let open = |class: PCWSTR, colour: u32| unsafe {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(window_proc),
+                hbrBackground: CreateSolidBrush(COLORREF(colour)),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class,
+                PCWSTR::null(),
+                WS_POPUP | WS_VISIBLE,
+                0,
+                0,
+                400,
+                400,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+
+        let monitor = snapit_capture::monitors()
+            .unwrap()
+            .into_iter()
+            .find(|monitor| monitor.is_primary)
+            .unwrap();
+        let red = open(w!("snapit-test-red"), 0x0000ff);
+        pump(Duration::from_millis(300));
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Recorder::start(
+            monitor.id,
+            Region::new(0., 0., 100., 100.),
+            RecordOptions::default().with_cursor(false),
+            dir.path().join("paused.gif"),
+        )
+        .unwrap();
+        pump(Duration::from_millis(300));
+        let paused_at = recorder.elapsed();
+        recorder.set_paused(true);
+        let blue = open(w!("snapit-test-blue"), 0xff0000);
+        pump(Duration::from_millis(300));
+        recorder.set_paused(false);
+        pump(Duration::from_millis(300));
+        let summary = recorder.stop().unwrap();
+        unsafe {
+            let _ = DestroyWindow(blue);
+            let _ = DestroyWindow(red);
+        }
+
+        // Other changes on the desktop also bring DXGI frames, so the blue
+        // window can arrive later by chance. It must arrive at the resume point.
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options
+            .read_info(File::open(&summary.path).unwrap())
+            .unwrap();
+        let mut red = Duration::ZERO;
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            let pixel = &frame.buffer[..4];
+            if !(pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60) {
+                break;
+            }
+            red += Duration::from_millis(u64::from(frame.delay) * 10);
+        }
+        assert!(
+            red.abs_diff(paused_at) <= Duration::from_millis(20),
+            "the pre-pause frame lasts {red:?}, the pause began at {paused_at:?}"
         );
     }
 
