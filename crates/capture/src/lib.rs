@@ -184,7 +184,7 @@ fn pixel_rect(region: Region, width: u32, height: u32) -> Option<(u32, u32, u32,
     let y = region.y.max(0.0).round() as u32;
     let right = ((region.x + region.width).round() as u32).min(width);
     let bottom = ((region.y + region.height).round() as u32).min(height);
-    (right > x && bottom > y).then_some((x, y, right - x, bottom - y))
+    (right > x && bottom > y).then(|| (x, y, right - x, bottom - y))
 }
 
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
@@ -1023,11 +1023,17 @@ mod tests {
         assert_eq!(cropped.pixel_f32(0, 0), hdr.pixel_f32(2, 2));
         assert_eq!(screenshot.crop(region).unwrap().dimensions(), (2, 2));
         assert_eq!(screenshot.crop_dimensions(region), Some((2, 2)));
-        assert!(
-            screenshot
-                .crop_hdr(Region::new(2.0, 2.0, 1.0, 1.0))
-                .is_none()
-        );
+
+        // A region that starts on or past the frame's right and bottom edges
+        // has no pixels.
+        for region in [
+            Region::new(2.0, 2.0, 1.0, 1.0),
+            Region::new(3.0, 3.0, 1.0, 1.0),
+        ] {
+            assert!(screenshot.crop_hdr(region).is_none());
+            assert!(screenshot.crop(region).is_none());
+            assert_eq!(screenshot.crop_dimensions(region), None);
+        }
     }
 
     #[test]

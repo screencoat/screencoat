@@ -374,16 +374,18 @@ mod imp {
 mod imp {
     use super::{ScrollDirection, wheel_lparam, wheel_result_succeeded, wheel_wparam};
     use windows::Win32::{
-        Foundation::{GetLastError, HWND, POINT, SetLastError, WIN32_ERROR, WPARAM},
+        Foundation::{HWND, POINT, WPARAM},
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         UI::{
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_LMENU, VK_MBUTTON, VK_RBUTTON,
                 VK_RMENU, VK_SHIFT,
             },
             WindowsAndMessaging::{
-                GW_HWNDPREV, GetCursorPos, GetTopWindow, GetWindow, GetWindowRect,
-                GetWindowThreadProcessId, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-                SetCursorPos, WM_MOUSEWHEEL,
+                GA_ROOT, GW_HWNDNEXT, GWL_EXSTYLE, GetAncestor, GetCursorPos, GetTopWindow,
+                GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
+                IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetCursorPos,
+                WM_MOUSEWHEEL, WS_EX_LAYERED, WS_EX_TRANSPARENT, WindowFromPoint,
             },
         },
     };
@@ -403,13 +405,14 @@ mod imp {
         }
     }
 
-    fn window_at_point(x: f32, y: f32) -> Option<HWND> {
+    pub fn window_at_point(x: f32, y: f32) -> Option<HWND> {
         let point = POINT {
             x: x.round() as i32,
             y: y.round() as i32,
         };
         let own_pid = std::process::id();
         unsafe {
+            // Walk the top-level windows from the front to the back.
             let Ok(mut hwnd) = GetTopWindow(None) else {
                 return None;
             };
@@ -422,11 +425,38 @@ mod imp {
                     && point.x < rect.right
                     && point.y >= rect.top
                     && point.y < rect.bottom;
-                if pid != own_pid && IsWindowVisible(hwnd).as_bool() && contains_point {
-                    return Some(hwnd);
+                if pid != own_pid
+                    && IsWindowVisible(hwnd).as_bool()
+                    && contains_point
+                    && !skipped_by_hit_test(hwnd)
+                {
+                    // A real wheel goes to the deepest window under the point.
+                    let hit = WindowFromPoint(point);
+                    return Some(if GetAncestor(hit, GA_ROOT) == hwnd {
+                        hit
+                    } else {
+                        hwnd
+                    });
                 }
-                hwnd = GetWindow(hwnd, GW_HWNDPREV).ok()?;
+                hwnd = GetWindow(hwnd, GW_HWNDNEXT).ok()?;
             }
+        }
+    }
+
+    /// True if mouse hit-testing passes through `hwnd`: the window is
+    /// DWM-cloaked, or it is layered and transparent.
+    fn skipped_by_hit_test(hwnd: HWND) -> bool {
+        let pass_through = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0;
+        let mut cloaked = 0u32;
+        unsafe {
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            let _ = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&mut cloaked as *mut u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+            cloaked != 0 || ex_style & pass_through == pass_through
         }
     }
 
@@ -441,7 +471,6 @@ mod imp {
             return false;
         };
         unsafe {
-            SetLastError(WIN32_ERROR(0));
             let result = SendMessageTimeoutW(
                 hwnd,
                 WM_MOUSEWHEEL,
@@ -451,7 +480,7 @@ mod imp {
                 120,
                 None,
             );
-            wheel_result_succeeded(result, GetLastError().0)
+            wheel_result_succeeded(result)
         }
     }
 
@@ -478,9 +507,11 @@ mod imp {
     }
 }
 
+/// `SendMessageTimeoutW` returns nonzero when the window processed the
+/// message, and zero when the call failed or timed out.
 #[cfg(target_os = "windows")]
-fn wheel_result_succeeded(result: LRESULT, last_error: u32) -> bool {
-    result.0 == 0 && last_error == 0
+fn wheel_result_succeeded(result: LRESULT) -> bool {
+    result.0 != 0
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -580,9 +611,26 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn normal_zero_wheel_result_is_not_a_send_failure() {
-        assert!(wheel_result_succeeded(LRESULT(0), 0));
-        assert!(!wheel_result_succeeded(LRESULT(0), 5));
-        assert!(!wheel_result_succeeded(LRESULT(1), 0));
+    fn wheel_send_succeeds_only_on_a_nonzero_result() {
+        assert!(wheel_result_succeeded(LRESULT(1)));
+        assert!(!wheel_result_succeeded(LRESULT(0)));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "reads the windows of the interactive desktop"]
+    fn wheel_target_is_the_window_under_the_cursor() {
+        use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::WindowFromPoint};
+
+        // The test process has no window, so the system hit-test gives the target.
+        let (x, y) = cursor_position().expect("cursor position");
+        let hit = unsafe {
+            WindowFromPoint(POINT {
+                x: x as i32,
+                y: y as i32,
+            })
+        };
+        assert!(!hit.is_invalid());
+        assert_eq!(imp::window_at_point(x, y), Some(hit));
     }
 }
