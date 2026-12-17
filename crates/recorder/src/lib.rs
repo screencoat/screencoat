@@ -80,8 +80,6 @@ const GIF_REFRESH_BAD_PIXEL_PERCENT: usize = 1;
 const GIF_REFRESH_BAD_PIXEL_ERROR: u64 = 2_500;
 /// Never retrain more often than this many frames, even on noisy content.
 const GIF_REFRESH_COOLDOWN: usize = 12;
-/// Covers the LUT bin center and the 4×4 dither offsets around a reserved color.
-const GIF_RESERVED_COLOR_ERROR: u64 = 832;
 /// Only encode a sub-rectangle when the changed area is below this share of the
 /// frame; a nearly full redraw is cheaper as one full frame.
 const GIF_PARTIAL_MAX_PERCENT: u64 = 70;
@@ -1082,7 +1080,6 @@ impl FrameSink for AnimationSink {
 /// cube: resolve a bin the first time a frame actually contains it, then every
 /// later pixel is one array read.
 struct PaletteMap {
-    quant: NeuQuant,
     palette: Vec<u8>,
     lut: Vec<u8>,
     resolved: Vec<bool>,
@@ -1107,10 +1104,8 @@ impl PaletteMap {
         let samples = quality_to_samples(quality);
         let mut rgba = spatial_sample(frame, samples);
         rgba.extend(spatial_sample_regions(frame, regions, samples));
-        let quant = NeuQuant::new(1, 256, &rgba);
-        let palette = quant.color_map_rgb();
+        let palette = NeuQuant::new(1, 256, &rgba).color_map_rgb();
         Self {
-            quant,
             palette,
             lut: vec![0u8; GIF_LUT_SIZE],
             resolved: vec![false; GIF_LUT_SIZE],
@@ -1152,6 +1147,9 @@ impl PaletteMap {
         )
     }
 
+    /// Returns the palette index of a colour through the LUT. A new bin takes
+    /// the nearest entry of `palette`, reserved colours included: NeuQuant's
+    /// `index_of` still returns the entries that `reserve_color` replaced.
     fn index_rgb(&mut self, red: u8, green: u8, blue: u8) -> u8 {
         let r = (red as usize) >> GIF_LUT_SHIFT;
         let g = (green as usize) >> GIF_LUT_SHIFT;
@@ -1163,23 +1161,16 @@ impl PaletteMap {
                 (r * step + step / 2) as u8,
                 (g * step + step / 2) as u8,
                 (b * step + step / 2) as u8,
-                255,
             ];
-            let reserved = self
-                .reserved
+            let (index, _) = self
+                .palette
+                .as_chunks::<3>()
+                .0
                 .iter()
-                .copied()
-                .map(|index| {
-                    let at = index as usize * 3;
-                    (
-                        index,
-                        squared_rgb_distance(&center, &self.palette[at..at + 3]),
-                    )
-                })
-                .filter(|(_, error)| *error <= GIF_RESERVED_COLOR_ERROR)
-                .min_by_key(|(_, error)| *error)
-                .map(|(index, _)| index);
-            self.lut[bin] = reserved.unwrap_or_else(|| self.quant.index_of(&center) as u8);
+                .enumerate()
+                .min_by_key(|(_, entry)| squared_rgb_distance(entry.as_slice(), &center))
+                .expect("NeuQuant always returns 256 colors");
+            self.lut[bin] = index as u8;
             self.resolved[bin] = true;
         }
         self.lut[bin]
@@ -2575,6 +2566,52 @@ mod tests {
                 for x in 0..4 {
                     let index = map.index_at(&[color[0], color[1], color[2], 255], x, y) as usize;
                     assert_eq!(&map.palette[index * 3..index * 3 + 3], &color);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn greys_and_near_whites_keep_a_near_non_click_color_when_click_colors_are_reserved() {
+        // A light UI: a grey background on half of the pixels, near-whites,
+        // anti-aliased text greys and two accent blues.
+        let greys: Vec<u8> = (32..=240).step_by(8).chain([243, 249, 250, 255]).collect();
+        let ui: Vec<[u8; 3]> = greys
+            .iter()
+            .map(|level| [*level; 3])
+            .chain([[0, 95, 184], [0, 120, 212]])
+            .collect();
+        let frame = RgbaImage::from_fn(192, 128, |x, y| {
+            let at = (y * 192 + x) as usize;
+            let [red, green, blue] = if at.is_multiple_of(2) {
+                [243; 3]
+            } else {
+                ui[at * 7919 % ui.len()]
+            };
+            image::Rgba([red, green, blue, 255])
+        });
+        let mut map = train(&frame, 90);
+        for color in pointer::CLICK_PALETTE {
+            map.reserve_color(color);
+        }
+
+        // Every dither offset of every grey stays within 10 levels per channel.
+        for level in greys {
+            for y in 0..4 {
+                for x in 0..4 {
+                    let index = map.index_at(&[level, level, level, 255], x, y) as usize;
+                    let mapped = &map.palette[index * 3..index * 3 + 3];
+                    assert!(
+                        !pointer::CLICK_PALETTE
+                            .iter()
+                            .any(|click| click.as_slice() == mapped),
+                        "grey {level} at ({x}, {y}) maps to the click colour {mapped:?}"
+                    );
+                    let error = squared_rgb_distance(&[level; 3], mapped);
+                    assert!(
+                        error <= 3 * 10 * 10,
+                        "grey {level} at ({x}, {y}) maps to {mapped:?}, error {error}"
+                    );
                 }
             }
         }
