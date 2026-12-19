@@ -13,7 +13,7 @@ use image::{ImageReader, RgbaImage, imageops};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 use xcap::HdrImage;
 
-const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_SIDE: u32 = 8192;
 const MAX_TILES: usize = 4096;
@@ -583,40 +583,56 @@ fn blend_hdr_pixel(
 }
 
 pub fn load_watermark_image(path: &Path) -> Result<Arc<RgbaImage>> {
-    use std::io::Read as _;
+    let bytes = read_watermark_bytes(path)?;
+    let (_, image) = decode_watermark_image(&bytes)
+        .with_context(|| format!("failed to decode watermark image {}", path.display()))?;
+    Ok(Arc::new(image))
+}
 
+/// Bound reads before allocating an entire external file.
+pub fn read_watermark_bytes(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read as _;
     let file = fs::File::open(path)
         .with_context(|| format!("failed to open watermark image {}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(MAX_IMAGE_BYTES + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("failed to read watermark image {}", path.display()))?;
+    Ok(bytes)
+}
+
+/// Validate dimensions before decoding. Imports and rendering must agree.
+pub fn decode_watermark_image(bytes: &[u8]) -> Result<(image::ImageFormat, RgbaImage)> {
+    decode_asset(bytes, false)
+}
+
+/// Clipboard readers can supply BMP or another supported image. It will be
+/// converted to PNG before it enters the managed asset directory.
+pub fn decode_pasted_watermark(bytes: &[u8]) -> Result<RgbaImage> {
+    Ok(decode_asset(bytes, true)?.1)
+}
+
+fn decode_asset(bytes: &[u8], transcode: bool) -> Result<(image::ImageFormat, RgbaImage)> {
     ensure!(
         bytes.len() as u64 <= MAX_IMAGE_BYTES,
         "watermark image exceeds 16 MiB"
     );
-    let reader = ImageReader::new(std::io::Cursor::new(bytes.as_slice()))
-        .with_guessed_format()
-        .with_context(|| format!("failed to open watermark image {}", path.display()))?;
+    let reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
     let format = reader.format().context("watermark image has no format")?;
     ensure!(
-        matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg),
+        transcode || matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg),
         "watermark image must be PNG or JPEG"
     );
     let (width, height) = reader.into_dimensions()?;
-    validate_image_dimensions(width, height)?;
-    let image = ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format)
-        .decode()
-        .with_context(|| format!("failed to decode watermark image {}", path.display()))?
-        .to_rgba8();
+    validate_image_dimensions(width, height).context("invalid watermark image dimensions")?;
+    let image = ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .decode()?
+        .into_rgba8();
     log::info!(
-        "watermark image loaded: {}x{} {}, {} bytes",
-        image.width(),
-        image.height(),
-        format_args!("{format:?}"),
+        "watermark image loaded: {width}x{height} {format:?}, {} bytes",
         bytes.len()
     );
-    Ok(Arc::new(image))
+    Ok((format, image))
 }
 
 fn validate_image_dimensions(width: u32, height: u32) -> Result<()> {

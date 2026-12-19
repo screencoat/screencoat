@@ -35,9 +35,11 @@ pub use hdr_decode::{decode_hdr_png_preview, is_hdr_png};
 pub use image_source::ImageSource;
 pub use snapit_core::atomic_write;
 pub use watermark::{
-    ComposedStamp, ElementBounds, ImageWatermark, PixelRect, RasterLayer, RasterTile,
-    TextWatermark, WatermarkElement, WatermarkElementKind, WatermarkPlacement, WatermarkSpec,
-    blend_hdr_srgb, f16_bits_to_f32, f32_to_f16_bits, load_watermark_image,
+    ComposedStamp, ElementBounds, ImageWatermark, MAX_IMAGE_BYTES as MAX_WATERMARK_IMAGE_BYTES,
+    PixelRect, RasterLayer, RasterTile, TextWatermark, WatermarkElement, WatermarkElementKind,
+    WatermarkPlacement, WatermarkSpec, blend_hdr_srgb, decode_pasted_watermark,
+    decode_watermark_image, f16_bits_to_f32, f32_to_f16_bits, load_watermark_image,
+    read_watermark_bytes,
 };
 pub use windows::WindowInfo;
 

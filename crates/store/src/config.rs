@@ -675,17 +675,18 @@ impl WatermarkElement {
         } else {
             trimmed.chars().take(64).collect()
         };
-        self.x = finite_or(self.x, 0.0).clamp(-4096.0, 4096.0);
-        self.y = finite_or(self.y, 0.0).clamp(-4096.0, 4096.0);
-        self.rotation_degrees = finite_or(self.rotation_degrees, 0.0).clamp(-180.0, 180.0);
-        self.scale = finite_or(self.scale, 1.0).clamp(0.1, 8.0);
-        self.opacity = finite_or(self.opacity, 0.65).clamp(0.0, 1.0);
-        self.text.font_size = finite_or(self.text.font_size, 24.0).clamp(8.0, 256.0);
+        self.x = watermark_limits::OFFSET.normalize(self.x, 0.0);
+        self.y = watermark_limits::OFFSET.normalize(self.y, 0.0);
+        self.rotation_degrees = watermark_limits::ROTATION.normalize(self.rotation_degrees, 0.0);
+        self.scale = watermark_limits::SCALE.normalize(self.scale, 1.0);
+        self.opacity = watermark_limits::OPACITY.normalize(self.opacity, 0.65);
+        self.text.font_size = watermark_limits::FONT_SIZE.normalize(self.text.font_size, 24.0);
         if self.text.color == hex_color::INVALID {
             self.text.color = TextWatermarkConfig::default().color;
         }
         self.text.color &= 0x00FF_FFFF;
-        self.text.stroke_width = finite_or(self.text.stroke_width, 0.0).clamp(0.0, 12.0);
+        self.text.stroke_width =
+            watermark_limits::STROKE_WIDTH.normalize(self.text.stroke_width, 0.0);
         if self.text.stroke_color == hex_color::INVALID {
             self.text.stroke_color = TextWatermarkConfig::default().stroke_color;
         }
@@ -695,15 +696,16 @@ impl WatermarkElement {
         }
         self.text.background_color &= 0x00FF_FFFF;
         self.text.background_opacity =
-            finite_or(self.text.background_opacity, 0.55).clamp(0.0, 1.0);
+            watermark_limits::OPACITY.normalize(self.text.background_opacity, 0.55);
         if self.text.content.chars().count() > 512 {
             self.text.content = self.text.content.chars().take(512).collect();
         }
         if self.kind == WatermarkKind::Text && self.text.content.trim().is_empty() {
             self.text.content = TextWatermarkConfig::default().content;
         }
-        self.image.width = finite_or(self.image.width, 120.0).clamp(8.0, 2048.0);
-        self.image.corner_radius = finite_or(self.image.corner_radius, 0.0).clamp(0.0, 50.0);
+        self.image.width = watermark_limits::IMAGE_WIDTH.normalize(self.image.width, 120.0);
+        self.image.corner_radius =
+            watermark_limits::CORNER_RADIUS.normalize(self.image.corner_radius, 0.0);
     }
 }
 
@@ -801,12 +803,14 @@ impl WatermarkPreset {
     }
 
     pub fn sanitize(&mut self) {
-        self.margin_x = finite_or(self.margin_x, 24.0).clamp(0.0, 2048.0);
-        self.margin_y = finite_or(self.margin_y, 24.0).clamp(0.0, 2048.0);
-        self.rotation_degrees = finite_or(self.rotation_degrees, 0.0).clamp(-180.0, 180.0);
-        self.scale = finite_or(self.scale, 1.0).clamp(0.1, 8.0);
-        self.tile_spacing_x = finite_or(self.tile_spacing_x, 160.0).clamp(8.0, 4096.0);
-        self.tile_spacing_y = finite_or(self.tile_spacing_y, 96.0).clamp(8.0, 4096.0);
+        self.margin_x = watermark_limits::MARGIN.normalize(self.margin_x, DEFAULT_MARGIN);
+        self.margin_y = watermark_limits::MARGIN.normalize(self.margin_y, DEFAULT_MARGIN);
+        self.rotation_degrees = watermark_limits::ROTATION.normalize(self.rotation_degrees, 0.0);
+        self.scale = watermark_limits::SCALE.normalize(self.scale, 1.0);
+        self.tile_spacing_x =
+            watermark_limits::TILE_SPACING.normalize(self.tile_spacing_x, DEFAULT_TILE_SPACING_X);
+        self.tile_spacing_y =
+            watermark_limits::TILE_SPACING.normalize(self.tile_spacing_y, DEFAULT_TILE_SPACING_Y);
         self.elements.truncate(Self::MAX_ELEMENTS);
         if self.elements.is_empty() {
             self.elements.push(WatermarkElement::default());
@@ -1110,8 +1114,28 @@ impl WatermarkConfig {
     }
 }
 
-fn finite_or(value: f32, default: f32) -> f32 {
-    if value.is_finite() { value } else { default }
+/// Inclusive bounds shared by TOML normalization, controls and gestures.
+pub mod watermark_limits {
+    #[derive(Clone, Copy)]
+    pub struct Bounds(pub f32, pub f32);
+    impl Bounds {
+        pub fn clamp(self, value: f32) -> f32 {
+            value.clamp(self.0, self.1)
+        }
+        pub fn normalize(self, value: f32, default: f32) -> f32 {
+            self.clamp(if value.is_finite() { value } else { default })
+        }
+    }
+    pub const OFFSET: Bounds = Bounds(-4096.0, 4096.0);
+    pub const ROTATION: Bounds = Bounds(-180.0, 180.0);
+    pub const SCALE: Bounds = Bounds(0.1, 8.0);
+    pub const OPACITY: Bounds = Bounds(0.0, 1.0);
+    pub const FONT_SIZE: Bounds = Bounds(8.0, 256.0);
+    pub const STROKE_WIDTH: Bounds = Bounds(0.0, 12.0);
+    pub const IMAGE_WIDTH: Bounds = Bounds(8.0, 2048.0);
+    pub const CORNER_RADIUS: Bounds = Bounds(0.0, 50.0);
+    pub const MARGIN: Bounds = Bounds(0.0, 2048.0);
+    pub const TILE_SPACING: Bounds = Bounds(8.0, 4096.0);
 }
 
 fn deserialize_watermark_kind<'de, D: serde::Deserializer<'de>>(
