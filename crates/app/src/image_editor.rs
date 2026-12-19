@@ -4,7 +4,6 @@
 
 use std::{
     cell::Cell,
-    collections::{HashMap, hash_map::Entry},
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -26,12 +25,12 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, CursorStyle, DisplayId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, InteractiveElement as _,
     IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render, RenderImage,
-    ScrollEvent, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, UTF16Selection, WeakEntity, Window, WindowBounds,
+    MouseUpEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent,
+    ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Subscription, UTF16Selection, WeakEntity, Window, WindowBounds,
     WindowOptions, actions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
-use snapit_capture::{DiskImage, HdrImage, ImageSource, WatermarkSpec};
+use snapit_capture::{HdrImage, ImageSource, WatermarkSpec};
 use snapit_store::WatermarkTarget;
 
 use crate::annotate::input::{self, Pick, Press};
@@ -42,14 +41,10 @@ use crate::annotation_style::{
 use crate::appearance;
 use crate::capture_toolbar;
 use crate::controller::{Captured, Controller};
-use crate::session;
 use crate::settings::AppSettings;
+use crate::tiles::{TILE_OVERSCAN, TileCache, TileHost, visible_tile_range};
 
 const CONTEXT: &str = "ImageEditor";
-const TILE_OVERSCAN: usize = 1;
-const TILE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_TILE_ROWS: u32 = 2048;
-const MAX_TILE_ATTEMPTS: u8 = 3;
 const MIN_CROP_SIZE_PX: u32 = 16;
 const MIN_ZOOM: f32 = 0.15;
 const MAX_ZOOM: f32 = 4.0;
@@ -132,25 +127,9 @@ pub fn open_file(
 ) {
     let load = cx.background_spawn(async move {
         let context = || t!("image_editor.read_failed", path = path.display()).to_string();
-        let is_hdr = if hdr {
-            true
-        } else {
-            crate::pin::png_has_hdr_cicp(&path).with_context(context)?
-        };
-        if is_hdr {
-            let png = Arc::new(std::fs::read(&path).with_context(context)?);
-            match snapit_capture::decode_hdr_png_preview(&png) {
-                Ok(Some(preview)) => Ok(ImageSource::Memory(Arc::new(preview))),
-                Ok(None) => Ok(ImageSource::Disk(Arc::new(
-                    DiskImage::from_png(&path).with_context(context)?,
-                ))),
-                Err(err) => Err(err).with_context(context),
-            }
-        } else {
-            Ok(ImageSource::Disk(Arc::new(
-                DiskImage::from_png(&path).with_context(context)?,
-            )))
-        }
+        crate::history_image::HistoryImage::load(&path, hdr)
+            .map(|loaded| loaded.source())
+            .with_context(context)
     });
     cx.spawn(async move |cx| {
         let loaded = load.await;
@@ -163,67 +142,6 @@ pub fn open_file(
         })
     })
     .detach();
-}
-
-#[derive(Clone, Copy)]
-struct EditorTile {
-    id: usize,
-    y: u32,
-    height: u32,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct TileFailure {
-    revision: u64,
-    error: String,
-    attempts: u8,
-}
-
-#[derive(Default)]
-struct TileLoadState {
-    failures: HashMap<usize, TileFailure>,
-}
-
-impl TileLoadState {
-    fn can_attempt(&self, tile_id: usize, revision: u64) -> bool {
-        self.failures.get(&tile_id).is_none_or(|failure| {
-            failure.revision != revision || failure.attempts < MAX_TILE_ATTEMPTS
-        })
-    }
-
-    fn fail(&mut self, tile_id: usize, revision: u64, error: String) {
-        let failure = self.failures.entry(tile_id).or_insert_with(|| TileFailure {
-            revision,
-            error: String::new(),
-            attempts: 0,
-        });
-        if failure.revision == revision {
-            failure.attempts = failure.attempts.saturating_add(1);
-        } else {
-            failure.revision = revision;
-            failure.attempts = 1;
-        }
-        failure.error = error;
-    }
-
-    fn loaded(&mut self, tile_id: usize) {
-        self.failures.remove(&tile_id);
-    }
-
-    fn retry(&mut self, tile_id: usize) -> bool {
-        self.failures.remove(&tile_id).is_some()
-    }
-
-    fn retain(&mut self, visible: &Range<usize>) {
-        self.failures.retain(|tile_id, _| visible.contains(tile_id));
-    }
-
-    fn error(&self, tile_id: usize, revision: u64) -> Option<&str> {
-        self.failures
-            .get(&tile_id)
-            .filter(|failure| failure.revision == revision && failure.attempts >= MAX_TILE_ATTEMPTS)
-            .map(|failure| failure.error.as_str())
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -385,82 +303,6 @@ fn apply_crop_drag(
     }
 }
 
-fn tile_rows(width: u32) -> anyhow::Result<u32> {
-    anyhow::ensure!(width > 0, "editor tile width is zero");
-    let row_bytes = (width as usize)
-        .checked_mul(4)
-        .context("editor tile row is too large")?;
-    anyhow::ensure!(
-        row_bytes <= TILE_BYTES,
-        "editor tile row is {:.2} MiB, exceeding the {:.0} MiB tile budget",
-        row_bytes as f64 / (1024.0 * 1024.0),
-        TILE_BYTES as f64 / (1024.0 * 1024.0)
-    );
-    Ok((TILE_BYTES / row_bytes).clamp(1, MAX_TILE_ROWS as usize) as u32)
-}
-
-fn describe_tiles(width: u32, height: u32) -> anyhow::Result<Vec<EditorTile>> {
-    if width == 0 || height == 0 {
-        return Ok(Vec::new());
-    }
-    let tile_rows = tile_rows(width)?;
-    let count = height.div_ceil(tile_rows) as usize;
-    Ok((0..count)
-        .map(|ix| {
-            let y = ix as u32 * tile_rows;
-            EditorTile {
-                id: ix,
-                y,
-                height: tile_rows.min(height - y),
-            }
-        })
-        .collect())
-}
-
-fn build_tile(image: &ImageSource, tile: EditorTile) -> anyhow::Result<Arc<RenderImage>> {
-    let slice = image.read_rows(tile.y, tile.height)?;
-    Ok(session::render_image(&slice))
-}
-
-fn visible_tile_range(
-    // `visible` is a half-open range in canvas display coordinates.
-    image_width: u32,
-    image_height: u32,
-    scale: f32,
-    zoom: f32,
-    visible: Range<f32>,
-    overscan: usize,
-) -> Range<usize> {
-    if image_width == 0
-        || image_height == 0
-        || !scale.is_finite()
-        || scale <= 0.0
-        || !zoom.is_finite()
-        || zoom <= 0.0
-    {
-        return 0..0;
-    }
-    let display_height = image_height as f32 / scale * zoom;
-    let start = visible.start.clamp(0.0, display_height) * scale / zoom;
-    let end = visible.end.clamp(0.0, display_height) * scale / zoom;
-    if !start.is_finite() || !end.is_finite() || end <= start {
-        return 0..0;
-    }
-
-    let rows = match tile_rows(image_width) {
-        Ok(rows) => rows as usize,
-        Err(_) => return 0..0,
-    };
-    let count = image_height.div_ceil(rows as u32) as usize;
-    let first = (start.floor() as usize / rows).min(count);
-    let end = (end.ceil() as usize).div_ceil(rows).min(count);
-    first.saturating_sub(overscan)..(end.saturating_add(overscan)).min(count)
-}
-
-fn retain_visible_tiles<T>(cache: &mut HashMap<usize, T>, visible: &Range<usize>) {
-    cache.retain(|tile_id, _| visible.contains(tile_id));
-}
-
 struct CroppedEditorContent {
     image: ImageSource,
     hdr: Option<HdrImage>,
@@ -586,14 +428,7 @@ pub struct ImageEditorView {
     image: Arc<ImageSource>,
     hdr: Option<Arc<HdrImage>>,
     scale: f32,
-    tiles: Vec<EditorTile>,
-    tile_range: Range<usize>,
-    tile_cache: HashMap<usize, Arc<RenderImage>>,
-    tile_loads: TileLoadState,
-    tile_layout_error: Option<String>,
-    tile_revision: u64,
-    tile_task: Option<Task<()>>,
-    tile_worker_active: bool,
+    cache: TileCache,
     requested_tile_range: Rc<Cell<Option<(usize, usize)>>>,
     viewport_geometry: Rc<Cell<Option<(f32, Pixels)>>>,
     annotations: Layer,
@@ -616,6 +451,16 @@ pub struct ImageEditorView {
     _subscriptions: Vec<Subscription>,
 }
 
+impl TileHost for ImageEditorView {
+    const NAME: &'static str = "editor";
+    fn cache(&mut self) -> &mut TileCache {
+        &mut self.cache
+    }
+    fn source(&self) -> Arc<ImageSource> {
+        self.image.clone()
+    }
+}
+
 impl ImageEditorView {
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -634,14 +479,6 @@ impl ImageEditorView {
             1.0
         };
         let (width, height) = image.dimensions();
-        let (tiles, tile_layout_error) = match describe_tiles(width, height) {
-            Ok(tiles) => (tiles, None),
-            Err(err) => {
-                let error = format!("{err:#}");
-                log::error!("failed to describe scroll editor tiles: {error}");
-                (Vec::new(), Some(error))
-            }
-        };
         let logical_w = (width as f32 / scale).max(1.0);
         let logical_h = (height as f32 / scale).max(1.0);
         let fit_zoom = if logical_h <= logical_w * 2.0 {
@@ -703,14 +540,7 @@ impl ImageEditorView {
             image: Arc::new(image),
             hdr,
             scale,
-            tiles,
-            tile_range: 0..0,
-            tile_cache: HashMap::new(),
-            tile_loads: TileLoadState::default(),
-            tile_layout_error,
-            tile_revision: 0,
-            tile_task: None,
-            tile_worker_active: false,
+            cache: TileCache::new(width, height),
             requested_tile_range: Rc::new(Cell::new(None)),
             viewport_geometry: Rc::new(Cell::new(None)),
             annotations,
@@ -731,7 +561,7 @@ impl ImageEditorView {
             recorded_in_history: already_recorded,
             _subscriptions: subscriptions,
         };
-        let initial_range = if view.tiles.is_empty() {
+        let initial_range = if view.cache.tiles.is_empty() {
             0..0
         } else {
             visible_tile_range(
@@ -747,32 +577,9 @@ impl ImageEditorView {
         view
     }
 
-    fn set_tile_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let start = range.start.min(self.tiles.len());
-        let end = range.end.clamp(start, self.tiles.len());
-        let range = start..end;
-        if range == self.tile_range {
-            return;
-        }
-        self.tile_range = range;
-        self.tile_revision = self.tile_revision.wrapping_add(1);
-        retain_visible_tiles(&mut self.tile_cache, &self.tile_range);
-        self.tile_loads.retain(&self.tile_range);
-        cx.notify();
-        self.start_tile_worker(cx);
-    }
-
-    fn retry_tile(&mut self, tile_id: usize, cx: &mut Context<Self>) {
-        if !self.tile_range.contains(&tile_id) || !self.tile_loads.retry(tile_id) {
-            return;
-        }
-        cx.notify();
-        self.start_tile_worker(cx);
-    }
-
     fn render_tile_range(&self, image_height: u32) -> Range<usize> {
         let Some((visible_top, last_offset)) = self.viewport_geometry.get() else {
-            return self.tile_range.clone();
+            return self.cache.range.clone();
         };
         let offset_delta = self.scroll_handle.offset().y - last_offset;
         // Prepaint bounds already include the scroll offset. Predict its next
@@ -786,93 +593,6 @@ impl ImageEditorView {
             visible_top..visible_top + self.scroll_handle.bounds().size.height.as_f32(),
             TILE_OVERSCAN,
         )
-    }
-
-    fn start_tile_worker(&mut self, cx: &mut Context<Self>) {
-        if self.tile_worker_active
-            || !self.tiles[self.tile_range.clone()].iter().any(|tile| {
-                self.tile_loads.can_attempt(tile.id, self.tile_revision)
-                    && !self.tile_cache.contains_key(&tile.id)
-            })
-        {
-            return;
-        }
-
-        self.tile_worker_active = true;
-        let image = self.image.clone();
-        self.tile_task = Some(
-            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                loop {
-                    let next = this
-                        .update(cx, |this, _| {
-                            let tile = this.tiles[this.tile_range.clone()].iter().copied().find(
-                                |tile| {
-                                    this.tile_loads.can_attempt(tile.id, this.tile_revision)
-                                        && !this.tile_cache.contains_key(&tile.id)
-                                },
-                            )?;
-                            Some((this.tile_revision, tile))
-                        })
-                        .ok()
-                        .flatten();
-                    let Some((revision, tile)) = next else {
-                        this.update(cx, |this, _| {
-                            this.tile_worker_active = false;
-                        })
-                        .ok();
-                        break;
-                    };
-
-                    let image = image.clone();
-                    let render = cx
-                        .background_executor()
-                        .spawn(async move { build_tile(&image, tile) })
-                        .await;
-                    let render = match render {
-                        Ok(render) => render,
-                        Err(err) => {
-                            let error = format!("{err:#}");
-                            log::warn!("failed to load editor tile {}: {error}", tile.id);
-                            this.update(cx, |this, cx| {
-                                let visible = this.tile_range.contains(&tile.id);
-                                this.tile_loads.fail(tile.id, revision, error);
-                                if !visible {
-                                    this.tile_loads.retain(&this.tile_range);
-                                }
-                                if visible && this.tile_revision == revision {
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                            continue;
-                        }
-                    };
-                    let keep_going = this
-                        .update(cx, |this, cx| {
-                            if this.tile_revision != revision || !this.tile_range.contains(&tile.id)
-                            {
-                                // Keep one sequential worker and let it pick up
-                                // the latest range instead of converting this stale tile.
-                                return true;
-                            }
-                            if let Entry::Vacant(entry) = this.tile_cache.entry(tile.id) {
-                                entry.insert(render);
-                                this.tile_loads.loaded(tile.id);
-                                cx.notify();
-                            }
-                            true
-                        })
-                        .unwrap_or(false);
-                    if !keep_going {
-                        this.update(cx, |this, _| {
-                            this.tile_worker_active = false;
-                        })
-                        .ok();
-                        break;
-                    }
-                }
-            }),
-        );
     }
 
     /// Save a style edit still waiting in its debounce window before the
@@ -1737,7 +1457,7 @@ impl Render for ImageEditorView {
                                         )
                                         .child(div().absolute().inset_0().children(
                                             render_tile_range.clone().filter_map(|ix| {
-                                                self.tiles.get(ix).map(|tile| {
+                                                self.cache.tiles.get(ix).map(|tile| {
                                                     let tile_h =
                                                         (tile.height as f32 / scale) * zoom;
                                                     div()
@@ -1749,7 +1469,7 @@ impl Render for ImageEditorView {
                                                         .h(px(tile_h))
                                                         .bg(theme.background)
                                                         .when_some(
-                                                            self.tile_cache.get(&tile.id),
+                                                            self.cache.images.get(&tile.id),
                                                             |tile, render| {
                                                                 tile.child(
                                                                     img(render.clone())
@@ -1860,9 +1580,9 @@ impl Render for ImageEditorView {
                                             ),
                                         )
                                         .children(render_tile_range.filter_map(|ix| {
-                                            let tile = self.tiles.get(ix)?;
+                                            let tile = self.cache.tiles.get(ix)?;
                                             let error =
-                                                self.tile_loads.error(ix, self.tile_revision)?;
+                                                self.cache.error(ix)?;
                                             let message =
                                                 format!("{error}\n{}", t!("permission.recheck"));
                                             Some(
@@ -1901,7 +1621,7 @@ impl Render for ImageEditorView {
                                             )
                                         }))
                                         .when_some(
-                                            self.tile_layout_error.as_ref(),
+                                            self.cache.layout_error.as_ref(),
                                             |this, error| {
                                                 this.child(
                                                     div()
@@ -2391,143 +2111,6 @@ impl Render for ImageEditorView {
 mod tests {
     use super::*;
     use crate::annotate::Style;
-
-    #[test]
-    fn tile_descriptors_keep_source_offsets_without_pixels() {
-        let tiles = describe_tiles(1024, 4113).unwrap();
-        assert_eq!(tiles.len(), 3);
-        assert_eq!((tiles[0].id, tiles[0].y, tiles[0].height), (0, 0, 2048));
-        assert_eq!((tiles[1].id, tiles[1].y, tiles[1].height), (1, 2048, 2048));
-        assert_eq!((tiles[2].id, tiles[2].y, tiles[2].height), (2, 4096, 17));
-        assert!(describe_tiles(0, 4096).unwrap().is_empty());
-        assert!(describe_tiles(1024, 0).unwrap().is_empty());
-    }
-
-    #[test]
-    fn ultrawide_editor_tiles_stay_within_read_and_tile_budgets() {
-        for width in [65_536, 65_537, 100_000, 1_000_000, TILE_BYTES as u32 / 4] {
-            let rows = tile_rows(width).unwrap();
-            if width > 65_536 {
-                assert!(rows < 256);
-            }
-            let tiles = describe_tiles(width, 1025).unwrap();
-            let mut next_y = 0;
-            for tile in tiles {
-                assert_eq!(tile.y, next_y);
-                assert!(tile.height > 0);
-                let bytes = tile.height as usize * width as usize * 4;
-                assert!(bytes <= TILE_BYTES);
-                assert!(bytes <= 64 * 1024 * 1024);
-                next_y += tile.height;
-            }
-            assert_eq!(next_y, 1025);
-        }
-
-        let too_wide = TILE_BYTES as u32 / 4 + 1;
-        let error = tile_rows(too_wide).unwrap_err();
-        assert!(error.to_string().contains("tile budget"));
-        assert!(describe_tiles(too_wide, 1).is_err());
-        assert!(visible_tile_range(too_wide, 1, 1.0, 1.0, 0.0..1.0, 0).is_empty());
-    }
-
-    #[test]
-    fn editor_tile_failures_are_bounded_and_revision_scoped() {
-        let mut loads = TileLoadState::default();
-        for attempt in 1..=MAX_TILE_ATTEMPTS {
-            assert!(loads.can_attempt(2, 11));
-            loads.fail(2, 11, format!("failure {attempt}"));
-        }
-        assert!(!loads.can_attempt(2, 11));
-        assert_eq!(loads.error(2, 11), Some("failure 3"));
-        assert!(loads.error(2, 12).is_none());
-        assert!(loads.can_attempt(2, 12));
-
-        loads.fail(2, 12, "new revision".to_string());
-        let failure = loads.failures.get(&2).unwrap();
-        assert_eq!(failure.revision, 12);
-        assert_eq!(failure.attempts, 1);
-        assert!(loads.retry(2));
-        assert!(!loads.retry(2));
-        assert!(loads.can_attempt(2, 12));
-
-        loads.fail(2, 12, "transient".to_string());
-        loads.loaded(2);
-        assert!(loads.error(2, 12).is_none());
-        loads.fail(7, 12, "offscreen".to_string());
-        loads.retain(&(1..3));
-        assert!(!loads.failures.contains_key(&7));
-    }
-
-    #[test]
-    fn tile_range_uses_half_open_visible_boundaries() {
-        assert_eq!(
-            visible_tile_range(1024, 6144, 1.0, 1.0, 0.0..4096.0, 0),
-            0..2
-        );
-        assert_eq!(
-            visible_tile_range(1024, 6144, 1.0, 1.0, 2048.0..2049.0, 0),
-            1..2
-        );
-        assert_eq!(
-            visible_tile_range(1024, 6144, 1.0, 1.0, 4096.0..5000.0, 0),
-            2..3
-        );
-    }
-
-    #[test]
-    fn tile_range_adds_bounded_overscan_and_clamps_to_image_edges() {
-        assert_eq!(
-            visible_tile_range(1024, 10_000, 1.0, 1.0, 4200.0..4300.0, TILE_OVERSCAN),
-            1..4
-        );
-        assert_eq!(
-            visible_tile_range(1024, 5000, 1.0, 1.0, 4900.0..6000.0, TILE_OVERSCAN),
-            1..3
-        );
-        assert_eq!(
-            visible_tile_range(1024, 10_000, 1.0, 1.0, 0.0..100.0, TILE_OVERSCAN),
-            0..2
-        );
-    }
-
-    #[test]
-    fn tile_range_maps_zoom_and_ignores_invalid_geometry() {
-        assert_eq!(
-            visible_tile_range(1024, 6000, 2.0, 0.5, 0.0..1000.0, 0),
-            0..2
-        );
-        assert_eq!(
-            visible_tile_range(1024, 6000, 2.0, 0.5, 1400.0..1600.0, 0),
-            2..3
-        );
-        for range in [
-            visible_tile_range(1024, 0, 1.0, 1.0, 0.0..100.0, 1),
-            visible_tile_range(1024, 6000, 0.0, 1.0, 0.0..100.0, 1),
-            visible_tile_range(1024, 6000, 1.0, f32::NAN, 0.0..100.0, 1),
-            visible_tile_range(1024, 6000, 1.0, 1.0, f32::NAN..100.0, 1),
-            visible_tile_range(1024, 6000, 1.0, 1.0, 100.0..100.0, 1),
-            visible_tile_range(1024, 6000, 1.0, 1.0, -100.0..-10.0, 1),
-            visible_tile_range(1024, 6000, 1.0, 1.0, 7000.0..8000.0, 1),
-        ] {
-            assert!(range.is_empty());
-        }
-    }
-
-    #[test]
-    fn eviction_releases_tiles_outside_the_visible_range() {
-        let retained = Arc::new(());
-        let evicted = Arc::new(());
-        let retained_weak = Arc::downgrade(&retained);
-        let evicted_weak = Arc::downgrade(&evicted);
-        let mut cache = HashMap::from([(1, evicted), (3, retained), (5, Arc::new(()))]);
-
-        retain_visible_tiles(&mut cache, &(2..4));
-
-        assert_eq!(cache.len(), 1);
-        assert!(cache.contains_key(&3));
-        assert!(retained_weak.upgrade().is_some());
-        assert!(evicted_weak.upgrade().is_none());
-    }
 
     #[test]
     fn a_crop_shifts_annotations_by_its_origin_in_logical_units() {
