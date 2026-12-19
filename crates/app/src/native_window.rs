@@ -598,7 +598,7 @@ pub fn frontmost_other_app() -> Option<i32> {
 }
 
 /// Activates SnapIt alone (on macOS, without NSApplicationActivateAllWindows) so
-/// settings/history/editor windows already open in the background are not pulled
+/// settings/history/watermark windows already open in the background are not pulled
 /// to the front along with it.
 #[cfg(target_os = "macos")]
 pub fn activate_app_single_window() {

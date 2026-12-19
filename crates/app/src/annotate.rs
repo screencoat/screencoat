@@ -95,32 +95,60 @@ pub enum Tool {
     Laser,
 }
 
+/// Availability depends on what the canvas can render, independently of
+/// whether the image comes from a selection or a scrolling capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Image,
+    Live,
+}
+
 impl Tool {
-    /// Tools of the screenshot annotation hosts (capture overlay, scroll
-    /// annotation, image editor), in toolbar order.
-    pub const CAPTURE: [Tool; 8] = [
-        Tool::Rect,
-        Tool::Arrow,
-        Tool::Line,
-        Tool::Pen,
-        Tool::Highlighter,
-        Tool::Mosaic,
-        Tool::Text,
-        Tool::Step,
+    // Shared controls keep their position. Surface-specific tools go last.
+    const ALL: [Tool; 9] = [
+        Self::Rect,
+        Self::Arrow,
+        Self::Line,
+        Self::Pen,
+        Self::Highlighter,
+        Self::Text,
+        Self::Step,
+        Self::Mosaic,
+        Self::Laser,
     ];
 
-    /// Tools of live screen drawing, in toolbar order. Mosaic needs captured
-    /// pixels, so it is absent.
-    pub const LIVE: [Tool; 8] = [
-        Tool::Pen,
-        Tool::Highlighter,
-        Tool::Arrow,
-        Tool::Line,
-        Tool::Rect,
-        Tool::Text,
-        Tool::Step,
-        Tool::Laser,
-    ];
+    pub const fn available_on(self, surface: Surface) -> bool {
+        match self {
+            Self::Mosaic => matches!(surface, Surface::Image),
+            Self::Laser => matches!(surface, Surface::Live),
+            Self::Rect
+            | Self::Arrow
+            | Self::Line
+            | Self::Pen
+            | Self::Highlighter
+            | Self::Text
+            | Self::Step => true,
+        }
+    }
+
+    /// The native window needs its initial dimensions before the first render.
+    pub const fn count_on(surface: Surface) -> usize {
+        let mut count = 0;
+        let mut i = 0;
+        while i < Self::ALL.len() {
+            if Self::ALL[i].available_on(surface) {
+                count += 1;
+            }
+            i += 1;
+        }
+        count
+    }
+
+    pub fn for_surface(surface: Surface) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(move |tool| tool.available_on(surface))
+    }
 
     pub fn key(self) -> AnnotationTool {
         match self {
@@ -662,14 +690,6 @@ impl Layer {
     pub fn new(defaults: AnnotationConfig) -> Self {
         Self {
             defaults,
-            ..Self::default()
-        }
-    }
-
-    pub fn from_shapes(defaults: AnnotationConfig, shapes: Arc<Vec<Shape>>) -> Self {
-        Self {
-            defaults,
-            shapes,
             ..Self::default()
         }
     }
@@ -1705,7 +1725,7 @@ fn average_hdr(raw: &[u8], width: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> [f
 /// never inherit the previous frame's colours.
 #[derive(Clone, Copy)]
 pub(crate) struct MosaicSource<'a> {
-    pub image: MosaicImage<'a>,
+    image: &'a RgbaImage,
     pub stamp: u64,
     /// Shape/clip coordinates are logical; this converts them to source pixels.
     /// Full-resolution captures use their layout scale, while a downscaled
@@ -1717,26 +1737,10 @@ pub(crate) struct MosaicSource<'a> {
     use_layout_scale: bool,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum MosaicImage<'a> {
-    Memory(&'a RgbaImage),
-    Source(&'a ImageSource),
-}
-
 impl<'a> MosaicSource<'a> {
     pub fn memory(image: &'a RgbaImage, stamp: u64) -> Self {
         Self {
-            image: MosaicImage::Memory(image),
-            stamp,
-            pixels_per_logical_unit: 1.0,
-            origin: [0.0, 0.0],
-            use_layout_scale: true,
-        }
-    }
-
-    pub fn source(image: &'a ImageSource, stamp: u64) -> Self {
-        Self {
-            image: MosaicImage::Source(image),
+            image,
             stamp,
             pixels_per_logical_unit: 1.0,
             origin: [0.0, 0.0],
@@ -1754,7 +1758,7 @@ impl<'a> MosaicSource<'a> {
         pixels_per_logical_unit: f32,
     ) -> Self {
         Self {
-            image: MosaicImage::Memory(image),
+            image,
             stamp,
             pixels_per_logical_unit: if pixels_per_logical_unit.is_finite()
                 && pixels_per_logical_unit > 0.0
@@ -1914,17 +1918,6 @@ impl MosaicCache {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
     }
-}
-
-pub(crate) fn shift_shapes(shapes: &[Shape], dx: f32, dy: f32) -> Vec<Shape> {
-    shapes
-        .iter()
-        .cloned()
-        .map(|mut shape| {
-            shape.shift(dx, dy);
-            shape
-        })
-        .collect()
 }
 
 pub(crate) fn paint_layer(
@@ -2191,6 +2184,39 @@ fn quantize_mosaic_clip(clip: [f32; 4]) -> [f32; 4] {
     [clip[0], top, clip[2], bottom]
 }
 
+/// Mouse samples often fall on an integer grid. Smooth subpixel deviations
+/// in logical space before either renderer scales the stroke. Keep the end
+/// points and deliberate corners, and never filter the stored samples twice.
+fn freehand_points(points: &[[f32; 2]]) -> impl Iterator<Item = [f32; 2]> + '_ {
+    points.iter().enumerate().map(|(i, &p)| {
+        if i == 0 || i + 1 == points.len() {
+            return p;
+        }
+        let [x0, y0] = points[i - 1];
+        let [x1, y1] = points[i + 1];
+        // Do not shorten a tight turn or a stroke doubling back on itself.
+        if (p[0] - x0) * (x1 - p[0]) + (p[1] - y0) * (y1 - p[1]) <= 0. {
+            return p;
+        }
+        // Triangular weights [1, 2, 3, 2, 1], or [1, 2, 1] near an end.
+        let offset = |axis: usize| {
+            let pair = |n: usize| (points[i - n][axis] - p[axis]) + (points[i + n][axis] - p[axis]);
+            if i >= 2 && i + 2 < points.len() {
+                (pair(1) * 2. + pair(2)) / 9.
+            } else {
+                pair(1) / 4.
+            }
+        };
+        let dx = offset(0);
+        let dy = offset(1);
+        if dx * dx + dy * dy <= 0.75 * 0.75 {
+            [p[0] + dx, p[1] + dy]
+        } else {
+            p
+        }
+    })
+}
+
 fn paint_gpui_pen(
     window: &mut Window,
     origin: Point<Pixels>,
@@ -2214,10 +2240,17 @@ fn paint_gpui_pen(
             );
         }
         points => {
-            let mut builder = PathBuilder::stroke(stroke);
+            let mut builder = PathBuilder::default().with_style(gpui_kit::PathStyle::Stroke(
+                gpui_kit::StrokeOptions {
+                    line_width: stroke.as_f32(),
+                    line_cap: gpui_kit::LineCap::Round,
+                    line_join: gpui_kit::LineJoin::Round,
+                    ..Default::default()
+                },
+            ));
             builder.move_to(gpui_pt(origin, scaled(points[0])));
-            for point in &points[1..] {
-                builder.line_to(gpui_pt(origin, scaled(*point)));
+            for point in freehand_points(points).skip(1) {
+                builder.line_to(gpui_pt(origin, scaled(point)));
             }
             if let Ok(path) = builder.build() {
                 window.paint_path(path, color);
@@ -2241,12 +2274,8 @@ fn mosaic_blocks(
     source: MosaicSource<'_>,
     clip: [f32; 4],
 ) -> Vec<MosaicBlock> {
-    const DISK_CHUNK_BYTES: usize = 4 * 1024 * 1024;
     let pixels_per_logical_unit = source.pixels_per_logical_unit;
-    let source_height = match source.image {
-        MosaicImage::Memory(image) => image.height(),
-        MosaicImage::Source(image) => image.height(),
-    };
+    let source_height = source.image.height();
     let clip = [
         clip[0] - source.origin[0],
         clip[1] - source.origin[1],
@@ -2261,9 +2290,6 @@ fn mosaic_blocks(
     }
     let block = block_size.max(2.0);
     let mut blocks: Vec<MosaicBlock> = Vec::new();
-    let vis_py_end = ((y + h).min(clip[3]) * pixels_per_logical_unit).round() as i32;
-    let vis_py_end = vis_py_end.clamp(0, source_height as i32);
-    let mut disk_chunk: Option<(i32, i32, RgbaImage)> = None;
     let mut row = y;
     while row < y + h {
         let bh = block.min(y + h - row);
@@ -2279,31 +2305,6 @@ fn mosaic_blocks(
             row += bh;
             continue;
         }
-        let (image, chunk_base_y) = match source.image {
-            MosaicImage::Memory(image) => (image, 0),
-            MosaicImage::Source(image) => {
-                let need_load = !disk_chunk
-                    .as_ref()
-                    .is_some_and(|(s, e, _)| py_start >= *s && py_end <= *e);
-                if need_load {
-                    let row_bytes = (image.width() as usize * 4).max(1);
-                    let max_rows = (DISK_CHUNK_BYTES / row_bytes).max(1) as i32;
-                    let chunk_end = (py_start + max_rows).min(vis_py_end).max(py_end);
-                    match image.read_rows(py_start as u32, (chunk_end - py_start) as u32) {
-                        Ok(loaded) => {
-                            disk_chunk = Some((py_start, chunk_end, loaded));
-                        }
-                        Err(error) => {
-                            log::warn!("mosaic preview read failed: {error:#}");
-                            row += bh;
-                            continue;
-                        }
-                    }
-                }
-                let (chunk_start, _, loaded) = disk_chunk.as_ref().expect("disk chunk loaded");
-                (loaded, *chunk_start)
-            }
-        };
         let mut col = x;
         while col < x + w {
             let bw = block.min(x + w - col);
@@ -2312,10 +2313,8 @@ fn mosaic_blocks(
                 continue;
             }
             let px0 = (col * pixels_per_logical_unit).round() as i32;
-            let py0 = (row * pixels_per_logical_unit).round() as i32;
             let px1 = ((col + bw) * pixels_per_logical_unit).round() as i32;
-            let py1 = ((row + bh) * pixels_per_logical_unit).round() as i32;
-            let color = average_rgba(image, px0, py0 - chunk_base_y, px1, py1 - chunk_base_y);
+            let color = average_rgba(source.image, px0, py_start, px1, py_end);
             let joined = match blocks.last_mut() {
                 Some(last)
                     if last.color == color
@@ -2625,7 +2624,7 @@ fn stroke_pen_alpha(
         points => {
             let mut path = SkiaPath::new();
             path.move_to(points[0][0] * scale, points[0][1] * scale);
-            for p in &points[1..] {
+            for p in freehand_points(points).skip(1) {
                 path.line_to(p[0] * scale, p[1] * scale);
             }
             if let Some(path) = path.finish() {
@@ -3740,7 +3739,8 @@ mod tests {
             bake(&mut image, std::slice::from_ref(shape), 1.0);
             assert!(image != before, "{:?} left no mark", shape.tool());
         }
-        let toolbar_tools = Tool::CAPTURE.into_iter().chain(Tool::LIVE);
+        let toolbar_tools =
+            Tool::for_surface(Surface::Image).chain(Tool::for_surface(Surface::Live));
         assert_eq!(
             distinct(layer.committed().iter().map(Shape::tool)),
             distinct(toolbar_tools.filter(|tool| !tool.is_ephemeral())),
@@ -3755,6 +3755,33 @@ mod tests {
                 color: 0xFFFFFF,
                 size,
             },
+        }
+    }
+
+    #[test]
+    fn freehand_softens_pixel_steps_without_shifting_endpoints_or_turns() {
+        let steps = [
+            [0., 0.],
+            [1., 0.],
+            [2., 1.],
+            [3., 1.],
+            [4., 1.],
+            [5., 2.],
+            [6., 2.],
+        ];
+        let smooth = freehand_points(&steps).collect::<Vec<_>>();
+        assert_eq!(smooth.first(), steps.first());
+        assert_eq!(smooth.last(), steps.last());
+        assert!(smooth.windows(2).all(|pair| {
+            let rise = pair[1][1] - pair[0][1];
+            rise > 0. && rise < 0.5
+        }));
+        let turn = [[0., 0.], [1., 0.], [1., 1.], [1., 0.]];
+        assert!(freehand_points(&turn).eq(turn));
+        let sparse = [[0., 0.], [12., 12.], [30., 12.]];
+        assert!(freehand_points(&sparse).eq(sparse));
+        for n in 0..=2 {
+            assert!(freehand_points(&steps[..n]).eq(steps[..n].iter().copied()));
         }
     }
 
@@ -3956,21 +3983,16 @@ mod tests {
 
     #[test]
     fn tool_lists_fit_their_hosts() {
-        assert!(!Tool::LIVE.contains(&Tool::Mosaic), "needs captured pixels");
-        assert!(
-            !Tool::CAPTURE.contains(&Tool::Laser),
-            "nothing to fade on a still"
-        );
-        assert!(Tool::CAPTURE.contains(&Tool::Highlighter));
-        assert!(Tool::LIVE.contains(&Tool::Highlighter));
+        let image: Vec<_> = Tool::for_surface(Surface::Image).collect();
+        let live: Vec<_> = Tool::for_surface(Surface::Live).collect();
+        assert_eq!(image.last(), Some(&Tool::Mosaic));
+        assert_eq!(live.last(), Some(&Tool::Laser));
+        assert!(!live.contains(&Tool::Mosaic));
+        assert!(!image.contains(&Tool::Laser));
+        assert_eq!(image[..image.len() - 1], live[..live.len() - 1]);
         for key in AnnotationTool::ALL {
-            assert!(
-                Tool::CAPTURE
-                    .iter()
-                    .chain(&Tool::LIVE)
-                    .any(|tool| tool.key() == key),
-                "{key:?} is on no toolbar"
-            );
+            assert_eq!(Tool::ALL.iter().filter(|tool| tool.key() == key).count(), 1);
+            assert!(image.iter().chain(&live).any(|tool| tool.key() == key));
         }
     }
 

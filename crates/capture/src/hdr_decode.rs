@@ -13,6 +13,29 @@ use image::RgbaImage;
 
 use crate::HDR_CICP;
 
+fn is_hdr(info: &png::Info<'_>) -> bool {
+    info.bit_depth == png::BitDepth::Sixteen
+        && info.color_type == png::ColorType::Rgb
+        && info
+            .coding_independent_code_points
+            .as_ref()
+            .is_some_and(|cicp| {
+                [
+                    cicp.color_primaries,
+                    cicp.transfer_function,
+                    cicp.matrix_coefficients,
+                    u8::from(cicp.is_video_full_range_image),
+                ] == HDR_CICP
+            })
+}
+
+/// Check the same profile as the preview decoder without decoding any pixel rows.
+pub fn is_hdr_png(path: &std::path::Path) -> Result<bool> {
+    let file = std::io::BufReader::new(std::fs::File::open(path)?);
+    let reader = png::Decoder::new(file).read_info()?;
+    Ok(is_hdr(reader.info()))
+}
+
 /// Decode a PNG that may be one of our HDR files into an 8-bit SDR preview.
 ///
 /// Returns `Ok(Some(image))` for a 16-bit RGB PNG carrying cICP 9/16/0/1, and
@@ -23,24 +46,8 @@ pub fn decode_hdr_png_preview(bytes: &[u8]) -> Result<Option<RgbaImage>> {
         Ok(reader) => reader,
         Err(_) => return Ok(None),
     };
-    let (width, height, is_hdr) = {
-        let info = reader.info();
-        let is_hdr = info.bit_depth == png::BitDepth::Sixteen
-            && info.color_type == png::ColorType::Rgb
-            && info
-                .coding_independent_code_points
-                .as_ref()
-                .is_some_and(|cicp| {
-                    [
-                        cicp.color_primaries,
-                        cicp.transfer_function,
-                        cicp.matrix_coefficients,
-                        u8::from(cicp.is_video_full_range_image),
-                    ] == HDR_CICP
-                });
-        (info.width, info.height, is_hdr)
-    };
-    if !is_hdr {
+    let (width, height) = reader.info().size();
+    if !is_hdr(reader.info()) {
         return Ok(None);
     }
 

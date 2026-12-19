@@ -6625,10 +6625,22 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "png 0.18.1",
+ "snapit-core",
  "tempfile",
  "tiny-skia 0.12.0",
  "windows 0.62.2",
  "xcap",
+]
+
+[[package]]
+name = "snapit-core"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "log",
+ "serde",
+ "tempfile",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -6693,6 +6705,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "snapit-core",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
 ]

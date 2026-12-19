@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/core",
     "crates/capture",
     "crates/recorder",
     "crates/scroll",
@@ -20,6 +21,7 @@ publish = false
 repository = "https://github.com/screencoat/screencoat"
 
 [workspace.dependencies]
+snapit-core = { path = "crates/core" }
 snapit-capture = { path = "crates/capture" }
 snapit-recorder = { path = "crates/recorder" }
 snapit-scroll = { path = "crates/scroll" }

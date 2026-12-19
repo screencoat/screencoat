@@ -1,12 +1,9 @@
 //! Shared floating toolbar building blocks for capture, scrolling-capture
-//! annotation, scroll control bar, long-image editor and live drawing.
+//! annotation, scroll control bar and live drawing.
 //!
-//! Every annotation host builds its toolbar row from the same pieces: the tool
-//! group ([`append_annotation_tools`]) and the style section
-//! ([`render_style_section`]), shown either inline in that row (live drawing)
-//! or in an on-demand [`style_card`] next to it (overlay, image editor).
+//! Every annotation host shows the same swatches and size slider. Image
+//! overlays can also host the custom colour popover and delete a picked shape.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as LucideIcon;
@@ -19,13 +16,12 @@ use gpui_kit::component::{
     toolbar::Toolbar,
 };
 use gpui_kit::{
-    App, Bounds, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
-    px, rgb,
+    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, MouseButton,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, rgb,
 };
 
-use crate::annotate::{self, Tool};
+use crate::annotate::{self, Surface, Tool};
 
 /// How a tool appears on a toolbar: element-id slug, icon and label key.
 #[derive(Clone, Copy, Debug)]
@@ -99,23 +95,87 @@ pub fn color_to_rgb(color: Hsla) -> u32 {
     (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
 }
 
-/// Standard floating toolbar card shell styled from theme popover tokens.
+pub const HEIGHT: f32 = 40.;
+const BUTTON: f32 = 28.;
+const GAP: f32 = 2.;
+const GRIP: f32 = 20.;
+const PADDING: f32 = 5.;
+const DIVIDER: f32 = 5.;
+const SWATCH: f32 = 18.;
+const SWATCH_GAP: f32 = 2.;
+const SWATCHES: f32 = (SWATCH + SWATCH_GAP) * annotate::COLORS.len() as f32 - SWATCH_GAP;
+const COLOR_SLOT: f32 = SWATCHES + STYLE_GAP + PICKER;
+const STYLE_GAP: f32 = 6.;
+const SLIDER_WIDTH: f32 = 76.;
+const VALUE_WIDTH: f32 = 36.;
+const PICKER: f32 = 20.;
+const DELETE: f32 = 24.;
+const LIVE_STYLE_WIDTH: f32 = SWATCHES + SLIDER_WIDTH + VALUE_WIDTH + 4. * STYLE_GAP;
+pub const IMAGE_STYLE_WIDTH: f32 = LIVE_STYLE_WIDTH + PICKER + DELETE + 2. * STYLE_GAP;
+
+/// Width budget shared by the renderer and the native windows. Count the
+/// dividers and grip separately so narrow screens shrink only the buttons.
+#[derive(Clone, Copy)]
+pub struct Row {
+    buttons: usize,
+    fixed: f32,
+}
+
+impl Row {
+    // The shared tools, Undo and Clear are counted once. Only the trailing
+    // workflow commands and the leading pointer vary between surfaces.
+    pub const SELECTION: Self = Self::new(Surface::Image, 3 + 5, 3, 0.);
+    pub const SCROLL: Self = Self::new(Surface::Image, 4 + 5, 3, 8. + GAP);
+    pub const LIVE: Self = Self::new(Surface::Live, 2, 3, LIVE_STYLE_WIDTH + GAP);
+
+    const fn new(surface: Surface, actions: usize, dividers: usize, extra: f32) -> Self {
+        Self {
+            buttons: Tool::count_on(surface) + 2 + actions,
+            fixed: 2. + PADDING * 2. + GRIP + dividers as f32 * (DIVIDER + GAP) + extra,
+        }
+    }
+
+    pub const fn width(self) -> f32 {
+        self.fixed + self.buttons as f32 * (BUTTON + GAP)
+    }
+
+    /// Only wrap the style section if it would shrink the primary actions.
+    pub fn image_layout(self, available: Pixels) -> (Pixels, bool) {
+        let expanded = px(self.width() + DIVIDER + 2. * GAP + IMAGE_STYLE_WIDTH);
+        if expanded <= available {
+            (expanded, true)
+        } else {
+            (px(self.width()).min(available), false)
+        }
+    }
+
+    fn button(self, available: Pixels) -> Pixels {
+        let fit = (available.as_f32() - self.fixed) / self.buttons as f32 - GAP;
+        px(fit.floor().clamp(16., BUTTON))
+    }
+}
+
+/// Opaque slate stays legible against both bright documents and dark desktops.
 pub fn toolbar_card(theme: &Theme) -> Div {
     div()
-        .bg(theme.popover)
+        .bg(rgb(if theme.is_dark() { 0x293950 } else { 0xe7effb }))
         .text_color(theme.popover_foreground)
         .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius)
+        .border_color(theme.popover_foreground.opacity(0.32))
+        .rounded(px(10.))
         .shadow_md()
 }
 
 /// Consistent vertical separator used between toolbar command groups.
 pub fn toolbar_divider(theme: &Theme) -> Div {
-    div().w(px(1.)).h(px(16.)).bg(theme.border).mx_0p5()
+    div()
+        .w(px(1.))
+        .h(px(22.))
+        .bg(theme.popover_foreground.opacity(0.25))
+        .mx(px((DIVIDER - 1.) / 2.))
 }
 
-/// Consistent `.small().ghost()` icon button used across capture toolbars.
+/// Button dimensions come from the parent toolbar.
 pub fn toolbar_button(
     id: impl Into<ElementId>,
     icon: impl Into<Icon>,
@@ -124,34 +184,111 @@ pub fn toolbar_button(
     disabled: bool,
 ) -> Button {
     Button::new(id)
-        .small()
         .ghost()
         .icon(icon.into())
         .tooltip(label.clone())
         .accessibility_label(label)
         .selected(selected)
+        .when(selected, |button| button.bg(gpui_kit::rgba(0x428cff55)))
         .disabled(disabled)
 }
 
-/// Appends `tools` (e.g. [`Tool::CAPTURE`]) plus Undo and Clear onto `toolbar`,
-/// then the style section when the host shows it inline in the same row
-/// (`inline_style`, from [`render_style_section`]).
+pub type DragHandler = Box<dyn Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App)>;
+
+/// Only the grip initiates movement. The host knows whether that means
+/// moving a native window or repositioning a row inside a frozen overlay.
+pub enum Host {
+    Selection {
+        drag: DragHandler,
+        multiple: Option<usize>,
+    },
+    Scroll {
+        drag: DragHandler,
+        status: Hsla,
+    },
+    Live {
+        pointer: Box<Button>,
+    },
+}
+
+fn grip(theme: &Theme, drag: DragHandler) -> Div {
+    div()
+        .w(px(GRIP))
+        .h(px(HEIGHT - 2.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(theme.popover_foreground.opacity(0.8))
+        .cursor(gpui_kit::CursorStyle::OpenHand)
+        .child(Icon::new(LucideIcon::GripVertical).size_5())
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            cx.stop_propagation();
+            drag(event, window, cx);
+        })
+}
+
+/// One ordered annotation row. Each host adds its own workflow commands after it.
 #[allow(clippy::too_many_arguments)]
-pub fn append_annotation_tools(
-    mut toolbar: Toolbar,
+pub fn annotation_toolbar(
+    host: Host,
+    inline_style: Option<Div>,
+    available: Pixels,
     id_prefix: &'static str,
-    tools: &[Tool],
     current: Option<Tool>,
     can_undo: bool,
     disabled: bool,
-    inline_style: Option<Div>,
     theme: &Theme,
     on_select: impl Fn(Tool, &ClickEvent, &mut Window, &mut App) + 'static,
     on_undo: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Toolbar {
+    let button = match &host {
+        Host::Selection { .. } => Row::SELECTION.button(available),
+        Host::Scroll { .. } => Row::SCROLL.button(available),
+        Host::Live { .. } => Row::LIVE.button(available),
+    };
+    let mut toolbar = Toolbar::new(SharedString::from(format!("{id_prefix}-tools")))
+        .with_size(button)
+        .min_h_0()
+        .p_0()
+        .gap(px(GAP))
+        .h(px(HEIGHT - 2.))
+        .px(px(PADDING));
+
+    let surface = match host {
+        Host::Selection { drag, multiple } => {
+            toolbar = toolbar.content(grip(theme, drag));
+            if let Some(count) = multiple {
+                return toolbar
+                    .content(
+                        div()
+                            .px_2()
+                            .text_sm()
+                            .child(t!("overlay.multi_selected", count = count).to_string()),
+                    )
+                    .content(toolbar_divider(theme));
+            }
+            Surface::Image
+        }
+        Host::Scroll { drag, status } => {
+            toolbar = toolbar
+                .content(grip(theme, drag))
+                .content(div().size(px(8.)).flex_none().rounded_full().bg(status));
+            Surface::Image
+        }
+        Host::Live { pointer } => {
+            toolbar = toolbar
+                .content(grip(
+                    theme,
+                    Box::new(|_, window, _| crate::native_window::begin_drag(window)),
+                ))
+                .child(*pointer);
+            Surface::Live
+        }
+    };
     let on_select = Rc::new(on_select);
-    for &tool in tools {
+    for tool in Tool::for_surface(surface) {
         let on_select = on_select.clone();
         let spec = descriptor(tool);
         let label = t!(spec.label_key).to_string();
@@ -189,9 +326,7 @@ pub fn append_annotation_tools(
             .on_click(on_clear),
         )
         .when_some(inline_style, |toolbar, style| {
-            toolbar
-                .content(toolbar_divider(theme))
-                .content(style.px_1())
+            toolbar.content(toolbar_divider(theme)).content(style)
         })
 }
 
@@ -252,7 +387,6 @@ pub fn append_export_actions(
         )
         .child(
             Button::new(SharedString::from(format!("{id_prefix}-copy")))
-                .small()
                 .primary()
                 .icon(IconName::Copy)
                 .tooltip(labels.copy.clone())
@@ -262,18 +396,15 @@ pub fn append_export_actions(
         )
 }
 
-/// The annotation palette as round swatches, the current colour ringed. Used
-/// where a colour picker popover would not fit, e.g. the live drawing toolbar
-/// whose window is exactly the size of its card.
+/// The same six shortcuts in every annotation surface.
 fn render_swatch_row(
     id_prefix: &'static str,
     current: u32,
     theme: &Theme,
-    on_pick: impl Fn(u32, &ClickEvent, &mut Window, &mut App) + 'static,
+    on_pick: ColorPickHandler,
 ) -> Div {
-    let on_pick = Rc::new(on_pick);
     h_flex()
-        .gap_1p5()
+        .gap(px(SWATCH_GAP))
         .items_center()
         .children(annotate::COLORS.map(|color| {
             let on_pick = on_pick.clone();
@@ -282,7 +413,7 @@ fn render_swatch_row(
                 .id(SharedString::from(format!(
                     "{id_prefix}-swatch-{color:06x}"
                 )))
-                .size(px(18.))
+                .size(px(SWATCH))
                 .rounded_full()
                 .border_2()
                 .border_color(if selected {
@@ -290,9 +421,16 @@ fn render_swatch_row(
                 } else {
                     theme.transparent
                 })
-                .p(px(2.))
+                .p(px(1.))
                 .cursor_pointer()
-                .child(div().size_full().rounded_full().bg(rgb(color)))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(rgb(color))
+                        .border_1()
+                        .border_color(theme.popover_foreground.opacity(0.20)),
+                )
                 .on_click(move |event, window, cx| on_pick(color, event, window, cx))
         }))
 }
@@ -300,128 +438,144 @@ fn render_swatch_row(
 pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ColorPickHandler = Rc<dyn Fn(u32, &ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// How a style section offers colours.
-pub enum ColorControl<'a> {
-    /// The palette chip; its popover needs room around the toolbar, so hosts
-    /// that draw inside a large window use it (overlay, image editor).
-    Picker(&'a Entity<ColorPickerState>),
-    /// The palette as inline swatches, for a toolbar whose window is exactly
-    /// the size of its card (live drawing): a popover would be clipped there.
-    Swatches {
-        current: u32,
-        on_pick: ColorPickHandler,
+/// The native live toolbar cannot display a picker popover outside its
+/// client area. On an image the overlay spans the display and has room.
+pub enum StyleHost<'a> {
+    Live,
+    Image {
+        picker: &'a Entity<ColorPickerState>,
+        delete: Option<DeleteHandler>,
     },
 }
 
-/// The one style section every annotation host shows for its active tool:
-/// colour (unless the tool has none), the 88 px size slider and the size
-/// value, which keeps a fixed width so the row does not shift while dragging.
+#[allow(clippy::too_many_arguments)]
 pub fn render_style_section(
     id_prefix: &'static str,
     active_tool: Tool,
     size_value: f32,
-    color: ColorControl<'_>,
+    color: u32,
+    on_pick: ColorPickHandler,
     size_slider: &Entity<SliderState>,
+    host: StyleHost<'_>,
     theme: &Theme,
 ) -> Div {
-    let color = active_tool.uses_color().then(|| match color {
-        ColorControl::Picker(state) => ColorPicker::new(state)
-            .with_size(px(14.))
-            .accessibility_label(t!("overlay.style").to_string())
-            .featured_colors(
-                annotate::COLORS
-                    .into_iter()
-                    .map(|color| Hsla::from(rgb(color)))
-                    .collect(),
-            )
-            .into_any_element(),
-        ColorControl::Swatches { current, on_pick } => render_swatch_row(
-            id_prefix,
-            current,
-            theme,
-            move |color, event, window, cx| on_pick(color, event, window, cx),
-        )
-        .into_any_element(),
-    });
+    let image = matches!(host, StyleHost::Image { .. });
+    let (picker, delete) = match host {
+        StyleHost::Live => (None, None),
+        StyleHost::Image { picker, delete } => (Some(picker), delete),
+    };
+    let uses_color = active_tool.uses_color();
     let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
+    let delete_label = t!("overlay.delete").to_string();
+    // Each slot keeps its position when a tool changes or a shape is picked.
+    let colors_width = if image { COLOR_SLOT } else { SWATCHES };
+    let colors = h_flex()
+        .w(px(colors_width))
+        .flex_none()
+        .gap(px(STYLE_GAP))
+        .when(uses_color, |row| {
+            row.child(render_swatch_row(id_prefix, color, theme, on_pick))
+                .when_some(picker, |row, picker| {
+                    row.child(
+                        ColorPicker::new(picker)
+                            .with_size(px(PICKER))
+                            .accessibility_label(t!("overlay.style").to_string())
+                            .featured_colors(
+                                annotate::COLORS
+                                    .into_iter()
+                                    .map(|color| Hsla::from(rgb(color)))
+                                    .collect(),
+                            ),
+                    )
+                })
+        })
+        .when(!uses_color, |row| {
+            row.justify_center()
+                .text_sm()
+                .child(t!("overlay.block_size").to_string())
+        });
     h_flex()
-        .gap_2()
+        .h(px(30.))
+        .rounded(px(7.))
+        .bg(theme.popover_foreground.opacity(0.07))
+        .gap(px(STYLE_GAP))
         .items_center()
-        .when_some(color, |this, color| this.child(color))
-        .child(div().w(px(88.)).flex_none().child(Slider::new(size_slider)))
+        .flex_none()
+        .px(px(STYLE_GAP))
+        .child(colors)
+        .child(
+            div().w(px(SLIDER_WIDTH)).flex_none().child(
+                Slider::new(size_slider)
+                    .text_color(if theme.is_dark() {
+                        rgb(0xb3d6ff)
+                    } else {
+                        rgb(0x235fba)
+                    })
+                    .accessibility_label(t!("overlay.size").to_string()),
+            ),
+        )
         .child(
             div()
-                .min_w(px(36.))
+                .w(px(VALUE_WIDTH))
+                .flex_none()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(theme.popover_foreground)
                 .child(value_label),
         )
-}
-
-/// The on-demand style card's content: the style section with the colour
-/// picker, plus Delete while a shape is picked.
-pub fn render_annotation_style_bar(
-    id_prefix: &'static str,
-    active_tool: Tool,
-    size_value: f32,
-    color_picker: &Entity<ColorPickerState>,
-    size_slider: &Entity<SliderState>,
-    on_delete: Option<DeleteHandler>,
-    theme: &Theme,
-) -> Div {
-    let delete_label = t!("overlay.delete").to_string();
-    h_flex()
-        .h_full()
-        .justify_center()
-        .px_2()
-        .py_1()
-        .gap_2()
-        .items_center()
-        .child(render_style_section(
-            id_prefix,
-            active_tool,
-            size_value,
-            ColorControl::Picker(color_picker),
-            size_slider,
-            theme,
-        ))
-        .when_some(on_delete, |this, on_delete| {
-            this.child(
+        .when(image, |row| {
+            row.child(
                 Button::new(SharedString::from(format!("{id_prefix}-delete")))
-                    .small()
+                    .with_size(px(DELETE))
                     .ghost()
                     .icon(LucideIcon::Trash)
                     .tooltip(delete_label.clone())
                     .accessibility_label(delete_label)
-                    .on_click(move |event, window, cx| on_delete(event, window, cx)),
+                    .disabled(delete.is_none())
+                    .when_some(delete, |button, on_delete| {
+                        button.on_click(move |event, window, cx| on_delete(event, window, cx))
+                    }),
             )
         })
 }
 
-/// The card that holds an on-demand style section next to a toolbar. It keeps
-/// clicks from reaching the surface below (a selection, the editor canvas) and,
-/// when `measured` is given, records its bounds so the host can place it.
-pub fn style_card(
-    theme: &Theme,
-    measured: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
-    content: Div,
-) -> Div {
+/// Keep input on the wrapped style row from reaching the canvas.
+pub fn style_card(theme: &Theme, content: Div) -> Div {
     toolbar_card(theme)
         .occlude()
         .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .when_some(measured, |card, measured| {
-            card.child(
-                canvas(
-                    move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, _, _, _| (),
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
-        })
         .child(content)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_controls_wrap_only_when_the_full_row_would_overflow() {
+        for row in [Row::SELECTION, Row::SCROLL] {
+            let (wide, inline) = row.image_layout(px(1200.));
+            assert!(inline && wide <= px(1200.));
+            assert!(row.image_layout(wide).1);
+            let (narrow, inline) = row.image_layout(wide - px(1.));
+            assert!(!inline);
+            assert_eq!(narrow, px(row.width()));
+        }
+    }
+
+    #[test]
+    fn rows_fit_narrow_displays_and_keep_the_same_button_size_on_desktop() {
+        for row in [Row::SELECTION, Row::SCROLL, Row::LIVE] {
+            assert_eq!(row.button(px(1280.)), px(BUTTON));
+            for width in [600., 640., 720., 768., 800.] {
+                let button = row.button(px(width)).as_f32();
+                assert!(row.fixed + row.buttons as f32 * (button + GAP) <= width);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests;

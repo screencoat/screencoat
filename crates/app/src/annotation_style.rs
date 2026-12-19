@@ -20,7 +20,7 @@ use gpui_kit::{
 use snapit_store::{AnnotationConfig, AnnotationTool};
 
 use crate::annotate::{Style, Tool};
-use crate::capture_toolbar::{self, ColorControl, ColorPickHandler, DeleteHandler};
+use crate::capture_toolbar::{self, ColorPickHandler, DeleteHandler, StyleHost};
 use crate::native_window;
 use crate::settings::AppSettings;
 
@@ -102,7 +102,9 @@ impl StyleControls {
                     let ColorPickerEvent::Change(Some(color)) = event else {
                         return;
                     };
-                    this.choose_color(capture_toolbar::color_to_rgb(*color), cx);
+                    // The picker already reflects its own changes.
+                    this.color_shown = capture_toolbar::color_to_rgb(*color);
+                    this.choose_color(this.color_shown, cx);
                 }),
             ];
         let mut size_sliders = Vec::with_capacity(AnnotationTool::COUNT);
@@ -174,35 +176,16 @@ impl StyleControls {
         }
     }
 
-    /// The compact style strip for the active tool: colour picker (unless the
-    /// tool has no colour), size slider, value and an optional Delete button.
-    pub fn render_bar(
-        &self,
-        id_prefix: &'static str,
-        tool: Tool,
-        size_value: f32,
-        on_delete: Option<DeleteHandler>,
-        theme: &Theme,
-    ) -> Div {
-        capture_toolbar::render_annotation_style_bar(
-            id_prefix,
-            tool,
-            size_value,
-            &self.color_picker,
-            &self.size_sliders[tool.key().index()],
-            on_delete,
-            theme,
-        )
-    }
-
-    /// The same style section inline in a toolbar row, with the palette as
-    /// swatches instead of the picker popover (live drawing, whose window is
-    /// exactly the size of its toolbar).
-    pub fn render_inline(
+    /// Full-screen image overlays support custom colours and deletion as
+    /// well as the swatches and size control shared with the live window.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
         this: &Entity<Self>,
         id_prefix: &'static str,
         tool: Tool,
         size_value: f32,
+        surface: crate::annotate::Surface,
+        delete: Option<DeleteHandler>,
         theme: &Theme,
         cx: &App,
     ) -> Div {
@@ -217,19 +200,24 @@ impl StyleControls {
             id_prefix,
             tool,
             size_value,
-            ColorControl::Swatches {
-                current: controls.color_shown,
-                on_pick,
-            },
+            controls.color_shown,
+            on_pick,
             &controls.size_sliders[tool.key().index()],
+            match surface {
+                crate::annotate::Surface::Live => StyleHost::Live,
+                crate::annotate::Surface::Image => StyleHost::Image {
+                    picker: &controls.color_picker,
+                    delete,
+                },
+            },
             theme,
         )
     }
 
-    /// A colour picked outside the colour picker, e.g. from a row of swatches.
-    /// Persists like a picker change.
+    /// Both colour inputs go through the same persistence and restyling path.
     fn choose_color(&mut self, color: u32, cx: &mut Context<Self>) {
-        self.color_shown = color;
+        // Let sync update both the swatch ring and the custom picker from
+        // the applied style, including after a swatch click.
         cx.emit(StyleEvent::Color(color));
         self.note_edit(cx);
         self.schedule_persist(cx);
@@ -313,7 +301,7 @@ const WHEEL_PIXELS_PER_NOTCH: f32 = 40.;
 
 /// Whether a wheel event over an annotation view changes the size: Alt+wheel
 /// does in every view, the plain wheel too where it has nothing to scroll
-/// (`view_scrolls`: the image editor and scroll annotation scroll with it).
+/// (`view_scrolls`: scroll annotation uses the wheel for scrolling).
 /// Other modifiers keep their meaning (Ctrl zooms, Shift scrolls sideways).
 pub fn wheel_changes_size(modifiers: &Modifiers, view_scrolls: bool) -> bool {
     if modifiers.control || modifiers.platform || modifiers.shift || modifiers.function {

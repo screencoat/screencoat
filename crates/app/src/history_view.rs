@@ -15,8 +15,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, ImageFormat,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
@@ -26,7 +26,7 @@ use crate::{
     appearance, clipboard,
     controller::Controller,
     history_store::{HistoryStore, format_bytes},
-    image_editor, pin,
+    pin,
     settings::AppSettings,
     settings_view::SettingsPage,
 };
@@ -65,7 +65,6 @@ pub struct HistoryView {
     filter: HistoryFilter,
     cached_generation: Option<u64>,
     cached_entries: Arc<Vec<HistoryEntry>>,
-    copy_serial: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -82,7 +81,6 @@ impl HistoryView {
             filter: HistoryFilter::default(),
             cached_generation: None,
             cached_entries: Arc::new(Vec::new()),
-            copy_serial: 0,
         }
     }
 
@@ -207,36 +205,14 @@ impl HistoryView {
     }
 
     fn copy_image(&mut self, path: PathBuf, kind: EntryKind, cx: &mut Context<Self>) {
-        let format = match kind {
-            EntryKind::Png | EntryKind::Apng => ImageFormat::Png,
-            EntryKind::Gif => ImageFormat::Gif,
-            EntryKind::Mp4 => return,
-        };
-        self.copy_serial = self.copy_serial.wrapping_add(1);
-        let serial = self.copy_serial;
-        let view = cx.entity();
+        let controller = Controller::global(cx);
+        let serial = controller.update(cx, |controller, _| controller.begin_pending_copy());
         cx.spawn(async move |_, cx| {
             let result = cx
-                .background_spawn({
-                    let path = path.clone();
-                    async move { clipboard::read_image_file(&path, format) }
-                })
+                .background_spawn(async move { clipboard::read_image_file(&path, kind) })
                 .await;
-            view.update(cx, |this, cx| {
-                if this.copy_serial != serial {
-                    return;
-                }
-                match result {
-                    Ok(image) => {
-                        clipboard::write_image(image, cx);
-                        Controller::global(cx).update(cx, |controller, cx| {
-                            controller.inform(t!("history.copied").to_string(), cx)
-                        });
-                    }
-                    Err(err) => Controller::global(cx).update(cx, |controller, cx| {
-                        controller.inform(t!("history.copy_failed", error = err).to_string(), cx)
-                    }),
-                }
+            controller.update(cx, |controller, cx| {
+                controller.finish_history_copy(serial, result, cx)
             });
         })
         .detach();
@@ -266,9 +242,6 @@ impl HistoryView {
         let id = SharedString::from(entry.id.clone());
         let hover = theme.list_hover;
         let (pin_path, pin_scale) = store.pin_source(entry);
-        let crop_path = file.clone();
-        let crop_scale = entry.scale_factor;
-        let crop_hdr = entry.hdr;
         // Clicking the thumbnail or the details opens the original file in the
         // system's default app. The buttons sit outside those two regions, so
         // they never trigger an open (GPUI dispatches a parent's click before
@@ -342,26 +315,6 @@ impl HistoryView {
                 h_flex()
                     .flex_none()
                     .gap_1()
-                    .when(kind == EntryKind::Png, |this| {
-                        this.child(
-                            Button::new(SharedString::from(format!("{id}-crop")))
-                                .ghost()
-                                .small()
-                                .icon(LucideIcon::Crop)
-                                .tooltip(t!("history.crop").to_string())
-                                .accessibility_label(t!("history.crop").to_string())
-                                .on_click(move |_, window, cx| {
-                                    let display_id = window.display(cx).map(|d| d.id());
-                                    image_editor::open_file(
-                                        crop_path.clone(),
-                                        crop_scale,
-                                        crop_hdr,
-                                        display_id,
-                                        cx,
-                                    );
-                                }),
-                        )
-                    })
                     .when(kind != EntryKind::Mp4, |this| {
                         this.child(
                             Button::new(SharedString::from(format!("{id}-copy")))
@@ -467,7 +420,9 @@ fn open_with_system(path: &Path) {
 }
 
 fn copy_file_to_clipboard(path: &Path, window: &mut Window, cx: &mut App) {
-    let message = match clipboard::copy_file_reference(path, cx) {
+    let result =
+        Controller::global(cx).update(cx, |controller, cx| controller.copy_history_file(path, cx));
+    let message = match result {
         Ok(clipboard::FileCopy::File) => t!("history.copied_file").to_string(),
         Ok(clipboard::FileCopy::PathText) => t!("history.copied_path").to_string(),
         Err(err) => {

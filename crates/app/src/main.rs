@@ -23,14 +23,16 @@ mod clipboard;
 mod controller;
 mod events;
 mod export;
+mod geometry;
+mod history_image;
 mod history_store;
 mod history_view;
 mod hotkey;
 mod i18n;
-mod image_editor;
 mod instance;
 mod live_annotate;
 mod logging;
+mod managed_file;
 mod native_window;
 mod ocr_view;
 mod overlay;
@@ -42,6 +44,7 @@ mod scroll_bar;
 mod session;
 mod settings;
 mod settings_view;
+mod tiles;
 mod tray;
 mod update_view;
 mod updater;
@@ -160,7 +163,6 @@ fn main() {
         pin::init(cx);
         watermark_editor::init(cx);
         scroll_bar::init(cx);
-        image_editor::init(cx);
 
         cx.bind_keys([
             KeyBinding::new(shortcut!("q"), Quit, None),

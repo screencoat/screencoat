@@ -10,6 +10,7 @@ pub use config::{
     GeneralConfig, HistoryConfig, Hotkeys, ImageFormat, ImageWatermarkConfig, OcrConfig,
     RecordingConfig, TextWatermarkConfig, ThemePreference, WatermarkConfig, WatermarkElement,
     WatermarkKind, WatermarkPlacement, WatermarkPreset, WatermarkTarget, WatermarkTemplate,
+    watermark_limits,
 };
 pub use history::{EntryKind, History, HistoryEntry, Limits, NewEntry};
 pub use paths::AppDirs;

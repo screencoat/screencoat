@@ -1,17 +1,13 @@
-//! MP4 encoding, one backend per platform.
-//!
-//! Each backend exposes `open`, which returns the recorder's `FrameSink` for
-//! the frames it is handed — H.264 for 8-bit SDR, HEVC Main10 for the
-//! extended-range frames an HDR display delivers — so the capture loop never
-//! learns which encoder it is feeding.
+//! MP4 encoder selection and frame preparation shared by both platforms.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, path::Path, time::Duration};
 
 #[cfg(any(target_os = "windows", test))]
 use anyhow::Context as _;
+use anyhow::Result;
 use snapit_capture::RgbaImage;
 
-use crate::RecordOptions;
+use crate::{FrameData, FrameSink, RecordOptions};
 
 mod hdr;
 
@@ -26,12 +22,55 @@ pub(crate) use mp4_colour::Nclx;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::open;
+use macos::{HdrMp4Sink, Mp4Sink};
 
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub(crate) use windows::open;
+use windows::{HdrMp4Sink, Mp4Sink};
+
+/// Recreate the output from scratch if the platform rejects HDR encoding.
+pub(crate) fn open(
+    output: &Path,
+    options: &RecordOptions,
+    first: &FrameData,
+) -> Result<Box<dyn FrameSink>> {
+    let hdr = matches!(first, FrameData::Hdr(_));
+    log::info!(
+        "MP4: first frame HDR={hdr}, trying {}",
+        if hdr { "HEVC Main10" } else { "H.264" }
+    );
+    match first {
+        FrameData::Sdr(image) => Ok(Box::new(Mp4Sink::new(output, options, image)?)),
+        FrameData::Hdr(hdr) => match HdrMp4Sink::new(output, options, hdr) {
+            Ok(sink) => Ok(Box::new(sink)),
+            Err(err) => {
+                log::warn!("HEVC Main10 encoder unavailable, recording SDR: {err:#}");
+                if let Err(error) = std::fs::remove_file(output)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!(
+                        "MP4: failed to remove partial HDR output {}: {error}",
+                        output.display()
+                    );
+                }
+                Ok(Box::new(Mp4Sink::new(output, options, &hdr.to_sdr())?))
+            }
+        },
+    }
+}
+
+/// Keep the final still visible through stop. The minimum increment must
+/// survive each backend's timestamp quantization (1/600 s on AVFoundation).
+fn closing_timestamp(at: Duration, end: Duration, minimum_step: Duration) -> Option<Duration> {
+    if end <= at {
+        return None;
+    }
+    Some(
+        end.saturating_sub(Duration::from_millis(1))
+            .max(at.saturating_add(minimum_step)),
+    )
+}
 
 /// Shrink a frame to `max_width`, keeping its physical pixels and aspect ratio
 /// when no limit is supplied. GIF accepts odd dimensions and keeps them.
@@ -208,6 +247,22 @@ fn box_downscale(frame: &RgbaImage, target_width: u32, target_height: u32) -> Rg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_frame_honors_the_encoder_timebase() {
+        let at = Duration::from_secs(1);
+        for step in [Duration::from_micros(1), Duration::from_millis(2)] {
+            assert_eq!(closing_timestamp(at, at, step), None);
+            assert_eq!(
+                closing_timestamp(at, at + Duration::from_nanos(1), step),
+                Some(at + step)
+            );
+            assert_eq!(
+                closing_timestamp(at, at + Duration::from_secs(1), step),
+                Some(at + Duration::from_millis(999))
+            );
+        }
+    }
 
     fn frame(width: u32, height: u32) -> RgbaImage {
         RgbaImage::new(width, height)

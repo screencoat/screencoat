@@ -14,10 +14,9 @@ use std::{
 
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, ClipboardItem, Context, Entity,
-    Global, Image, ImageFormat, Pixels, SharedString, Subscription, Task, TitlebarOptions,
-    WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px,
-    size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Global, Pixels,
+    SharedString, Subscription, Task, TitlebarOptions, WeakEntity, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, px, size,
 };
 use snapit_capture::{HdrImage, ImageSource, RgbaImage, WatermarkSpec};
 use snapit_ocr::{OcrEngine, OcrOptions};
@@ -32,7 +31,7 @@ use crate::annotate::{self, Layer, Shape};
 use crate::annotation_style::ToolSet;
 use crate::appearance;
 use crate::clipboard;
-use crate::export::ExportComposition;
+use crate::export::{ExportComposition, WatermarkUse};
 use crate::history_store::HistoryStore;
 use crate::history_view::HistoryView;
 use crate::hotkey::HotkeyAction;
@@ -53,13 +52,49 @@ use crate::update_view::UpdateView;
 const RECORDING_TICK: Duration = Duration::from_millis(250);
 const SCROLL_TICK: Duration = Duration::from_millis(16);
 
+/// Issued on the UI thread. A job keeps its token across awaits and may
+/// only complete the operation that still owns it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OperationToken(u64);
+
+impl OperationToken {
+    fn advance(&mut self) -> Self {
+        self.0 = self.0.wrapping_add(1);
+        *self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrollFinishAction {
+pub enum StillAction {
     Copy,
     Save,
     Pin,
     Recognize,
-    Edit,
+}
+
+impl StillAction {
+    pub(crate) fn watermark(self) -> WatermarkUse {
+        match self {
+            Self::Recognize => WatermarkUse::History,
+            Self::Copy | Self::Save | Self::Pin => {
+                WatermarkUse::Export(WatermarkTarget::Screenshot)
+            }
+        }
+    }
+
+    fn from_command(command: SessionCommand) -> Option<Self> {
+        match command {
+            SessionCommand::Copy => Some(Self::Copy),
+            SessionCommand::Save => Some(Self::Save),
+            SessionCommand::Pin => Some(Self::Pin),
+            SessionCommand::Recognize => Some(Self::Recognize),
+            SessionCommand::Cancel | SessionCommand::Scroll | SessionCommand::Record(_) => None,
+        }
+    }
+
+    fn asynchronous_export(self) -> bool {
+        matches!(self, Self::Copy | Self::Save)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -130,17 +165,40 @@ fn hotkey_route(action: HotkeyAction, recording: bool, scrolling: bool) -> Hotke
     }
 }
 
+mod copies;
+mod ocr;
+mod recording;
+mod scroll;
+
+enum RecordingPhase {
+    Starting(RecorderStart),
+    Capturing(Recorder),
+    Encoding,
+}
+
+impl RecordingPhase {
+    fn recorder(&self) -> Option<&Recorder> {
+        match self {
+            Self::Capturing(recorder) => Some(recorder),
+            _ => None,
+        }
+    }
+
+    fn start(&self) -> Option<RecorderStart> {
+        match self {
+            Self::Starting(start) => Some(start.clone()),
+            _ => None,
+        }
+    }
+}
+
 struct ActiveRecording {
     /// Distinguishes delayed callbacks from an older recording session.
-    id: u64,
-    /// `None` while the recorder is starting, or after stop while the encoder flushes.
-    recorder: Option<Recorder>,
-    start: Option<RecorderStart>,
+    id: OperationToken,
+    phase: RecordingPhase,
     bar: Option<AnyWindowHandle>,
     /// The recorded display's overlay, kept on screen as the region highlight.
     frame: Option<AnyWindowHandle>,
-    /// The recorder has produced its first live frame and is capturing.
-    started: bool,
     /// Kept here so the bar can name the container while the encoder owns the
     /// `Recorder`.
     format: RecordFormat,
@@ -150,9 +208,6 @@ struct ActiveRecording {
     part: PathBuf,
     /// The live drawing canvases the recorder keeps (macOS window numbers).
     kept_windows: Vec<u32>,
-    /// Stopped, and the encoder is flushing the file. `busy` cannot show this
-    /// phase: a Copy or Save from a pin or the editor sets it too.
-    encoding: bool,
 }
 
 struct ScrollAnnotationMode {
@@ -164,7 +219,7 @@ struct ScrollAnnotationMode {
 }
 
 struct ActiveScroll {
-    id: u64,
+    id: OperationToken,
     session: Option<ScrollSession>,
     start: Option<ScrollStart>,
     bar: Option<AnyWindowHandle>,
@@ -184,7 +239,7 @@ struct ActiveScroll {
     annotation_mode: Option<ScrollAnnotationMode>,
     preview_visible: bool,
     finishing: bool,
-    pending_finish: Option<ScrollFinishAction>,
+    pending_finish: Option<StillAction>,
     last_warning: bool,
 }
 
@@ -256,12 +311,59 @@ impl Captured {
     }
 }
 
+use crate::managed_file::Pending as PendingFile;
+
+#[derive(Clone, Copy)]
+pub(crate) struct PendingCopy {
+    serial: OperationToken,
+    revision: Option<i64>,
+}
+
+impl PendingCopy {
+    fn current(self, latest: OperationToken, revision: Option<i64>) -> bool {
+        self.serial == latest && (self.revision.is_none() || self.revision == revision)
+    }
+}
+
 enum ClipboardPayload {
-    Image(Vec<u8>),
-    /// History-owned PNG file: never deleted by clipboard lifecycle cleanup.
-    SharedFile(PathBuf),
+    Image(clipboard::ClipboardImage),
     /// Temp-dir PNG file owned by this copy: removed when superseded/replaced/failed.
-    ManagedFile(PathBuf),
+    ManagedFile(PendingFile),
+}
+
+#[derive(Debug)]
+enum CopyOutcome {
+    Image,
+    File(clipboard::FileCopy),
+}
+
+impl CopyOutcome {
+    fn message(&self, width: u32, height: u32) -> String {
+        match self {
+            Self::File(clipboard::FileCopy::PathText) => t!("history.copied_path").to_string(),
+            _ => t!("controller.copy_done", width = width, height = height).to_string(),
+        }
+    }
+}
+
+impl ClipboardPayload {
+    /// Return the path that must remain alive after a successful write.
+    fn publish(
+        self,
+        revision: Option<i64>,
+        cx: &App,
+    ) -> anyhow::Result<(CopyOutcome, Option<PathBuf>)> {
+        match self {
+            Self::Image(image) => {
+                image.write(revision, cx)?;
+                Ok((CopyOutcome::Image, None))
+            }
+            Self::ManagedFile(file) => {
+                let kind = clipboard::copy_file_reference(file.path(), revision, cx)?;
+                Ok((CopyOutcome::File(kind), Some(file.keep())))
+            }
+        }
+    }
 }
 
 /// The app's singleton windows (settings / history / OCR results / permissions / update).
@@ -307,8 +409,8 @@ pub struct Controller {
     busy: Option<Busy>,
     /// Identifies the async operation allowed to release `busy`. Recording and
     /// scrolling own it directly and therefore leave this empty.
-    busy_serial: u64,
-    busy_owner: Option<u64>,
+    busy_serial: OperationToken,
+    busy_owner: Option<OperationToken>,
     panels: [PanelSlot; Panel::COUNT],
     settings_view: Option<WeakEntity<SettingsView>>,
     pending_settings_page: Option<SettingsPage>,
@@ -319,12 +421,9 @@ pub struct Controller {
     /// synchronously.
     pending_close: Vec<AnyWindowHandle>,
     recording: Option<ActiveRecording>,
-    recording_serial: u64,
     scroll: Option<ActiveScroll>,
-    scroll_serial: u64,
-    image_editors: Vec<AnyWindowHandle>,
     watermark_editor: Option<AnyWindowHandle>,
-    workflow_serial: u64,
+    workflow_serial: OperationToken,
     log_operation: Option<u64>,
     ocr: OcrState,
     ocr_revision: usize,
@@ -332,9 +431,9 @@ pub struct Controller {
     ocr_engine: Option<Arc<dyn OcrEngine>>,
     last_capture: Option<Captured>,
     clipboard_file: Option<PathBuf>,
-    /// Only the newest disk-backed copy may publish, replace the managed file,
+    /// Only the newest screenshot or history copy may publish, replace the managed file,
     /// or announce completion. Older workers clean up only their own output.
-    copy_serial: u64,
+    copy_serial: OperationToken,
     /// Screen the user last captured/recorded on. Panel windows (and their
     /// notifications) open there instead of always landing on the primary
     /// display in a multi-monitor setup.
@@ -361,7 +460,7 @@ impl Controller {
     pub fn init(cx: &mut App) -> Entity<Self> {
         let controller = cx.new(|_| Self {
             busy: None,
-            busy_serial: 0,
+            busy_serial: OperationToken::default(),
             busy_owner: None,
             panels: Default::default(),
             settings_view: None,
@@ -369,12 +468,9 @@ impl Controller {
             selection: None,
             pending_close: Vec::new(),
             recording: None,
-            recording_serial: 0,
             scroll: None,
-            scroll_serial: 0,
-            image_editors: Vec::new(),
             watermark_editor: None,
-            workflow_serial: 0,
+            workflow_serial: OperationToken::default(),
             log_operation: None,
             ocr: OcrState::Idle,
             ocr_revision: 0,
@@ -382,7 +478,7 @@ impl Controller {
             ocr_engine: None,
             last_capture: None,
             clipboard_file: None,
-            copy_serial: 0,
+            copy_serial: OperationToken::default(),
             last_display_id: None,
             pending_capture: None,
             queued_capture: None,
@@ -407,9 +503,6 @@ impl Controller {
                             slot.handle = None;
                         }
                     }
-                    controller
-                        .image_editors
-                        .retain(|handle| handle.window_id() != window_id);
                     if controller
                         .watermark_editor
                         .is_some_and(|handle| handle.window_id() == window_id)
@@ -449,15 +542,14 @@ impl Controller {
 
     /// Start an owned async phase and return the token its completion must use.
     /// A late callback can never clear a newer operation's busy state.
-    fn begin_busy(&mut self, state: Busy) -> u64 {
-        self.busy_serial = self.busy_serial.wrapping_add(1);
-        let owner = self.busy_serial;
+    fn begin_busy(&mut self, state: Busy) -> OperationToken {
+        let owner = self.busy_serial.advance();
         self.busy = Some(state);
         self.busy_owner = Some(owner);
         owner
     }
 
-    fn finish_busy(&mut self, owner: u64) -> bool {
+    fn finish_busy(&mut self, owner: OperationToken) -> bool {
         if self.busy_owner != Some(owner) {
             return false;
         }
@@ -496,34 +588,12 @@ impl Controller {
     }
 
     /// Release a selection/capture only if no export replaced its owner.
-    fn finish_selection_busy(&mut self, capture_busy: Option<u64>) {
+    fn finish_selection_busy(&mut self, capture_busy: Option<OperationToken>) {
         if capture_busy.is_some_and(|owner| self.busy_owner == Some(owner))
             && let Some(owner) = capture_busy
         {
             self.finish_busy(owner);
         }
-    }
-
-    fn next_copy_serial(&mut self) -> u64 {
-        self.copy_serial = self.copy_serial.wrapping_add(1);
-        self.copy_serial
-    }
-
-    fn copy_is_current(&self, serial: u64) -> bool {
-        self.copy_serial == serial
-    }
-
-    fn clear_clipboard_file(&mut self, serial: u64) -> Option<PathBuf> {
-        self.copy_is_current(serial)
-            .then(|| self.clipboard_file.take())
-            .flatten()
-    }
-
-    fn replace_clipboard_file(&mut self, serial: u64, path: PathBuf) -> Option<PathBuf> {
-        if !self.copy_is_current(serial) {
-            return None;
-        }
-        self.clipboard_file.replace(path)
     }
 
     fn begin_ocr_attempt(&mut self) -> usize {
@@ -539,577 +609,6 @@ impl Controller {
         }
         self.ocr_revision += 1;
         true
-    }
-
-    pub fn has_scroll(&self) -> bool {
-        self.scroll.is_some()
-    }
-
-    pub fn is_finishing_scroll(&self) -> bool {
-        self.scroll.as_ref().is_some_and(|active| active.finishing)
-    }
-
-    pub fn can_finish_scroll(&self) -> bool {
-        self.scroll.as_ref().is_some_and(|active| {
-            !active.finishing && active.snapshot.status != ScrollStatus::Failed
-        })
-    }
-
-    pub fn is_scroll_preview_visible(&self) -> bool {
-        self.scroll
-            .as_ref()
-            .is_some_and(|active| active.preview_visible)
-    }
-
-    pub fn scroll_snapshot(&self) -> Option<Arc<ScrollSnapshot>> {
-        self.scroll.as_ref().map(|active| active.snapshot.clone())
-    }
-
-    pub fn set_scroll_preview_range_with_follow(&mut self, start: u32, rows: u32, follow: bool) {
-        if let Some(session) = self
-            .scroll
-            .as_ref()
-            .and_then(|active| active.session.as_ref())
-        {
-            session.set_preview_range_with_follow(start, rows, follow);
-        }
-    }
-
-    pub fn scroll_annotations(&self) -> Option<&Layer> {
-        self.scroll.as_ref().map(|active| &active.annotations)
-    }
-
-    pub fn is_scroll_annotating(&self) -> bool {
-        self.scroll
-            .as_ref()
-            .is_some_and(|active| active.annotation_mode.is_some())
-    }
-
-    pub fn scroll_annotation_state(&self) -> Option<(i64, f32, Arc<RgbaImage>, u64)> {
-        let active = self.scroll.as_ref()?;
-        let mode = active.annotation_mode.as_ref()?;
-        Some((
-            mode.origin_y,
-            active.scale,
-            active.snapshot.pause_frame.clone()?,
-            active.snapshot.pause_revision,
-        ))
-    }
-
-    pub fn start_scroll_annotation_with_tool(
-        &mut self,
-        tool: crate::annotate::Tool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if active.finishing || !active.snapshot.started {
-            return;
-        }
-        active.annotations.deselect();
-        active.annotations.set_tool(tool);
-        self.start_scroll_annotation(cx);
-    }
-
-    pub fn start_scroll_annotation(&mut self, cx: &mut Context<Self>) {
-        let Some((scroll_id, frame, selection)) = self
-            .scroll
-            .as_ref()
-            .map(|active| (active.id, active.frame.clone(), active.selection))
-        else {
-            return;
-        };
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if active.annotation_mode.is_some() || active.finishing || !active.snapshot.started {
-            return;
-        }
-        let direction = annotation_auto_direction(&active.snapshot, active.auto_scroll_intent);
-        if direction.is_none() {
-            active.auto_scroll_intent = None;
-        }
-        active.annotation_auto_resume = false;
-        active.annotation_mode = Some(ScrollAnnotationMode {
-            origin_y: active.snapshot.viewport_origin_y,
-            resume_auto: direction.is_some(),
-            was_paused: active.snapshot.paused,
-            direction: direction.unwrap_or(active.snapshot.auto_direction),
-            requested_origin: None,
-        });
-        active.annotations.commit();
-        if let Some(session) = active.session.as_ref() {
-            session.set_paused(true);
-        }
-        Arc::make_mut(&mut active.snapshot).paused = true;
-        Arc::make_mut(&mut active.snapshot).auto_scrolling = false;
-        let bar_handle = active.bar.take();
-        let controller = cx.entity();
-        cx.defer(move |cx| {
-            if let Some(bar_handle) = bar_handle
-                && let Ok(bounds) = bar_handle.update(cx, |_, window, _| {
-                    let bounds = window.bounds();
-                    crate::overlay::close_window(window);
-                    bounds
-                })
-            {
-                controller.update(cx, |this, _| {
-                    if let Some(active) = this.scroll.as_mut()
-                        && active.id == scroll_id
-                    {
-                        active.saved_bar_bounds = Some(bounds);
-                    }
-                });
-            }
-            let bar_origin = {
-                let this = controller.read(cx);
-                let still_annotating = this.scroll.as_ref().is_some_and(|active| {
-                    active.id == scroll_id && active.annotation_mode.is_some()
-                });
-                if !still_annotating {
-                    return;
-                }
-                this.scroll_bar_local_origin()
-            };
-            if let Some(frame) = frame {
-                frame
-                    .window
-                    .update(cx, |_, window, cx| {
-                        frame.view.update(cx, |view, cx| {
-                            view.enter_scroll_annotation(
-                                controller.clone(),
-                                selection,
-                                bar_origin,
-                                window,
-                                cx,
-                            )
-                        });
-                    })
-                    .ok();
-            }
-        });
-        cx.notify();
-    }
-
-    pub fn finish_scroll_annotation(&mut self, cx: &mut Context<Self>) {
-        self.leave_scroll_annotation(true, true, cx);
-    }
-
-    fn leave_scroll_annotation(&mut self, resume: bool, reopen_bar: bool, cx: &mut Context<Self>) {
-        let Some((id, frame, bar, mode)) = self.scroll.as_mut().and_then(|active| {
-            let mode = active.annotation_mode.take()?;
-            active.annotations.commit();
-            Some((active.id, active.frame.clone(), active.bar, mode))
-        }) else {
-            return;
-        };
-        let keep_paused = resume && !mode.resume_auto && mode.was_paused;
-        if !keep_paused && let Some(active) = self.scroll.as_mut() {
-            Arc::make_mut(&mut active.snapshot).paused = false;
-        }
-        let controller = cx.entity();
-        cx.defer(move |cx| {
-            controller.update(cx, |this, cx| {
-                let Some(active) = this.scroll.as_mut() else {
-                    return;
-                };
-                if active.id != id || active.annotation_mode.is_some() {
-                    return;
-                }
-                if let Some(frame) = frame {
-                    frame
-                        .window
-                        .update(cx, |_, window, cx| {
-                            frame
-                                .view
-                                .update(cx, |view, cx| view.exit_scroll_annotation(window, cx));
-                        })
-                        .ok();
-                }
-                let reopen_params = (reopen_bar && active.bar.is_none() && !active.finishing)
-                    .then_some((
-                        active.id,
-                        active.display_id,
-                        active.display_bounds,
-                        active.selection,
-                        active.saved_bar_bounds,
-                    ));
-                if let Some(bar) = bar {
-                    bar.update(cx, |_, window, _| window.activate_window()).ok();
-                }
-                let mut resume_auto_error = None;
-                if !keep_paused && let Some(session) = active.session.as_ref() {
-                    session.set_paused(false);
-                    if resume && mode.resume_auto {
-                        match session.set_auto_scroll_direction(true, mode.direction) {
-                            Ok(()) => {
-                                active.auto_scroll_intent = Some(mode.direction);
-                                let snap = Arc::make_mut(&mut active.snapshot);
-                                snap.auto_direction = mode.direction;
-                                snap.auto_scrolling = true;
-                            }
-                            Err(err) => {
-                                active.auto_scroll_intent = None;
-                                Arc::make_mut(&mut active.snapshot).auto_scrolling = false;
-                                resume_auto_error = Some(err);
-                            }
-                        }
-                    }
-                }
-                if let Some((scroll_id, display_id, display_bounds, selection, saved_bar_bounds)) =
-                    reopen_params
-                {
-                    this.open_scroll_bar(
-                        scroll_id,
-                        display_id,
-                        display_bounds,
-                        selection,
-                        saved_bar_bounds,
-                        cx,
-                    );
-                }
-                match resume_auto_error {
-                    Some(AutoScrollError::NeedsAccessibility) => {
-                        log::warn!("auto-scroll resume requested without accessibility permission");
-                        permissions::request(Permission::Accessibility);
-                        this.open_panel(Panel::Permissions, cx);
-                        this.inform(t!("scroll.accessibility_needed").to_string(), cx);
-                    }
-                    Some(err) => {
-                        this.fail(format!("{err}"), cx);
-                    }
-                    None => {}
-                }
-                log::info!(
-                    "scroll annotation finished: resume_auto={} direction={:?} keep_paused={}",
-                    resume && mode.resume_auto,
-                    mode.direction,
-                    keep_paused
-                );
-                cx.notify();
-            });
-        });
-        cx.notify();
-    }
-
-    pub fn begin_scroll_annotation(
-        &mut self,
-        x: f32,
-        y: f32,
-        double_click: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if active.finishing
-            || (active.annotation_mode.is_some() && active.snapshot.pause_frame.is_none())
-        {
-            return;
-        }
-        if active.annotation_mode.is_none()
-            && active.snapshot.auto_scrolling
-            && !active.annotation_auto_resume
-        {
-            active.annotation_auto_resume = true;
-            if let Some(session) = active.session.as_ref() {
-                let _ = session.set_auto_scroll(false);
-            }
-            Arc::make_mut(&mut active.snapshot).auto_scrolling = false;
-        }
-        annotate::input::press(&mut active.annotations, [x, y], double_click);
-        cx.notify();
-    }
-
-    pub fn move_scroll_annotation(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        let viewport = if let Some(mode) = active.annotation_mode.as_ref() {
-            [
-                active.snapshot.width as f32 / active.scale,
-                mode.origin_y as f32 / active.scale + active.selection.size.height.as_f32(),
-            ]
-        } else {
-            [
-                active.snapshot.width as f32 / active.scale,
-                active.snapshot.height as f32 / active.scale,
-            ]
-        };
-        if annotate::input::drag(&mut active.annotations, [x, y], viewport) {
-            cx.notify();
-        }
-    }
-
-    pub fn end_scroll_annotation(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        annotate::input::release(&mut active.annotations);
-        if !active.annotations.is_typing() {
-            Self::resume_scroll_annotation_auto(active);
-        }
-        cx.notify();
-    }
-
-    pub fn shift_scroll_annotation_origin(&mut self, delta: i64, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if delta == 0 {
-            return;
-        }
-        let Some(mode) = active.annotation_mode.as_mut() else {
-            return;
-        };
-        let Some(frame) = active.snapshot.pause_frame.as_ref() else {
-            return;
-        };
-        let max_origin = (active.snapshot.height as i64 - frame.height() as i64).max(0);
-        let base = mode
-            .requested_origin
-            .unwrap_or(active.snapshot.viewport_origin_y);
-        let origin = (base + delta).clamp(0, max_origin);
-        if origin == base {
-            return;
-        }
-        mode.requested_origin = Some(origin);
-        if let Some(session) = active.session.as_ref() {
-            session.set_annotation_origin(origin);
-        }
-        cx.notify();
-    }
-
-    pub fn set_scroll_annotation_tool(
-        &mut self,
-        tool: crate::annotate::Tool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.annotations.deselect();
-        active.annotations.set_tool(tool);
-        Self::resume_scroll_annotation_auto(active);
-        cx.notify();
-    }
-
-    pub fn undo_scroll_annotation(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.annotations.undo();
-        Self::resume_scroll_annotation_auto(active);
-        cx.notify();
-    }
-
-    pub fn clear_scroll_annotations(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.annotations.clear_undoable();
-        Self::resume_scroll_annotation_auto(active);
-        cx.notify();
-    }
-
-    pub fn delete_scroll_annotation(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if active.annotations.delete_selected() {
-            cx.notify();
-        }
-    }
-
-    pub fn set_scroll_annotation_color(&mut self, color: u32, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.annotations.set_color(color);
-        cx.notify();
-    }
-
-    pub fn set_scroll_annotation_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.annotations.set_size(size);
-        cx.notify();
-    }
-
-    pub fn persist_scroll_annotation_defaults(&self, tools: ToolSet, cx: &mut Context<Self>) {
-        if let Some(defaults) = self.scroll_annotations().map(Layer::config) {
-            crate::annotation_style::persist_tool_defaults(defaults, tools, cx);
-        }
-    }
-
-    pub fn commit_scroll_annotation(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.annotations.commit();
-        Self::resume_scroll_annotation_auto(active);
-        cx.notify();
-    }
-
-    pub fn cancel_scroll_annotation_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.annotations.cancel_draft();
-        Self::resume_scroll_annotation_auto(active);
-        cx.notify();
-    }
-
-    pub fn insert_scroll_annotation_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(active) = self.scroll.as_mut() {
-            active.annotations.insert_text(text);
-            cx.notify();
-        }
-    }
-
-    pub fn backspace_scroll_annotation(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = self.scroll.as_mut() {
-            active.annotations.backspace();
-            cx.notify();
-        }
-    }
-
-    pub fn replace_scroll_annotation_text(
-        &mut self,
-        range: Option<std::ops::Range<usize>>,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(active) = self.scroll.as_mut() {
-            active.annotations.replace_text(range, text);
-            cx.notify();
-        }
-    }
-
-    pub fn replace_and_mark_scroll_annotation_text(
-        &mut self,
-        range: Option<std::ops::Range<usize>>,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(active) = self.scroll.as_mut() {
-            active.annotations.replace_and_mark_text(range, text);
-            cx.notify();
-        }
-    }
-
-    pub fn unmark_scroll_annotation_text(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = self.scroll.as_mut() {
-            active.annotations.unmark_text();
-            cx.notify();
-        }
-    }
-
-    pub fn scroll_annotation_scale(&self) -> Option<f32> {
-        self.scroll.as_ref().map(|active| active.scale)
-    }
-
-    fn resume_scroll_annotation_auto(active: &mut ActiveScroll) {
-        if active.annotation_mode.is_some() || !active.annotation_auto_resume {
-            return;
-        }
-        active.annotation_auto_resume = false;
-        if let Some(session) = active.session.as_ref()
-            && session.set_auto_scroll(true).is_ok()
-        {
-            active.auto_scroll_intent = Some(active.snapshot.auto_direction);
-            Arc::make_mut(&mut active.snapshot).auto_scrolling = true;
-        }
-    }
-
-    fn sync_scroll_annotation_content(&mut self, snap: &ScrollSnapshot) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        Self::sync_scroll_annotation_shapes(
-            &mut active.annotations,
-            &mut active.annotation_content_shift,
-            &mut active.annotation_reset_pending,
-            active.scale,
-            snap.content_shift,
-        );
-    }
-
-    fn sync_scroll_annotation_shapes(
-        annotations: &mut Layer,
-        content_shift: &mut u32,
-        reset_pending: &mut bool,
-        scale: f32,
-        shift: u32,
-    ) {
-        if *reset_pending {
-            if shift == 0 {
-                *reset_pending = false;
-                *content_shift = 0;
-            }
-            return;
-        }
-        let delta = i64::from(shift) - i64::from(*content_shift);
-        if delta != 0 {
-            let scale = if scale.is_finite() && scale > 0.1 {
-                scale
-            } else {
-                1.0
-            };
-            annotations.translate(0.0, delta as f32 / scale);
-            *content_shift = shift;
-        }
-    }
-
-    /// True while an encoder is flushing after stop / duration cap.
-    pub fn is_encoding_recording(&self) -> bool {
-        self.recording
-            .as_ref()
-            .is_some_and(|active| active.encoding)
-    }
-
-    /// True while a recording session owns the control bar. The bar uses this
-    /// to stop painting once its session is gone but its window removal is
-    /// still pending (see `finish_recording_ui`).
-    pub fn has_recording(&self) -> bool {
-        self.recording.is_some()
-    }
-
-    /// Container the running (or finishing) recording is being written to.
-    pub fn recording_format(&self) -> Option<RecordFormat> {
-        self.recording.as_ref().map(|active| active.format)
-    }
-
-    /// `(elapsed, max)` while frames are still being captured. `None` while encoding.
-    pub fn recording_progress(&self) -> Option<(Duration, Duration)> {
-        self.recording
-            .as_ref()?
-            .recorder
-            .as_ref()
-            .map(|recorder| (recorder.elapsed(), recorder.max_duration()))
-    }
-
-    /// True between committing the region and the recorder's first live frame.
-    pub fn is_starting_recording(&self) -> bool {
-        self.recording
-            .as_ref()
-            .is_some_and(|active| !active.started)
-    }
-
-    /// Pausing is only possible once the platform recorder is producing frames.
-    pub fn is_recording_paused(&self) -> bool {
-        self.recording
-            .as_ref()
-            .and_then(|active| active.recorder.as_ref())
-            .is_some_and(|recorder| recorder.is_paused())
-    }
-
-    pub fn can_pause_recording(&self) -> bool {
-        self.recording
-            .as_ref()
-            .is_some_and(|active| active.started && active.recorder.is_some())
     }
 
     /// Hotkey entry point: start a capture, or stop an ongoing recording.
@@ -1140,7 +639,7 @@ impl Controller {
                 if queue {
                     self.queued_capture = Some(intent);
                 }
-                self.finish_scroll(ScrollFinishAction::Copy, cx);
+                self.finish_scroll(StillAction::Copy, cx);
             }
             (HotkeyRoute::Capture, Some(intent)) => self.start_capture(intent, cx),
         }
@@ -1240,7 +739,7 @@ impl Controller {
         let Some(active) = self.recording.as_mut() else {
             return;
         };
-        let Some(recorder) = active.recorder.as_ref() else {
+        let Some(recorder) = active.phase.recorder() else {
             // Still starting: checked again once the recorder is ready.
             return;
         };
@@ -1262,45 +761,6 @@ impl Controller {
             live.session
                 .update(cx, |live, cx| live.set_scroll_capture(scrolling, cx));
         }
-    }
-
-    pub fn reset_ocr_engine(&mut self) {
-        self.ocr_engine_revision = self.ocr_engine_revision.wrapping_add(1);
-        self.ocr_engine = None;
-    }
-
-    /// Prewarms the OCR backend in the background, paying Vision's one-time
-    /// model compilation cost on its first call.
-    #[cfg(target_os = "macos")]
-    pub fn prewarm_ocr(&mut self, cx: &mut Context<Self>) {
-        if self.ocr_engine.is_some() {
-            return;
-        }
-        let options = OcrOptions::default().with_languages(settings_view::ocr_languages(
-            &AppSettings::get(cx).ocr.language,
-        ));
-        let revision = self.ocr_engine_revision;
-        cx.spawn(async move |this, cx| {
-            let engine = cx
-                .background_spawn(async move {
-                    let engine = snapit_ocr::engine_with(&options)?;
-                    engine.prewarm()?;
-                    Ok::<_, anyhow::Error>(engine)
-                })
-                .await;
-            match engine {
-                Ok(engine) => {
-                    this.update(cx, |this, _| {
-                        if this.ocr_engine_revision == revision {
-                            this.ocr_engine.get_or_insert(Arc::from(engine));
-                        }
-                    })
-                    .ok();
-                }
-                Err(err) => log::warn!("OCR prewarm failed: {err:#}"),
-            }
-        })
-        .detach();
     }
 
     pub fn start_capture(&mut self, intent: CaptureIntent, cx: &mut Context<Self>) {
@@ -1451,7 +911,7 @@ impl Controller {
             return;
         }
         self.pending_restore_app = crate::overlay::frontmost_other_app().or(restore_app);
-        self.workflow_serial = self.workflow_serial.wrapping_add(1);
+        self.workflow_serial.advance();
         self.log_operation = Some(crate::logging::begin_capture());
         log::info!("capture start: intent={intent:?}");
         let capture_busy = self.begin_busy(Busy::Capturing);
@@ -1771,73 +1231,41 @@ impl Controller {
             return;
         };
         let capture_busy = self.busy_owner;
-        let wants_still = matches!(
-            command,
-            SessionCommand::Copy
-                | SessionCommand::Save
-                | SessionCommand::Pin
-                | SessionCommand::Recognize
-        );
-        let watermark_config = AppSettings::get(cx).watermark.clone();
-        let screenshot_target_enabled =
-            watermark_config.target_enabled(WatermarkTarget::Screenshot);
-        let watermark = if wants_still && screenshot_target_enabled {
-            match watermark_config
-                .preset(WatermarkTarget::Screenshot)
-                .context("watermark template is unavailable")
-                .and_then(|preset| {
-                    crate::export::watermark_spec(preset, AppSettings::watermark_dir(cx))
-                }) {
-                Ok(spec) => {
-                    log::info!("watermark: enabled for screenshot export");
-                    spec
-                }
-                Err(err) => {
-                    self.fail(
-                        t!("controller.watermark_failed", error = format!("{err:#}")).to_string(),
-                        cx,
-                    );
-                    return;
-                }
+        let action = StillAction::from_command(command);
+        let watermark = match action
+            .map_or(WatermarkUse::Skip, StillAction::watermark)
+            .resolve(cx)
+        {
+            Ok(spec) => spec,
+            Err(err) => {
+                self.fail(
+                    t!("controller.watermark_failed", error = format!("{err:#}")).to_string(),
+                    cx,
+                );
+                return;
             }
-        } else {
-            log::info!(
-                "watermark: skipped for screenshot export (template={:?})",
-                watermark_config.selected_template_id(WatermarkTarget::Screenshot)
-            );
-            WatermarkSpec::default()
         };
         let multi = active.session.read(cx).multi_selection();
         let composed = active.session.read(cx).is_composed();
-        let bake = matches!(
-            command,
-            SessionCommand::Copy | SessionCommand::Save | SessionCommand::Pin
-        );
-        let edit_mode = matches!(command, SessionCommand::Edit);
-        // Every durable export (Save, Copy, history via remember, and Pin) plus
-        // OCR (which also indexes into history) and Crop & Edit must see the
-        // same HDR frame so all outputs stay consistent. Cancel/Record need no
-        // still HDR crop.
-        let want_hdr = matches!(
-            command,
-            SessionCommand::Copy
-                | SessionCommand::Save
-                | SessionCommand::Pin
-                | SessionCommand::Recognize
-                | SessionCommand::Edit
-        );
-        let (image, record_target) = active.session.update(cx, |session, _| {
-            if bake || edit_mode {
+        let bake = action.is_some_and(|action| action != StillAction::Recognize);
+        let needs_pixels = action.is_some();
+        let (image, record_target, live_scale) = active.session.update(cx, |session, _| {
+            if bake {
                 session.finish_annotations();
             }
-            let hdr = if want_hdr { session.export_hdr() } else { None };
-            let image = session.crop_selections().map(|(image, _bounds, scale)| {
-                let shapes = ((bake || edit_mode)
-                    && !multi
-                    && !session.annotations().committed().is_empty())
-                .then(|| Arc::new(session.annotations().committed().to_vec()));
-                Captured::new(image, hdr, scale, shapes, watermark.clone())
-            });
+            let hdr = if needs_pixels {
+                session.export_hdr()
+            } else {
+                None
+            };
+            let image = needs_pixels
+                .then(|| session.crop_selections())
+                .flatten()
+                .map(|(image, _bounds, scale)| {
+                    let shapes = (bake && !multi && !session.annotations().committed().is_empty())
+                        .then(|| Arc::new(session.annotations().committed().to_vec()));
+                    Captured::new(image, hdr, scale, shapes, watermark.clone())
+                });
             let record_target = session.selected_frame().map(|(frame, bounds)| {
                 (
                     frame.monitor_id(),
@@ -1847,7 +1275,17 @@ impl Controller {
                     bounds,
                 )
             });
-            (image, record_target)
+            let live_scale = if !composed
+                && !multi
+                && matches!(command, SessionCommand::Record(_) | SessionCommand::Scroll)
+            {
+                session
+                    .selection_pixel_dimensions()
+                    .map(|(_, _, scale)| scale)
+            } else {
+                None
+            };
+            (image, record_target, live_scale)
         });
         if let Some((_, _, display_id, _, _)) = record_target.as_ref() {
             self.last_display_id = *display_id;
@@ -1855,23 +1293,15 @@ impl Controller {
         let exported = started.elapsed();
         // A record or scroll command keeps the active overlay: it becomes the
         // live indicator outline instead of closing and opening another window.
-        let record_now = matches!(command, SessionCommand::Record(_))
-            && !composed
-            && image.is_some()
-            && record_target.is_some();
-        let scroll_now = matches!(command, SessionCommand::Scroll)
-            && !composed
-            && !multi
-            && image.is_some()
-            && record_target.is_some();
-        if !record_now && !scroll_now {
+        let live_target = record_target.zip(live_scale);
+        if live_target.is_none() {
             if matches!(
                 command,
                 SessionCommand::Cancel | SessionCommand::Copy | SessionCommand::Pin
             ) || image.is_none()
             {
                 self.restore_previous_app();
-            } else if matches!(command, SessionCommand::Recognize | SessionCommand::Edit) {
+            } else if matches!(command, SessionCommand::Recognize) {
                 self.pending_restore_app = None;
             }
             self.close_selection(cx);
@@ -1886,54 +1316,31 @@ impl Controller {
             ms(started.elapsed())
         );
 
-        let async_still =
-            matches!(command, SessionCommand::Copy | SessionCommand::Save) && image.is_some();
+        let async_still = action.is_some_and(StillAction::asynchronous_export) && image.is_some();
         match (command, image) {
             (SessionCommand::Cancel, _) => {}
-            (SessionCommand::Copy, Some(captured)) => self.remember_and_copy(captured, cx),
-            (SessionCommand::Save, Some(captured)) => {
-                self.remember(&captured, cx);
-                self.save_image(captured, cx)
+            (SessionCommand::Scroll, _) if let Some((target, scale)) = live_target => {
+                self.start_scroll(target, scale, cx);
             }
-            (SessionCommand::Pin, Some(captured)) => {
-                self.remember(&captured, cx);
-                // A cross-display collection is larger than the active region,
-                // so center it instead of reusing that region's box.
+            (SessionCommand::Record(format), _) if let Some((target, _)) = live_target => {
+                self.start_recording(target, format, cx);
+            }
+            (_, Some(captured)) => {
+                let action = action.expect("still command");
                 let placement = record_target.filter(|_| !multi).map(
                     |(_, _, display_id, display_bounds, bounds)| pin::Placement {
                         display_id,
                         bounds: Bounds::new(display_bounds.origin + bounds.origin, bounds.size),
                     },
                 );
-                // Open after the overlays are gone so the pin is not stacked beneath them.
-                self.open_pin_async(captured, placement, cx);
-            }
-            (SessionCommand::Recognize, Some(captured)) => self.recognize(captured, cx),
-            (SessionCommand::Edit, Some(captured)) => {
-                let display_id = record_target
-                    .filter(|_| !multi)
-                    .and_then(|(_, _, display_id, _, _)| display_id);
-                let image = (*captured.clean_sdr).clone();
-                let hdr = captured.composition.hdr_source().cloned();
-                let shapes = captured.composition.shapes().clone();
-                self.open_image_editor(image, hdr, captured.scale, display_id, shapes, true, cx);
-            }
-            (SessionCommand::Scroll, Some(captured)) => {
-                if scroll_now && let Some(target) = record_target {
-                    self.start_scroll(target, captured.scale, cx);
-                }
-            }
-            (SessionCommand::Record(format), Some(_)) => {
-                if record_now && let Some(target) = record_target {
-                    self.start_recording(target, format, cx);
-                }
+                self.dispatch_still(action, captured, placement, cx);
             }
             (_, None) => self.fail(t!("controller.selection_empty").to_string(), cx),
         }
         // Copy/Save replace the capture owner with an Encoding owner. Cancel,
         // Pin, Recognize, and rejected commands explicitly release the capture
         // phase; closing the selection itself is not a state transition.
-        if !record_now && !scroll_now {
+        if live_target.is_none() {
             self.finish_selection_busy(capture_busy);
             if !async_still {
                 self.retire_log_operation();
@@ -1942,7 +1349,7 @@ impl Controller {
         // Copy and Save flush the hidden overlays from their async completion
         // (after the clipboard/file write). Every other command has no such
         // late work, so release the overlays now rather than leaking them.
-        if !matches!(command, SessionCommand::Copy | SessionCommand::Save) {
+        if !async_still {
             self.finish_pending_close(cx);
         }
         cx.notify();
@@ -1984,45 +1391,32 @@ impl Controller {
     }
 
     /// Keep a capture for "pin last capture" and auto-save it to history.
-    pub(crate) fn remember(&mut self, captured: &Captured, cx: &mut Context<Self>) {
+    fn remember(&mut self, captured: &Captured, cx: &mut Context<Self>) {
         self.last_capture = Some(captured.clone());
         HistoryStore::global(cx).update(cx, |history, cx| {
             history.add_image(captured.composition.clone(), captured.scale, None, cx)
         });
     }
 
-    pub(crate) fn remember_and_copy(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        if captured.composition.clipboard_uses_file() {
-            self.last_capture = Some(captured.clone());
-            let history_task = HistoryStore::global(cx).update(cx, |history, cx| {
-                history.can_record(cx).then(|| {
-                    history.add_image_returning_path(
-                        captured.composition.clone(),
-                        captured.scale,
-                        None,
-                        cx,
-                    )
-                })
-            });
-            self.copy_image_inner(captured, history_task, cx);
-        } else {
-            self.remember(&captured, cx);
-            self.copy_image_inner(captured, None, cx);
+    fn dispatch_still(
+        &mut self,
+        action: StillAction,
+        captured: Captured,
+        placement: Option<pin::Placement>,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            StillAction::Copy => self.remember_and_copy(captured, cx),
+            StillAction::Recognize => self.recognize(captured, cx),
+            StillAction::Save => {
+                self.remember(&captured, cx);
+                self.save_image(captured, cx);
+            }
+            StillAction::Pin => {
+                self.remember(&captured, cx);
+                self.open_pin_async(captured, placement, cx);
+            }
         }
-    }
-
-    pub(crate) fn remember_and_save(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.remember(&captured, cx);
-        self.save_image(captured, cx);
-    }
-
-    pub(crate) fn remember_and_pin(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.remember(&captured, cx);
-        self.open_pin_async(captured, None, cx);
-    }
-
-    pub(crate) fn recognize_captured(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.recognize(captured, cx);
     }
 
     fn open_pin_async(
@@ -2084,172 +1478,15 @@ impl Controller {
         }
     }
 
-    pub(crate) fn copy_image(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.copy_image_inner(captured, None, cx);
-    }
-
-    fn copy_image_inner(
-        &mut self,
-        captured: Captured,
-        history_task: Option<Task<Result<Option<PathBuf>>>>,
-        cx: &mut Context<Self>,
-    ) {
-        let busy = self.begin_busy(Busy::Encoding);
-        let copy_serial = self.next_copy_serial();
-        let (width, height) = captured.clean_sdr.dimensions();
-        let started = Instant::now();
-        let clipboard_dir = clipboard::temp_clipboard_dir();
-        cx.spawn(async move |this, cx| {
-            let encoded = Instant::now();
-            let payload = match history_task {
-                Some(task) => match task.await {
-                    Ok(Some(path)) => {
-                        log::info!("copy: clipboard reusing history PNG file reference");
-                        Ok(ClipboardPayload::SharedFile(path))
-                    }
-                    Ok(None) => cx
-                        .background_spawn(async move {
-                            let started = Instant::now();
-                            log::info!(
-                                "copy: clipboard temp SDR PNG file reference (history unavailable)"
-                            );
-                            let payload = captured
-                                .composition
-                                .write_clipboard_png(&clipboard_dir)
-                                .map(ClipboardPayload::ManagedFile);
-                            log::info!(
-                                target: "timing",
-                                "copy: {width}x{height} PNG encode {:.1} ms",
-                                ms(started.elapsed())
-                            );
-                            payload
-                        })
-                        .await,
-                    Err(err) => Err(format!("{err:#}")),
-                },
-                None => cx
-                    .background_spawn(async move {
-                        let started = Instant::now();
-                        let hdr = captured.composition.has_hdr_original();
-                        let payload = if captured.composition.clipboard_uses_file() {
-                            log::info!("copy: clipboard temp SDR PNG file reference");
-                            captured
-                                .composition
-                                .write_clipboard_png(&clipboard_dir)
-                                .map(ClipboardPayload::ManagedFile)
-                        } else {
-                            if hdr {
-                                log::info!("copy: clipboard HDR PNG (16-bit BT.2020/PQ)");
-                            } else {
-                                log::info!("copy: clipboard composed SDR PNG");
-                            }
-                            captured.composition.png().map(|png| {
-                                ClipboardPayload::Image(
-                                    Arc::try_unwrap(png).unwrap_or_else(|png| png.as_ref().clone()),
-                                )
-                            })
-                        };
-                        log::info!(
-                            target: "timing",
-                            "copy: {width}x{height} PNG encode {:.1} ms",
-                            ms(started.elapsed())
-                        );
-                        payload
-                    })
-                    .await,
-            };
-            let encode = encoded.elapsed();
-            this.update(cx, |this, cx| {
-                if !this.copy_is_current(copy_serial) {
-                    // A newer copy owns the pasteboard and managed backing file.
-                    // This worker may clean only the temp path it generated itself;
-                    // never delete a SharedFile owned by history.
-                    if let Ok(ClipboardPayload::ManagedFile(path)) = payload {
-                        clipboard::remove_clipboard_file(&path);
-                    }
-                    if this.finish_busy(busy) {
-                        this.retire_log_operation();
-                    }
-                    return;
-                }
-                let writing = Instant::now();
-                let result = match payload {
-                    Ok(ClipboardPayload::Image(png)) => {
-                        if let Some(previous) = this.clear_clipboard_file(copy_serial) {
-                            clipboard::remove_clipboard_file(&previous);
-                        }
-                        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
-                            ImageFormat::Png,
-                            png,
-                        )));
-                        Ok("image data")
-                    }
-                    Ok(ClipboardPayload::SharedFile(path)) => {
-                        let copied = clipboard::copy_file_reference(&path, cx)
-                            .map_err(|error| format!("{error:#}"));
-                        if copied.is_ok()
-                            && let Some(previous) = this.clear_clipboard_file(copy_serial)
-                        {
-                            clipboard::remove_clipboard_file(&previous);
-                        }
-                        copied.map(|kind| match kind {
-                            clipboard::FileCopy::File => "file reference",
-                            clipboard::FileCopy::PathText => "path text",
-                        })
-                    }
-                    Ok(ClipboardPayload::ManagedFile(path)) => {
-                        let copied = clipboard::copy_file_reference(&path, cx)
-                            .map_err(|error| format!("{error:#}"));
-                        if copied.is_ok() {
-                            if let Some(previous) =
-                                this.replace_clipboard_file(copy_serial, path.clone())
-                            {
-                                clipboard::remove_clipboard_file(&previous);
-                            }
-                        } else {
-                            clipboard::remove_clipboard_file(&path);
-                        }
-                        copied.map(|kind| match kind {
-                            clipboard::FileCopy::File => "file reference",
-                            clipboard::FileCopy::PathText => "path text",
-                        })
-                    }
-                    Err(err) => Err(err),
-                };
-                match result {
-                    Ok(mode) => {
-                        log::info!(
-                            target: "timing",
-                            "copy: clipboard filled as {mode} {:.1} ms after the command (worker result at {:.1} ms), write {:.1} ms",
-                            ms(started.elapsed()),
-                            ms(encode),
-                            ms(writing.elapsed())
-                        );
-                        this.inform(
-                            t!("controller.copy_done", width = width, height = height).to_string(),
-                            cx,
-                        );
-                    }
-                    Err(err) => this.fail(
-                        t!("controller.copy_failed", error = format!("{err:#}")).to_string(),
-                        cx,
-                    ),
-                }
-                // The overlay was hidden at command time; destroy it only now
-                // that the clipboard holds the image, so the ~37 ms teardown is
-                // no longer on the critical path to a paste.
-                if this.finish_busy(busy) {
-                    this.retire_log_operation();
-                }
-                this.finish_pending_close(cx);
-                if this.busy.is_none() {
-                    this.resume_queued_capture(cx);
-                }
-            })
-            .ok();
-            log::debug!(target: "timing", "copy command handled in {:.1} ms", ms(started.elapsed()));
-        })
-        .detach();
+    // Also called for superseded copies and cancelled save dialogs.
+    fn finish_still_export(&mut self, busy: OperationToken, cx: &mut Context<Self>) {
+        if self.finish_busy(busy) {
+            self.retire_log_operation();
+        }
+        self.finish_pending_close(cx);
+        if self.busy.is_none() {
+            self.resume_queued_capture(cx);
+        }
     }
 
     pub(crate) fn save_image(&mut self, captured: Captured, cx: &mut Context<Self>) {
@@ -2269,13 +1506,7 @@ impl Controller {
                 // hidden overlays, so release them and the busy phase here.
                 this.update(cx, |this, cx| {
                     this.restore_previous_app();
-                    if this.finish_busy(busy) {
-                        this.retire_log_operation();
-                    }
-                    this.finish_pending_close(cx);
-                    if this.busy.is_none() {
-                        this.resume_queued_capture(cx);
-                    }
+                    this.finish_still_export(busy, cx);
                 })
                 .ok();
                 return;
@@ -2328,1564 +1559,11 @@ impl Controller {
                     ),
                 }
                 this.restore_previous_app();
-                if this.finish_busy(busy) {
-                    this.retire_log_operation();
-                }
-                this.finish_pending_close(cx);
-                if this.busy.is_none() {
-                    this.resume_queued_capture(cx);
-                }
+                this.finish_still_export(busy, cx);
             })
             .ok();
         })
         .detach();
-    }
-
-    fn recognize(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.last_capture = Some(captured.clone());
-        let Captured {
-            clean_sdr,
-            composition,
-            scale,
-            ..
-        } = captured;
-        self.ocr = OcrState::Running;
-        let revision = self.begin_ocr_attempt();
-        self.open_panel(Panel::Ocr, cx);
-        let engine = self.ocr_engine.clone();
-        let options = OcrOptions::default().with_languages(settings_view::ocr_languages(
-            &AppSettings::get(cx).ocr.language,
-        ));
-        let engine_revision = self.ocr_engine_revision;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let engine: Arc<dyn OcrEngine> = match engine {
-                        Some(engine) => engine,
-                        None => Arc::from(snapit_ocr::engine_with(&options)?),
-                    };
-                    let blocks = snapit_ocr::recognize_rows(
-                        engine.as_ref(),
-                        clean_sdr.width(),
-                        clean_sdr.height(),
-                        |start, rows| clean_sdr.read_rows(start, rows),
-                    )?;
-                    Ok::<_, anyhow::Error>((engine, blocks))
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                if !this.accept_ocr_result(revision) {
-                    // Superseded (or already completed): no history, clipboard,
-                    // or OCR panel update for the stale attempt.
-                    return;
-                }
-                let text = result
-                    .as_ref()
-                    .ok()
-                    .map(|(_, blocks)| snapit_ocr::blocks_to_text(blocks));
-                HistoryStore::global(cx).update(cx, |history, cx| {
-                    history.add_image(composition, scale, text.clone(), cx)
-                });
-                this.ocr = match result {
-                    Ok((engine, _)) => {
-                        let name = engine.name();
-                        if this.ocr_engine_revision == engine_revision {
-                            this.ocr_engine = Some(engine);
-                        }
-                        let text: SharedString = text.unwrap_or_default().into();
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-                        }
-                        OcrState::Done { text, engine: name }
-                    }
-                    Err(err) => OcrState::Failed(format!("{err:#}").into()),
-                };
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn start_recording(
-        &mut self,
-        (monitor_id, region, display_id, display_bounds, selection): (
-            u32,
-            snapit_capture::Region,
-            Option<gpui_kit::DisplayId>,
-            Bounds<Pixels>,
-            Bounds<Pixels>,
-        ),
-        format: RecordFormat,
-        cx: &mut Context<Self>,
-    ) {
-        self.log_operation = Some(crate::logging::begin_recording());
-        log::info!("recording start: format={format:?} display={monitor_id} region={region:?}");
-        let kept_windows = self.live_kept_window_numbers(cx);
-        if let Some(live) = &self.live {
-            log::info!(
-                "live annotation: recording includes the canvases (mode={:?} kept={kept_windows:?})",
-                live.session.read(cx).mode()
-            );
-        }
-        self.busy = Some(Busy::Capturing);
-        self.last_display_id = display_id;
-        let recording = AppSettings::get(cx).recording.clone();
-        let watermark_config = AppSettings::get(cx).watermark.clone();
-        let (watermark_target, watermark_target_name) = match format {
-            RecordFormat::Gif | RecordFormat::Apng => (WatermarkTarget::Animation, "animation"),
-            RecordFormat::Mp4 => (WatermarkTarget::Video, "video"),
-        };
-        let watermark_target_enabled = watermark_config.target_enabled(watermark_target);
-        let watermark = if watermark_target_enabled {
-            match watermark_config
-                .preset(watermark_target)
-                .context("watermark template is unavailable")
-                .and_then(|preset| {
-                    crate::export::watermark_spec(preset, AppSettings::watermark_dir(cx))
-                }) {
-                Ok(spec) => {
-                    log::info!("watermark: enabled for {watermark_target_name} recording");
-                    spec
-                }
-                Err(err) => {
-                    self.busy = None;
-                    self.fail(
-                        t!("controller.watermark_failed", error = err).to_string(),
-                        cx,
-                    );
-                    return;
-                }
-            }
-        } else {
-            log::info!(
-                "watermark: skipped for {watermark_target_name} recording (template={:?})",
-                watermark_config.selected_template_id(watermark_target)
-            );
-            WatermarkSpec::default()
-        };
-        // GIF and APNG share the animation rate; MP4 can afford a smoother one.
-        let fps = match format {
-            RecordFormat::Gif | RecordFormat::Apng => recording.gif_fps,
-            RecordFormat::Mp4 => recording.mp4_fps,
-        };
-        let (output, dest) = recording_paths(cx, format);
-        // Keep the per-display gate used by still capture; this runs on the main
-        // thread because macOS HDR capability comes from NSScreen.
-        let hdr_requested = recording.hdr && snapit_capture::hdr_candidates().contains(&monitor_id);
-        let options = RecordOptions::default()
-            .with_fps(fps)
-            .with_max_duration(Duration::from_secs(recording.max_duration_secs.into()))
-            .with_format(format)
-            .with_cursor(recording.captures_cursor)
-            .with_click_effects(recording.click_effects)
-            .with_click_effect(ClickEffect::parse(&recording.click_effect).unwrap_or_default())
-            // The recorder ignores this for GIF/APNG, which have no extended range.
-            .with_hdr(hdr_requested)
-            .with_mp4_bitrate_kbps(recording.mp4_bitrate_kbps)
-            .with_watermark(watermark)
-            .with_kept_windows(kept_windows.clone());
-        log::info!(
-            "recording options: fps={fps} hdr_requested={hdr_requested} captures_cursor={} \
-             click_effects={} click_effect={:?} mp4_bitrate_kbps={:?} watermark={}",
-            recording.captures_cursor,
-            recording.click_effects,
-            options.click_effect,
-            options.mp4_bitrate_kbps,
-            options.watermark.is_enabled()
-        );
-        // Keep the overlay on screen as the region highlight: drop the frozen
-        // frame and the toolbar, keep the dim mask and the selection border.
-        // The bar opens right away in its "starting" state; the recorder joins
-        // the same state once the live screen has replaced the frozen frame.
-        let Some(overlay) = self.take_recording_overlay(display_id, cx) else {
-            self.busy = None;
-            self.fail(
-                t!(
-                    "controller.record_start_failed",
-                    error = "overlay window is gone"
-                )
-                .to_string(),
-                cx,
-            );
-            return;
-        };
-        self.workflow_serial = self.workflow_serial.wrapping_add(1);
-        self.recording_serial = self.recording_serial.wrapping_add(1);
-        let recording_id = self.recording_serial;
-        self.recording = Some(ActiveRecording {
-            id: recording_id,
-            recorder: None,
-            start: Some(RecorderStart::default()),
-            bar: None,
-            frame: Some(overlay.window),
-            started: false,
-            format,
-            dest,
-            part: output.clone(),
-            kept_windows,
-            encoding: false,
-        });
-        self.open_recording_bar(recording_id, display_id, display_bounds, selection, cx);
-        let controller = cx.entity();
-        let entered = overlay.window.update(cx, |_, window, cx| {
-            overlay
-                .view
-                .update(cx, |view, cx| view.enter_recording(selection, window, cx));
-            after_presented_frame(window, cx, move |_, cx| {
-                controller.update(cx, |this, cx| {
-                    if this
-                        .recording
-                        .as_ref()
-                        .is_some_and(|active| active.id == recording_id)
-                    {
-                        let start = this
-                            .recording
-                            .as_ref()
-                            .and_then(|active| active.start.clone())
-                            .expect("current recording has a start token");
-                        this.spawn_recorder(
-                            recording_id,
-                            (monitor_id, region),
-                            options,
-                            output,
-                            start,
-                            cx,
-                        );
-                    }
-                });
-            });
-        });
-        if entered.is_err() {
-            self.busy = None;
-            self.finish_recording_ui(cx);
-            self.fail(
-                t!("controller.record_start_failed", error = "overlay").to_string(),
-                cx,
-            );
-        }
-    }
-
-    /// The recorded display's overlay becomes the live recording outline; every
-    /// other overlay closes.
-    fn take_recording_overlay(
-        &mut self,
-        display_id: Option<gpui_kit::DisplayId>,
-        cx: &mut Context<Self>,
-    ) -> Option<OverlayWindow> {
-        let active = self.selection.take()?;
-        let slot = display_id.and_then(|id| {
-            active
-                .session
-                .read(cx)
-                .slots()
-                .iter()
-                .position(|slot| slot.display_id() == Some(id))
-        });
-        let keep = slot.unwrap_or(0);
-        let mut kept = None;
-        for overlay in active.overlays {
-            if overlay.slot == keep {
-                kept = Some(overlay);
-            } else {
-                overlay
-                    .window
-                    .update(cx, |_, window, _| crate::overlay::close_window(window))
-                    .ok();
-            }
-        }
-        kept
-    }
-
-    fn spawn_recorder(
-        &mut self,
-        recording_id: u64,
-        (monitor_id, region): (u32, snapit_capture::Region),
-        options: RecordOptions,
-        output: PathBuf,
-        start: RecorderStart,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            let path = output.clone();
-            let recorder = cx
-                .background_spawn(async move {
-                    Recorder::start_with_cancel(monitor_id, region, options, output, start)
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                let Some(active) = this.recording.as_mut() else {
-                    // Cancelled or superseded while the platform recorder warmed up.
-                    discard_stale_recorder(recorder, path);
-                    return;
-                };
-                if active.id != recording_id {
-                    discard_stale_recorder(recorder, path);
-                    return;
-                }
-                this.busy = None;
-                match recorder {
-                    Ok(recorder) => {
-                        let Some(active) = this.recording.as_mut() else {
-                            return;
-                        };
-                        active.start = None;
-                        active.recorder = Some(recorder);
-                        active.started = true;
-                        this.refresh_recording_kept_windows(cx);
-                        cx.notify();
-                        Self::tick_recording(cx);
-                    }
-                    Err(err) => {
-                        if this.recording.is_none() {
-                            return;
-                        }
-                        // A failed start can leave an empty `.part` behind in
-                        // the save directory.
-                        std::fs::remove_file(&path).ok();
-                        this.finish_recording_ui(cx);
-                        this.fail(
-                            t!("controller.record_start_failed", error = format!("{err:#}"))
-                                .to_string(),
-                            cx,
-                        );
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn open_recording_bar(
-        &mut self,
-        recording_id: u64,
-        display_id: Option<gpui_kit::DisplayId>,
-        display_bounds: Bounds<Pixels>,
-        selection: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        // Window and visible bar are the same size: a transparent margin around
-        // it exposes the system window's own border and shadow edge.
-        let bar = size(px(BAR_SIZE.0), px(BAR_SIZE.1));
-        let gap = px(8.);
-        let display_size = display_bounds.size;
-        let bottom = selection.origin.y + selection.size.height;
-        let right = selection.origin.x + selection.size.width;
-        let aligned_x = if right >= bar.width {
-            right - bar.width
-        } else {
-            selection.origin.x
-        }
-        .max(px(0.))
-        .min(display_size.width - bar.width);
-        // Prefer placing the bar outside the captured area: below or above
-        // first, then in free space beside a tall selection. It is safe to
-        // overlap when a selection covers the whole display, since the bar is
-        // excluded from the frames either way.
-        let (x, y) = if bottom + gap + bar.height <= display_size.height {
-            (aligned_x, bottom + gap)
-        } else if selection.origin.y >= bar.height + gap {
-            (aligned_x, selection.origin.y - gap - bar.height)
-        } else if right + gap + bar.width <= display_size.width {
-            (right + gap, (bottom - gap - bar.height).max(px(0.)))
-        } else if selection.origin.x >= bar.width + gap {
-            (
-                selection.origin.x - gap - bar.width,
-                (bottom - gap - bar.height).max(px(0.)),
-            )
-        } else {
-            (aligned_x, bottom - gap - bar.height)
-        };
-        let origin = display_bounds.origin + point(x, y);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, bar))),
-            titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::PopUp,
-            is_movable: true,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        let controller = cx.entity();
-        // Deferred for the same reason as `open_panel`.
-        cx.defer(move |cx| {
-            let view_controller = controller.clone();
-            // Plain window: `gpui_kit::open_window` would paint the theme
-            // background behind the bar's rounded corners.
-            let opened = open_popup(
-                Popup::control("recording bar"),
-                options,
-                cx,
-                |options, cx| {
-                    cx.open_window(options, |window, cx| {
-                        cx.new(|cx| RecordingBar::new(view_controller, window, cx))
-                    })
-                },
-            )
-            .map(AnyWindowHandle::from)
-            .inspect_err(|err| log::error!("failed to open recording bar: {err:#}"));
-            let Ok(handle) = opened else {
-                controller.update(cx, |this, cx| {
-                    if this
-                        .recording
-                        .as_ref()
-                        .is_some_and(|active| active.id == recording_id)
-                    {
-                        this.cancel_recording(cx);
-                        this.fail(
-                            t!("controller.record_start_failed", error = "recording bar")
-                                .to_string(),
-                            cx,
-                        );
-                    }
-                });
-                return;
-            };
-            let orphaned = controller.update(cx, |this, _| match this.recording.as_mut() {
-                Some(active) if active.id == recording_id => {
-                    active.bar = Some(handle);
-                    false
-                }
-                _ => true,
-            });
-            if orphaned {
-                handle
-                    .update(cx, |_, window, _| crate::overlay::close_window(window))
-                    .ok();
-            }
-        });
-    }
-
-    fn tick_recording(cx: &mut Context<Self>) {
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            loop {
-                cx.background_executor().timer(RECORDING_TICK).await;
-                let keep_ticking = this.update(cx, |this, cx| {
-                    let Some(active) = this.recording.as_ref() else {
-                        return false;
-                    };
-                    let Some(recorder) = active.recorder.as_ref() else {
-                        // Stop already requested; encoding task owns the session.
-                        return false;
-                    };
-                    if recorder.is_finished() {
-                        this.stop_recording(cx);
-                        return false;
-                    }
-                    cx.notify();
-                    true
-                });
-                if !matches!(keep_ticking, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// Throw the current recording away. Nothing is saved, added to history or
-    /// copied to the clipboard — the opposite of `stop_recording`.
-    ///
-    /// Esc and the bar's cancel button land here. A recorder that has not
-    /// produced its first frame yet is discarded by `spawn_recorder` once it
-    /// notices the session is gone; a running one is stopped on a worker
-    /// thread, since joining the sinks of a long GIF can take seconds.
-    pub fn cancel_recording(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.recording.as_mut() else {
-            return;
-        };
-        // The encoder already owns the file and is about to publish it; there
-        // is nothing left to cancel at that point.
-        if active.encoding {
-            return;
-        }
-        if let Some(start) = active.start.take() {
-            start.cancel();
-        }
-        if let Some(recorder) = active.recorder.take() {
-            let discard = std::thread::Builder::new()
-                .name("snapit-record-discard".into())
-                .spawn(move || {
-                    if let Err(err) = recorder.discard() {
-                        log::warn!("failed to discard recording: {err:#}");
-                    }
-                });
-            if let Err(err) = discard {
-                log::warn!("failed to start the discard thread: {err:#}");
-            }
-        }
-        self.release_recording_busy();
-        self.finish_recording_ui(cx);
-        log::info!("recording discarded");
-        self.resume_queued_capture(cx);
-    }
-
-    /// Pause/resume the running recorder. Frames captured while paused are
-    /// drained but never encoded, and the paused time is left out of the file.
-    pub fn toggle_recording_pause(&mut self, cx: &mut Context<Self>) {
-        let Some(recorder) = self
-            .recording
-            .as_mut()
-            .and_then(|active| active.recorder.as_ref())
-        else {
-            return;
-        };
-        recorder.set_paused(!recorder.is_paused());
-        cx.notify();
-    }
-
-    pub fn stop_recording(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.recording.as_mut() else {
-            return;
-        };
-        if active.recorder.is_none() {
-            if active.encoding {
-                return;
-            }
-            // Still waiting for the platform recorder: cancel the start. The
-            // task that owns the recorder discards it when it finds no session.
-            if let Some(start) = active.start.take() {
-                start.cancel();
-            }
-            self.release_recording_busy();
-            self.finish_recording_ui(cx);
-            self.resume_queued_capture(cx);
-            return;
-        }
-        let recorder = active.recorder.take().expect("checked above");
-        active.encoding = true;
-        let dest = active.dest.clone();
-        let part = active.part.clone();
-        let clicked = Instant::now();
-        self.busy = Some(Busy::Encoding);
-        cx.notify();
-
-        // Keep the recording bar open with an "encoding…" label. The GIF flush
-        // can take seconds; join it on a dedicated OS thread and poll so neither
-        // the GPUI main thread nor the async background pool is blocked. Do not
-        // open a modal save dialog afterwards (tray-only / no parent window
-        // hangs on macOS).
-        cx.spawn(async move |this, cx| {
-            let handle = match std::thread::Builder::new()
-                .name("snapit-gif-encode".into())
-                .spawn(move || recorder.stop())
-            {
-                Ok(handle) => handle,
-                Err(err) => {
-                    std::fs::remove_file(&part).ok();
-                    this.update(cx, |this, cx| {
-                        this.finish_recording_ui(cx);
-                        this.fail(
-                            t!("controller.record_stop_failed", error = err).to_string(),
-                            cx,
-                        );
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            // 4 ms, not 16: this timer is the only delay between the encoder
-            // finishing and the clipboard being filled.
-            while !handle.is_finished() {
-                cx.background_executor()
-                    .timer(Duration::from_millis(4))
-                    .await;
-            }
-            let summary = match handle.join() {
-                Ok(Ok(summary)) => summary,
-                Ok(Err(err)) => {
-                    std::fs::remove_file(&part).ok();
-                    this.update(cx, |this, cx| {
-                        this.finish_recording_ui(cx);
-                        this.fail(
-                            t!("controller.record_failed", error = format!("{err:#}")).to_string(),
-                            cx,
-                        );
-                    })
-                    .ok();
-                    return;
-                }
-                Err(_) => {
-                    std::fs::remove_file(&part).ok();
-                    this.update(cx, |this, cx| {
-                        this.finish_recording_ui(cx);
-                        this.fail(t!("controller.record_thread_crashed").to_string(), cx);
-                    })
-                    .ok();
-                    return;
-                }
-            };
-
-            let encoded = clicked.elapsed();
-            let source = summary.path.clone();
-            let format = summary.format;
-            let publishing = Instant::now();
-            let saved = cx
-                .background_spawn(async move {
-                    // The recorder wrote a `.part` file next to its final name,
-                    // so publishing it is a same-directory rename.
-                    let path = match move_file(&source, &dest) {
-                        Ok(()) => dest,
-                        Err(err) => {
-                            std::fs::remove_file(&source).ok();
-                            return Err(err);
-                        }
-                    };
-                    // Read finished animation bytes off the main thread; large
-                    // recordings would otherwise stall a frame while copying.
-                    let image = matches!(format, RecordFormat::Gif | RecordFormat::Apng)
-                        .then(|| std::fs::read(&path).ok())
-                        .flatten();
-                    Ok::<_, anyhow::Error>((path, image))
-                })
-                .await;
-            let published = publishing.elapsed();
-
-            let preview = summary.first_frame.clone();
-            this.update(cx, |this, cx| {
-                match saved {
-                    Ok((path, image)) => {
-                        // Fill the clipboard before the bar closes: a paste
-                        // right after completion must find this recording, not
-                        // whatever was copied last.
-                        let filling = Instant::now();
-                        let copied = match (summary.format, image) {
-                            (RecordFormat::Gif, Some(bytes)) => {
-                                cx.write_to_clipboard(ClipboardItem::new_image(
-                                    &Image::from_bytes(ImageFormat::Gif, bytes),
-                                ));
-                                Ok(clipboard::FileCopy::File)
-                            }
-                            (RecordFormat::Apng, Some(bytes)) => {
-                                cx.write_to_clipboard(ClipboardItem::new_image(
-                                    &Image::from_bytes(ImageFormat::Png, bytes),
-                                ));
-                                Ok(clipboard::FileCopy::File)
-                            }
-                            (RecordFormat::Gif | RecordFormat::Apng, None) => {
-                                Err(anyhow::anyhow!("cannot read {}", path.display()))
-                            }
-                            (RecordFormat::Mp4, _) => clipboard::copy_file_reference(&path, cx),
-                        };
-                        let clipboard_time = filling.elapsed();
-                        this.finish_recording_ui(cx);
-                        log::info!(
-                            target: "timing",
-                            "stop: encode {:.1} ms, publish+read {:.1} ms, clipboard {:.1} ms, UI closed {:.1} ms after the stop click",
-                            ms(encoded),
-                            ms(published),
-                            ms(clipboard_time),
-                            ms(clicked.elapsed())
-                        );
-                        this.inform(
-                            t!(
-                                "controller.record_saved",
-                                format = format_label(summary.format),
-                                path = path.display(),
-                                frames = summary.frames,
-                                seconds = format!("{:.1}", summary.duration.as_secs_f32())
-                            )
-                            .to_string(),
-                            cx,
-                        );
-                        match copied {
-                            Ok(clipboard::FileCopy::File) => this.inform(
-                                t!(
-                                    "controller.record_copied",
-                                    format = format_label(summary.format)
-                                )
-                                .to_string(),
-                                cx,
-                            ),
-                            Ok(clipboard::FileCopy::PathText) => this.inform(
-                                t!(
-                                    "controller.record_copied_path",
-                                    format = format_label(summary.format)
-                                )
-                                .to_string(),
-                                cx,
-                            ),
-                            Err(err) => this.fail(
-                                t!("controller.record_copy_failed", error = format!("{err:#}"))
-                                    .to_string(),
-                                cx,
-                            ),
-                        }
-                        // History copies the file and renders a thumbnail;
-                        // neither has to finish before the recording is
-                        // usable, so let it run after the bar is gone.
-                        if let Some(preview) = preview {
-                            let kind = entry_kind(summary.format);
-                            HistoryStore::global(cx)
-                                .update(cx, |history, cx| {
-                                    history.add_recording(path, kind, preview, 1.0, cx)
-                                })
-                                .detach();
-                        }
-                    }
-                    Err(err) => {
-                        this.finish_recording_ui(cx);
-                        this.fail(
-                            t!(
-                                "controller.record_save_failed",
-                                format = format_label(summary.format),
-                                error = format!("{err:#}")
-                            )
-                            .to_string(),
-                            cx,
-                        );
-                    }
-                }
-                this.resume_queued_capture(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Close the recording bar and clear encoding busy after stop finishes.
-    fn finish_recording_ui(&mut self, cx: &mut Context<Self>) {
-        // Esc / Enter / button clicks are dispatched *inside* the bar window's
-        // update stack. GPUI takes a window out of `App::windows` while it is
-        // being updated, so `handle.update(...)` on that same window returns
-        // "window not found" and `remove_window()` is silently lost — the bar
-        // then sits on screen forever showing its "Finishing…" fallback.
-        // Defer the removals until the stack has unwound. The handles belong to
-        // this closure, so a recording started in the meantime keeps its own
-        // windows.
-        self.restore_previous_app();
-        let windows = self
-            .recording
-            .take()
-            .map(|active| (active.bar, active.frame));
-        if let Some((bar, frame)) = windows {
-            let deferred_at = Instant::now();
-            cx.defer(move |cx| {
-                for handle in [bar, frame].into_iter().flatten() {
-                    let removing = Instant::now();
-                    handle
-                        .update(cx, |_, window, _| crate::overlay::close_window(window))
-                        .ok();
-                    log::info!(
-                        target: "timing",
-                        "teardown: remove_window {:.1} ms, ran {:.1} ms after the deferred close",
-                        ms(removing.elapsed()),
-                        ms(deferred_at.elapsed())
-                    );
-                }
-            });
-        }
-        if matches!(self.busy, Some(Busy::Encoding)) {
-            self.release_recording_busy();
-        }
-        self.retire_log_operation_after_update(cx);
-        cx.notify();
-    }
-
-    fn start_scroll(
-        &mut self,
-        (monitor_id, region, display_id, display_bounds, selection): (
-            u32,
-            snapit_capture::Region,
-            Option<gpui_kit::DisplayId>,
-            Bounds<Pixels>,
-            Bounds<Pixels>,
-        ),
-        scale: f32,
-        cx: &mut Context<Self>,
-    ) {
-        self.log_operation = Some(crate::logging::begin_scroll());
-        log::info!("scroll start: display={monitor_id} region={region:?} scale={scale}");
-        self.busy = Some(Busy::Capturing);
-        self.last_display_id = display_id;
-        let options = ScrollOptions::default().with_scale(scale);
-        let Some(overlay) = self.take_recording_overlay(display_id, cx) else {
-            self.busy = None;
-            self.fail(
-                t!(
-                    "controller.scroll_start_failed",
-                    error = "overlay window is gone"
-                )
-                .to_string(),
-                cx,
-            );
-            self.retire_log_operation();
-            return;
-        };
-        self.workflow_serial = self.workflow_serial.wrapping_add(1);
-        self.scroll_serial = self.scroll_serial.wrapping_add(1);
-        let scroll_id = self.scroll_serial;
-        let overlay_handle = overlay.window;
-        let overlay_view = overlay.view.clone();
-        self.scroll = Some(ActiveScroll {
-            id: scroll_id,
-            session: None,
-            start: Some(ScrollStart::default()),
-            bar: None,
-            saved_bar_bounds: None,
-            preview: None,
-            frame: Some(overlay),
-            display_id,
-            display_bounds,
-            selection,
-            scale,
-            snapshot: Arc::new(ScrollSnapshot::default()),
-            annotations: Layer::new(AppSettings::get(cx).annotations.clone()),
-            annotation_content_shift: 0,
-            annotation_reset_pending: false,
-            annotation_auto_resume: false,
-            auto_scroll_intent: None,
-            annotation_mode: None,
-            preview_visible: true,
-            finishing: false,
-            pending_finish: None,
-            last_warning: false,
-        });
-        self.sync_live_scroll_capture(cx);
-        self.open_scroll_bar(scroll_id, display_id, display_bounds, selection, None, cx);
-        self.open_scroll_preview(scroll_id, display_id, display_bounds, selection, cx);
-        let controller = cx.entity();
-        let entered = overlay_handle.update(cx, |_, window, cx| {
-            overlay_view.update(cx, |view, cx| view.enter_recording(selection, window, cx));
-            after_presented_frame(window, cx, move |_, cx| {
-                controller.update(cx, |this, cx| {
-                    if this
-                        .scroll
-                        .as_ref()
-                        .is_some_and(|active| active.id == scroll_id)
-                    {
-                        let start = this
-                            .scroll
-                            .as_ref()
-                            .and_then(|active| active.start.clone())
-                            .expect("current scroll capture has a start token");
-                        this.spawn_scroll(scroll_id, (monitor_id, region), options, start, cx);
-                    }
-                });
-            });
-        });
-        if entered.is_err() {
-            self.busy = None;
-            self.finish_scroll_ui(true, cx);
-            self.fail(
-                t!("controller.scroll_start_failed", error = "overlay").to_string(),
-                cx,
-            );
-            self.retire_log_operation();
-        }
-    }
-
-    fn spawn_scroll(
-        &mut self,
-        scroll_id: u64,
-        (monitor_id, region): (u32, snapit_capture::Region),
-        options: ScrollOptions,
-        start: ScrollStart,
-        cx: &mut Context<Self>,
-    ) {
-        cx.spawn(async move |this, cx| {
-            let session = cx
-                .background_spawn(async move {
-                    ScrollSession::start_with_cancel(monitor_id, region, options, start)
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                let Some(active) = this.scroll.as_mut() else {
-                    if let Ok(session) = session {
-                        discard_stale_scroll(session);
-                    }
-                    return;
-                };
-                if active.id != scroll_id {
-                    if let Ok(session) = session {
-                        discard_stale_scroll(session);
-                    }
-                    return;
-                }
-                this.busy = None;
-                match session {
-                    Ok(session) => {
-                        let snap = session.snapshot();
-                        active.start = None;
-                        active.snapshot = snap;
-                        active.session = Some(session);
-                        let pending_finish = active.pending_finish.take();
-                        cx.notify();
-                        Self::tick_scroll(scroll_id, cx);
-                        if let Some(action) = pending_finish {
-                            this.finish_scroll(action, cx);
-                        }
-                    }
-                    Err(err) => {
-                        this.finish_scroll_ui(true, cx);
-                        this.fail(
-                            t!("controller.scroll_start_failed", error = format!("{err:#}"))
-                                .to_string(),
-                            cx,
-                        );
-                        this.retire_log_operation();
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn tick_scroll(scroll_id: u64, cx: &mut Context<Self>) {
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            loop {
-                cx.background_executor().timer(SCROLL_TICK).await;
-                let keep_ticking = this.update(cx, |this, cx| {
-                    let (changed, warn_changed, warn_now, frame, snap) = {
-                        let Some(active) = this.scroll.as_mut() else {
-                            return false;
-                        };
-                        if active.id != scroll_id || active.finishing {
-                            return false;
-                        }
-                        let Some(session) = active.session.as_ref() else {
-                            return false;
-                        };
-                        let snap = session.snapshot();
-                        let warn_now = snap.warning.is_some();
-                        let changed = snap.preview_revision != active.snapshot.preview_revision
-                            || snap.status != active.snapshot.status
-                            || snap.warning != active.snapshot.warning
-                            || snap.auto_scrolling != active.snapshot.auto_scrolling
-                            || snap.direction != active.snapshot.direction
-                            || snap.auto_direction != active.snapshot.auto_direction
-                            || snap.paused != active.snapshot.paused
-                            || snap.height != active.snapshot.height
-                            || snap.frame_height != active.snapshot.frame_height
-                            || snap.preview_range != active.snapshot.preview_range
-                            || snap.content_shift != active.snapshot.content_shift
-                            || snap.viewport_origin_y != active.snapshot.viewport_origin_y
-                            || snap.pause_revision != active.snapshot.pause_revision
-                            || snap.pause_frame.is_some() != active.snapshot.pause_frame.is_some()
-                            || snap.started != active.snapshot.started;
-                        let warn_changed = warn_now != active.last_warning;
-                        active.last_warning = warn_now;
-                        if snap.auto_scrolling {
-                            active.auto_scroll_intent = Some(snap.auto_direction);
-                        } else if snap.status == ScrollStatus::ReachedEnd {
-                            active.auto_scroll_intent = None;
-                        }
-                        active.snapshot = snap.clone();
-                        if let Some(mode) = active.annotation_mode.as_mut()
-                            && snap.paused
-                            && snap.pause_frame.is_some()
-                        {
-                            mode.origin_y = snap.viewport_origin_y;
-                        }
-                        let frame = active.frame.clone();
-                        (changed, warn_changed, warn_now, frame, snap)
-                    };
-                    this.sync_scroll_annotation_content(&snap);
-                    if warn_changed && let Some(frame) = frame {
-                        let view = frame.view.clone();
-                        frame
-                            .window
-                            .update(cx, |_, _, cx| {
-                                view.update(cx, |view, cx| view.set_live_warning(warn_now, cx));
-                            })
-                            .ok();
-                    }
-                    if changed {
-                        cx.notify();
-                    }
-                    if snap.status == ScrollStatus::Failed {
-                        let error = snap
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "scroll capture failed".to_string());
-                        this.cancel_scroll(cx);
-                        this.fail(
-                            t!("controller.scroll_failed", error = error).to_string(),
-                            cx,
-                        );
-                        this.retire_log_operation();
-                        return false;
-                    }
-                    true
-                });
-                if !matches!(keep_ticking, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn open_scroll_bar(
-        &mut self,
-        scroll_id: u64,
-        display_id: Option<gpui_kit::DisplayId>,
-        display_bounds: Bounds<Pixels>,
-        selection: Bounds<Pixels>,
-        override_bounds: Option<Bounds<Pixels>>,
-        cx: &mut Context<Self>,
-    ) {
-        let mut bar = scroll_bar_bounds(display_bounds, selection);
-        if let Some(saved) = override_bounds {
-            let min_x = display_bounds.origin.x;
-            let max_x =
-                (display_bounds.origin.x + display_bounds.size.width - bar.size.width).max(min_x);
-            let min_y = display_bounds.origin.y;
-            let max_y = (display_bounds.origin.y + display_bounds.size.height
-                - px(crate::scroll_bar::SCROLL_BAR_EXPANDED_HEIGHT))
-            .max(min_y);
-            bar.origin = gpui_kit::point(
-                saved.origin.x.max(min_x).min(max_x),
-                saved.origin.y.max(min_y).min(max_y),
-            );
-        }
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bar)),
-            titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::PopUp,
-            is_movable: true,
-            is_resizable: false,
-            is_minimizable: false,
-            display_id,
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..Default::default()
-        };
-        let controller = cx.entity();
-        cx.defer(move |cx| {
-            let view_controller = controller.clone();
-            let opened = open_popup(Popup::control("scroll bar"), options, cx, |options, cx| {
-                cx.open_window(options, |window, cx| {
-                    cx.new(|cx| ScrollBar::new(view_controller, window, cx))
-                })
-            })
-            .map(AnyWindowHandle::from)
-            .inspect_err(|err| log::error!("failed to open scroll bar: {err:#}"));
-            let Ok(handle) = opened else {
-                controller.update(cx, |this, cx| {
-                    if this.scroll.as_ref().is_some_and(|a| a.id == scroll_id) {
-                        this.cancel_scroll(cx);
-                        this.fail(
-                            t!("controller.scroll_start_failed", error = "scroll bar").to_string(),
-                            cx,
-                        );
-                    }
-                });
-                return;
-            };
-            let orphaned = controller.update(cx, |this, _| match this.scroll.as_mut() {
-                Some(active) if active.id == scroll_id && active.annotation_mode.is_none() => {
-                    active.bar = Some(handle);
-                    false
-                }
-                _ => true,
-            });
-            if orphaned {
-                handle
-                    .update(cx, |_, window, _| crate::overlay::close_window(window))
-                    .ok();
-            }
-        });
-    }
-
-    fn open_scroll_preview(
-        &mut self,
-        scroll_id: u64,
-        display_id: Option<gpui_kit::DisplayId>,
-        display_bounds: Bounds<Pixels>,
-        selection: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        let controller = cx.entity();
-        cx.defer(move |cx| {
-            let (bar_handle, saved_bar_bounds) = {
-                let this = controller.read(cx);
-                let Some(active) = this
-                    .scroll
-                    .as_ref()
-                    .filter(|active| active.id == scroll_id && active.preview_visible)
-                else {
-                    return;
-                };
-                (active.bar, active.saved_bar_bounds)
-            };
-            let live_bar_bounds = bar_handle
-                .and_then(|handle| handle.update(cx, |_, window, _| window.bounds()).ok());
-            let bar_bounds = live_bar_bounds
-                .or(saved_bar_bounds)
-                .unwrap_or_else(|| scroll_bar_bounds(display_bounds, selection));
-            let bounds = scroll_preview_bounds(display_bounds, selection, bar_bounds);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
-                focus: false,
-                show: true,
-                kind: WindowKind::PopUp,
-                is_movable: true,
-                is_resizable: false,
-                is_minimizable: false,
-                display_id,
-                window_background: WindowBackgroundAppearance::Transparent,
-                ..Default::default()
-            };
-            let view_controller = controller.clone();
-            let opened = open_popup(
-                Popup::control("scroll preview"),
-                options,
-                cx,
-                |options, cx| {
-                    cx.open_window(options, |window, cx| {
-                        cx.new(|cx| ScrollPreview::new(view_controller, window, cx))
-                    })
-                },
-            )
-            .map(AnyWindowHandle::from)
-            .inspect_err(|err| log::error!("failed to open scroll preview: {err:#}"));
-            let Ok(handle) = opened else {
-                return;
-            };
-            let orphaned = controller.update(cx, |this, _| match this.scroll.as_mut() {
-                Some(active) if active.id == scroll_id && active.preview_visible => {
-                    active.preview = Some(handle);
-                    false
-                }
-                _ => true,
-            });
-            if orphaned {
-                handle
-                    .update(cx, |_, window, _| crate::overlay::close_window(window))
-                    .ok();
-            }
-        });
-    }
-
-    pub fn toggle_scroll_auto(&mut self, cx: &mut Context<Self>) {
-        if self.is_scroll_annotating() {
-            return;
-        }
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        let Some(session) = active.session.as_ref() else {
-            return;
-        };
-        let next = !active.snapshot.auto_scrolling;
-        match session.set_auto_scroll(next) {
-            Ok(()) => {
-                active.auto_scroll_intent = next.then_some(active.snapshot.auto_direction);
-                active.snapshot = session.snapshot();
-                cx.notify();
-            }
-            Err(AutoScrollError::NeedsAccessibility) => {
-                log::warn!("auto-scroll requested without accessibility permission");
-                permissions::request(Permission::Accessibility);
-                self.open_panel(Panel::Permissions, cx);
-                self.inform(t!("scroll.accessibility_needed").to_string(), cx);
-            }
-            Err(err) => {
-                self.fail(format!("{err}"), cx);
-            }
-        }
-    }
-
-    pub fn set_scroll_auto_direction(
-        &mut self,
-        direction: ScrollDirection,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(active) = self.scroll.as_mut()
-            && let Some(mode) = active.annotation_mode.as_mut()
-        {
-            mode.resume_auto = true;
-            mode.direction = direction;
-            self.leave_scroll_annotation(true, true, cx);
-            return;
-        }
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        let Some(session) = active.session.as_ref() else {
-            return;
-        };
-        let enabled =
-            !active.snapshot.auto_scrolling || active.snapshot.auto_direction != direction;
-        match session.set_auto_scroll_direction(enabled, direction) {
-            Ok(()) => {
-                active.auto_scroll_intent = enabled.then_some(direction);
-                active.snapshot = session.snapshot();
-                cx.notify();
-            }
-            Err(AutoScrollError::NeedsAccessibility) => {
-                log::warn!("auto-scroll requested without accessibility permission");
-                permissions::request(Permission::Accessibility);
-                self.open_panel(Panel::Permissions, cx);
-                self.inform(t!("scroll.accessibility_needed").to_string(), cx);
-            }
-            Err(err) => {
-                self.fail(format!("{err}"), cx);
-            }
-        }
-    }
-
-    pub fn scroll_bar_local_origin(&self) -> Option<gpui_kit::Point<Pixels>> {
-        let active = self.scroll.as_ref()?;
-        let bounds = active
-            .saved_bar_bounds
-            .unwrap_or_else(|| scroll_bar_bounds(active.display_bounds, active.selection));
-        Some(bounds.origin - active.display_bounds.origin)
-    }
-
-    pub fn set_scroll_bar_local_origin(&mut self, local: gpui_kit::Point<Pixels>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.saved_bar_bounds = Some(Bounds::new(
-            active.display_bounds.origin + local,
-            gpui_kit::size(
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
-            ),
-        ));
-    }
-
-    pub fn toggle_scroll_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.preview_visible = !active.preview_visible;
-        if active.preview_visible {
-            let id = active.id;
-            let display_id = active.display_id;
-            let display_bounds = active.display_bounds;
-            let selection = active.selection;
-            if active.preview.is_none() {
-                self.open_scroll_preview(id, display_id, display_bounds, selection, cx);
-            }
-        } else if let Some(handle) = active.preview.take() {
-            cx.defer(move |cx| {
-                handle
-                    .update(cx, |_, window, _| crate::overlay::close_window(window))
-                    .ok();
-            });
-        }
-        cx.notify();
-    }
-
-    pub fn reset_scroll(&mut self, cx: &mut Context<Self>) {
-        self.leave_scroll_annotation(false, true, cx);
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if let Some(session) = active.session.as_ref() {
-            session.reset();
-            active.annotations.clear();
-            active.annotation_content_shift = 0;
-            active.annotation_reset_pending = true;
-            active.annotation_auto_resume = false;
-            active.auto_scroll_intent = None;
-            active.snapshot = session.snapshot();
-            cx.notify();
-        }
-    }
-
-    pub fn cancel_scroll(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if active.finishing {
-            return;
-        }
-        if let Some(start) = active.start.take() {
-            start.cancel();
-        }
-        if let Some(session) = active.session.take() {
-            discard_stale_scroll(session);
-        }
-        self.busy = None;
-        self.finish_scroll_ui(true, cx);
-        log::info!("scroll capture discarded");
-        self.retire_log_operation();
-        self.resume_queued_capture(cx);
-    }
-
-    pub fn finish_scroll(&mut self, action: ScrollFinishAction, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if active.finishing {
-            return;
-        }
-        self.leave_scroll_annotation(false, false, cx);
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        if active.session.is_none() {
-            if active.start.is_some() {
-                active.pending_finish = Some(action);
-                cx.notify();
-            } else {
-                self.cancel_scroll(cx);
-            }
-            return;
-        }
-        let needs_watermark = matches!(
-            action,
-            ScrollFinishAction::Copy | ScrollFinishAction::Save | ScrollFinishAction::Pin
-        );
-        let watermark = if needs_watermark {
-            let watermark_config = AppSettings::get(cx).watermark.clone();
-            if watermark_config.target_enabled(WatermarkTarget::Screenshot) {
-                let resolved = watermark_config
-                    .preset(WatermarkTarget::Screenshot)
-                    .ok_or_else(|| anyhow::anyhow!("watermark template is unavailable"))
-                    .and_then(|preset| {
-                        crate::export::watermark_spec(preset, AppSettings::watermark_dir(cx))
-                    });
-                match resolved {
-                    Ok(spec) => spec,
-                    Err(err) => {
-                        if let Some(session) = active.session.take() {
-                            discard_stale_scroll(session);
-                        }
-                        self.finish_scroll_ui(true, cx);
-                        self.fail(
-                            t!("controller.watermark_failed", error = format!("{err:#}"))
-                                .to_string(),
-                            cx,
-                        );
-                        self.retire_log_operation();
-                        self.resume_queued_capture(cx);
-                        return;
-                    }
-                }
-            } else {
-                WatermarkSpec::default()
-            }
-        } else {
-            WatermarkSpec::default()
-        };
-        let session = active.session.take().expect("checked above");
-        let mut annotations = active.annotations.clone();
-        let mut annotation_content_shift = active.annotation_content_shift;
-        let mut annotation_reset_pending = active.annotation_reset_pending;
-        let scale = active.scale;
-        let display_id = active.display_id;
-        active.finishing = true;
-        self.busy = Some(Busy::Encoding);
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let handle = std::thread::Builder::new()
-                .name("snapit-scroll-finish".into())
-                .spawn(move || {
-                    session.finish().map(|result| {
-                        result.map(|(image, content_shift)| {
-                            Self::sync_scroll_annotation_shapes(
-                                &mut annotations,
-                                &mut annotation_content_shift,
-                                &mut annotation_reset_pending,
-                                scale,
-                                content_shift,
-                            );
-                            annotations.commit();
-                            (image, Arc::new(annotations.committed().to_vec()))
-                        })
-                    })
-                });
-            let image = match handle {
-                Ok(handle) => {
-                    while !handle.is_finished() {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(4))
-                            .await;
-                    }
-                    match handle.join() {
-                        Ok(res) => res,
-                        Err(_) => Err(anyhow::anyhow!("scroll finish thread crashed")),
-                    }
-                }
-                Err(err) => Err(err.into()),
-            };
-            this.update(cx, |this, cx| {
-                let restore_app = !matches!(&image, Ok(Some(_)))
-                    || matches!(action, ScrollFinishAction::Copy | ScrollFinishAction::Pin);
-                this.finish_scroll_ui(restore_app, cx);
-                let hands_off_export = matches!(&image, Ok(Some(_)))
-                    && matches!(action, ScrollFinishAction::Copy | ScrollFinishAction::Save);
-                match image {
-                    Ok(Some((image, shapes))) => {
-                        if action == ScrollFinishAction::Edit {
-                            this.open_image_editor(
-                                ImageSource::from(image),
-                                None,
-                                scale,
-                                display_id,
-                                shapes,
-                                false,
-                                cx,
-                            );
-                        } else {
-                            let captured =
-                                Captured::new(image, None, scale, Some(shapes), watermark);
-                            match action {
-                                ScrollFinishAction::Copy => {
-                                    this.remember_and_copy(captured, cx);
-                                }
-                                ScrollFinishAction::Save => {
-                                    this.remember(&captured, cx);
-                                    this.save_image(captured, cx);
-                                }
-                                ScrollFinishAction::Pin => {
-                                    this.remember(&captured, cx);
-                                    this.open_pin_async(captured, None, cx);
-                                }
-                                ScrollFinishAction::Recognize => this.recognize(captured, cx),
-                                ScrollFinishAction::Edit => unreachable!(),
-                            }
-                        }
-                    }
-                    Ok(None) => {
-                        this.fail(t!("controller.scroll_empty").to_string(), cx);
-                    }
-                    Err(err) => {
-                        this.fail(
-                            t!("controller.scroll_failed", error = format!("{err:#}")).to_string(),
-                            cx,
-                        );
-                    }
-                }
-                if !hands_off_export {
-                    this.retire_log_operation();
-                }
-                this.resume_queued_capture(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn finish_scroll_ui(&mut self, restore_app: bool, cx: &mut Context<Self>) {
-        self.leave_scroll_annotation(false, false, cx);
-        if restore_app {
-            self.restore_previous_app();
-        } else {
-            self.pending_restore_app = None;
-        }
-        let windows = self
-            .scroll
-            .take()
-            .map(|active| (active.bar, active.preview, active.frame.map(|f| f.window)));
-        self.sync_live_scroll_capture(cx);
-        if let Some((bar, preview, frame)) = windows {
-            cx.defer(move |cx| {
-                for handle in [bar, preview, frame].into_iter().flatten() {
-                    handle
-                        .update(cx, |_, window, _| crate::overlay::close_window(window))
-                        .ok();
-                }
-            });
-        }
-        if matches!(self.busy, Some(Busy::Encoding)) && self.busy_owner.is_none() {
-            self.busy = None;
-        }
-        cx.notify();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn open_image_editor(
-        &mut self,
-        image: ImageSource,
-        hdr: Option<Arc<HdrImage>>,
-        scale: f32,
-        display_id: Option<gpui_kit::DisplayId>,
-        shapes: Arc<Vec<Shape>>,
-        initial_crop_mode: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_image_editor_inner(
-            image,
-            hdr,
-            scale,
-            display_id,
-            shapes,
-            initial_crop_mode,
-            false,
-            cx,
-        );
-    }
-
-    pub(crate) fn open_image_editor_from_history(
-        &mut self,
-        image: ImageSource,
-        scale: f32,
-        display_id: Option<gpui_kit::DisplayId>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_image_editor_inner(
-            image,
-            None,
-            scale,
-            display_id,
-            Arc::new(Vec::new()),
-            true,
-            true,
-            cx,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn open_image_editor_inner(
-        &mut self,
-        image: ImageSource,
-        hdr: Option<Arc<HdrImage>>,
-        scale: f32,
-        display_id: Option<gpui_kit::DisplayId>,
-        shapes: Arc<Vec<Shape>>,
-        initial_crop_mode: bool,
-        already_recorded: bool,
-        cx: &mut Context<Self>,
-    ) {
-        // The editor does not read the controller while it is constructed, so
-        // open it synchronously and handle failure before this update returns.
-        // Deferring used to silently lose the image after teardown.
-        self.pending_restore_app = None;
-        match crate::image_editor::open(
-            image,
-            hdr,
-            scale,
-            display_id,
-            shapes,
-            initial_crop_mode,
-            already_recorded,
-            cx,
-        ) {
-            Ok(handle) => {
-                self.image_editors.push(handle);
-                self.sync_dock_visible(cx);
-                #[cfg(target_os = "macos")]
-                crate::overlay::activate_app_single_window();
-                #[cfg(not(target_os = "macos"))]
-                cx.activate(true);
-            }
-            Err(err) => {
-                log::error!("failed to open scroll editor: {err:#}");
-                self.fail(
-                    t!(
-                        "controller.scroll_failed",
-                        error = format!("editor: {err:#}")
-                    )
-                    .to_string(),
-                    cx,
-                );
-            }
-        }
     }
 
     pub fn open_watermark_editor(
@@ -3928,7 +1606,7 @@ impl Controller {
         });
     }
 
-    /// macOS: the Dock icon is visible only while a panel or editor window is open.
+    /// macOS: the Dock icon is visible only while a panel or the watermark designer is open.
     fn sync_dock_visible(&self, cx: &mut App) {
         let open = cx.windows();
         let any_panel = self.panels.iter().any(|slot| {
@@ -3937,15 +1615,11 @@ impl Controller {
                     .any(|window| window.window_id() == handle.window_id())
             })
         });
-        let any_editor = self.image_editors.iter().any(|handle| {
-            open.iter()
-                .any(|window| window.window_id() == handle.window_id())
-        });
         let has_watermark_editor = self.watermark_editor.is_some_and(|handle| {
             open.iter()
                 .any(|window| window.window_id() == handle.window_id())
         });
-        appearance::set_dock_visible(any_panel || any_editor || has_watermark_editor, cx);
+        appearance::set_dock_visible(any_panel || has_watermark_editor, cx);
     }
 
     /// Retitle open panels after the UI language changes.
@@ -3957,12 +1631,6 @@ impl Controller {
             let title = panel_title(panel);
             handle
                 .update(cx, |_, window, _| window.set_window_title(&title))
-                .ok();
-        }
-        let editor_title = t!("image_editor.title").to_string();
-        for handle in &self.image_editors {
-            handle
-                .update(cx, |_, window, _| window.set_window_title(&editor_title))
                 .ok();
         }
         if let Some(handle) = self.watermark_editor {
@@ -4089,6 +1757,19 @@ impl Controller {
         });
     }
 
+    // A panel may still be handling the initiating event. Defer until GPUI
+    // returns its window to the app, and never activate it to show feedback.
+    fn notify_panel(&self, panel: Panel, text: String, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt as _;
+        if let Some(handle) = self.panels[panel as usize].handle {
+            cx.defer(move |cx| {
+                handle
+                    .update(cx, |_, window, cx| window.push_notification(text, cx))
+                    .ok();
+            });
+        }
+    }
+
     pub(crate) fn inform(&mut self, text: String, cx: &mut Context<Self>) {
         log::info!("{text}");
         cx.notify();
@@ -4096,6 +1777,19 @@ impl Controller {
 
     pub(crate) fn fail(&mut self, text: String, cx: &mut Context<Self>) {
         log::error!("{text}");
+        if let Some(active) = &self.selection {
+            for overlay in &active.overlays {
+                let view = overlay.view.clone();
+                let message = text.clone();
+                cx.defer(move |cx| view.update(cx, |view, cx| view.show_toast(message, cx)));
+            }
+        } else if let Some(window) = cx.active_window()
+            && let Some(panel) = Panel::ALL
+                .into_iter()
+                .find(|p| self.panels[*p as usize].handle == Some(window))
+        {
+            self.notify_panel(panel, text, cx);
+        }
         // Never chain a queued follow-up action onto a failed capture.
         self.queued_capture = None;
         cx.notify();
@@ -4336,23 +2030,15 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
     }
     let mut source =
         std::fs::File::open(from).with_context(|| format!("failed to open {}", from.display()))?;
-    let mut destination = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(to)
-        .with_context(|| format!("failed to create {}", to.display()))?;
-    let copied = (|| {
+    if !crate::managed_file::create(to, |mut destination| {
         std::io::copy(&mut source, &mut destination)
             .with_context(|| format!("failed to write {}", to.display()))?;
         destination
             .sync_all()
             .with_context(|| format!("failed to flush {}", to.display()))?;
-        Ok::<_, anyhow::Error>(())
-    })();
-    drop(destination);
-    if let Err(err) = copied {
-        let _ = std::fs::remove_file(to);
-        return Err(err);
+        Ok(())
+    })? {
+        bail!("refusing to overwrite existing recording {}", to.display());
     }
     std::fs::remove_file(from).with_context(|| format!("failed to remove {}", from.display()))?;
     Ok(())
@@ -4624,17 +2310,18 @@ mod tests {
 
     fn test_recording(encoding: bool) -> ActiveRecording {
         ActiveRecording {
-            id: 1,
-            recorder: None,
-            start: None,
+            id: OperationToken(1),
+            phase: if encoding {
+                RecordingPhase::Encoding
+            } else {
+                RecordingPhase::Starting(RecorderStart::default())
+            },
             bar: None,
             frame: None,
-            started: true,
             format: RecordFormat::Mp4,
             dest: PathBuf::from("SnapIt.mp4"),
             part: PathBuf::from("SnapIt.mp4.part"),
             kept_windows: Vec::new(),
-            encoding,
         }
     }
 
@@ -4681,6 +2368,45 @@ mod tests {
     }
 
     #[test]
+    fn path_fallback_does_not_claim_that_image_pixels_were_copied() {
+        let message = CopyOutcome::File(clipboard::FileCopy::PathText).message(30, 40);
+        assert_eq!(message, t!("history.copied_path").to_string());
+        assert_ne!(message, CopyOutcome::Image.message(30, 40));
+    }
+
+    #[test]
+    fn only_durable_exports_require_the_selected_watermark() {
+        for command in [
+            SessionCommand::Copy,
+            SessionCommand::Save,
+            SessionCommand::Pin,
+        ] {
+            let action = StillAction::from_command(command).unwrap();
+            assert_eq!(
+                action.watermark(),
+                WatermarkUse::Export(WatermarkTarget::Screenshot)
+            );
+        }
+        assert_eq!(
+            StillAction::from_command(SessionCommand::Recognize)
+                .unwrap()
+                .watermark(),
+            WatermarkUse::History
+        );
+    }
+
+    #[test]
+    fn newer_copy_suppresses_ocr_clipboard_but_preserves_the_result() {
+        let mut controller = Controller::default();
+        let ocr = controller.begin_ocr_attempt();
+        let automatic = controller.next_copy_serial();
+        let manual = controller.next_copy_serial();
+        assert!(controller.accept_ocr_result(ocr));
+        assert!(!controller.copy_is_current(automatic));
+        assert!(controller.copy_is_current(manual));
+    }
+
+    #[test]
     fn stale_copy_cannot_replace_or_delete_the_current_backing_file() {
         let dir = temp_dir("copy-owner");
         let old_path = dir.join("snapit-copy-old.png");
@@ -4719,7 +2445,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_history_clipboard_clears_managed_temp_without_tracking_history_file() {
+    fn explicit_history_file_copy_releases_previous_managed_temp() {
         let dir = temp_dir("shared-copy-owner");
         let temp_path = dir.join("snapit-copy-temp.png");
         let history_path = dir.join("history.png");
@@ -4745,6 +2471,34 @@ mod tests {
         assert!(!temp_path.exists());
         assert_eq!(std::fs::read(&history_path).unwrap(), b"history");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dropped_copy_removes_only_the_unpublished_file() {
+        let dir = temp_dir("pending-copy");
+        let path = dir.join("copy.png");
+        std::fs::write(&path, b"copy").unwrap();
+        drop(ClipboardPayload::ManagedFile(PendingFile::new(
+            path.clone(),
+        )));
+        assert!(!path.exists());
+        std::fs::write(&path, b"copy").unwrap();
+        let published = PendingFile::new(path).keep();
+        assert_eq!(std::fs::read(&published).unwrap(), b"copy");
+        std::fs::remove_file(published).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn pending_copy_requires_both_the_original_clipboard_and_the_latest_request() {
+        let serial = OperationToken(1);
+        let pending = PendingCopy {
+            serial,
+            revision: Some(5),
+        };
+        assert!(pending.current(serial, Some(5)));
+        assert!(!pending.current(serial, Some(6)));
+        assert!(!pending.current(OperationToken(2), Some(5)));
     }
 
     #[test]

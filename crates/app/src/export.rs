@@ -4,16 +4,67 @@ use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use snapit_capture::{
     HdrImage, ImageSource, ImageWatermark, RgbaImage, TextWatermark, WatermarkElement,
-    WatermarkElementKind, WatermarkPlacement, WatermarkSpec, load_watermark_image,
+    WatermarkElementKind, WatermarkSpec, load_watermark_image,
 };
-use snapit_store::{
-    WatermarkKind as ConfigKind, WatermarkPlacement as ConfigPlacement, WatermarkPreset,
-};
+use snapit_store::{WatermarkConfig, WatermarkTarget};
+use snapit_store::{WatermarkKind as ConfigKind, WatermarkPreset};
 
 use crate::annotate::{Shape, bake, bake_hdr};
+
+/// Explicit exports must keep the requested watermark. An automatic history
+/// entry must not prevent OCR when an asset is missing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WatermarkUse {
+    Export(WatermarkTarget),
+    History,
+    Skip,
+}
+
+impl WatermarkUse {
+    pub(crate) fn resolve(self, cx: &gpui_kit::App) -> Result<WatermarkSpec> {
+        use crate::settings::AppSettings;
+        self.resolve_config(
+            &AppSettings::get(cx).watermark,
+            AppSettings::watermark_dir(cx),
+        )
+    }
+
+    fn resolve_config(self, config: &WatermarkConfig, dir: &Path) -> Result<WatermarkSpec> {
+        let target = match self {
+            Self::Skip => {
+                log::info!("watermark: no rendered output requested");
+                return Ok(WatermarkSpec::default());
+            }
+            Self::History => WatermarkTarget::Screenshot,
+            Self::Export(target) => target,
+        };
+        let Some(id) = config.selected_template_id(target) else {
+            log::info!("watermark: disabled for {target:?}");
+            return Ok(WatermarkSpec::default());
+        };
+        let resolved = config
+            .preset(target)
+            .context("watermark template is unavailable")
+            .and_then(|preset| watermark_spec(preset, dir));
+        match resolved {
+            Ok(spec) => {
+                log::info!("watermark: {self:?} using template {id}");
+                Ok(spec)
+            }
+            Err(err) if self == Self::History => {
+                log::warn!("watermark: skipping unavailable history template {id}: {err:#}");
+                Ok(WatermarkSpec::default())
+            }
+            Err(err) => {
+                log::warn!("watermark: cannot export with template {id}: {err:#}");
+                Err(err)
+            }
+        }
+    }
+}
 
 pub fn expand_watermark_variables_at(
     template: &str,
@@ -84,17 +135,7 @@ pub fn watermark_spec(config: &WatermarkPreset, image_dir: &Path) -> Result<Wate
     }
     Ok(WatermarkSpec {
         elements,
-        placement: match config.placement {
-            ConfigPlacement::TopLeft => WatermarkPlacement::TopLeft,
-            ConfigPlacement::TopCenter => WatermarkPlacement::TopCenter,
-            ConfigPlacement::TopRight => WatermarkPlacement::TopRight,
-            ConfigPlacement::MiddleLeft => WatermarkPlacement::MiddleLeft,
-            ConfigPlacement::Center => WatermarkPlacement::Center,
-            ConfigPlacement::MiddleRight => WatermarkPlacement::MiddleRight,
-            ConfigPlacement::BottomLeft => WatermarkPlacement::BottomLeft,
-            ConfigPlacement::BottomCenter => WatermarkPlacement::BottomCenter,
-            ConfigPlacement::BottomRight => WatermarkPlacement::BottomRight,
-        },
+        placement: config.placement,
         margin_x: config.margin_x,
         margin_y: config.margin_y,
         rotation_degrees: config.rotation_degrees,
@@ -179,14 +220,6 @@ impl ExportComposition {
             .as_ref()
             .map(|image| (image.width(), image.height()))
             .unwrap_or_else(|| self.clean_sdr.dimensions())
-    }
-
-    pub(crate) fn hdr_source(&self) -> Option<&Arc<HdrImage>> {
-        self.hdr_source.as_ref()
-    }
-
-    pub(crate) fn shapes(&self) -> &Arc<Vec<Shape>> {
-        &self.shapes
     }
 
     pub fn result(&self) -> std::result::Result<Arc<ExportResult>, String> {
@@ -328,7 +361,11 @@ impl ExportComposition {
         self.frozen_png.is_none() && self.hdr_source.is_none() && self.clean_sdr.is_disk()
     }
 
-    pub fn write_clipboard_png(&self, dir: &Path) -> std::result::Result<PathBuf, String> {
+    pub fn write_clipboard_png(
+        &self,
+        dir: &Path,
+        history: Option<&Path>,
+    ) -> std::result::Result<PathBuf, String> {
         std::fs::create_dir_all(dir).map_err(|error| format!("{error:#}"))?;
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -339,20 +376,27 @@ impl ExportComposition {
                 "snapit-copy-{}-{nonce}-{attempt}.png",
                 std::process::id()
             ));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
+            // A separate directory entry survives history eviction without re-encoding.
+            if let Some(source) = history {
+                match std::fs::hard_link(source, &path) {
+                    Ok(()) => {
+                        log::info!("copy: linked history PNG into clipboard directory");
+                        return Ok(path);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => {
+                        log::warn!("copy: history link failed, encoding clipboard PNG: {err}")
+                    }
+                }
+            }
+            if crate::managed_file::create(&path, |file| {
+                drop(file);
+                self.write_png(&path).map_err(anyhow::Error::msg)
+            })
+            .map_err(|error| format!("{error:#}"))?
             {
-                Ok(file) => drop(file),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(format!("{error:#}")),
+                return Ok(path);
             }
-            if let Err(error) = self.write_png(&path) {
-                let _ = std::fs::remove_file(&path);
-                return Err(error);
-            }
-            return Ok(path);
         }
         Err("failed to reserve a clipboard image file".to_string())
     }
@@ -443,6 +487,32 @@ impl HdrExport {
 mod tests {
     use super::*;
     use snapit_capture::{WatermarkPlacement, f32_to_f16_bits};
+
+    #[test]
+    fn only_automatic_history_can_skip_an_unavailable_template() {
+        let mut config = WatermarkConfig::default();
+        config.screenshots_template = Some("missing".into());
+        let dir = Path::new(".");
+        assert!(
+            WatermarkUse::Export(WatermarkTarget::Screenshot)
+                .resolve_config(&config, dir)
+                .is_err()
+        );
+        assert!(
+            WatermarkUse::History
+                .resolve_config(&config, dir)
+                .unwrap()
+                .elements
+                .is_empty()
+        );
+        assert!(
+            WatermarkUse::Skip
+                .resolve_config(&config, dir)
+                .unwrap()
+                .elements
+                .is_empty()
+        );
+    }
 
     fn hdr_sample(width: u32, height: u32, value: f32) -> HdrImage {
         let mut raw = Vec::with_capacity(width as usize * height as usize * 6);
@@ -729,10 +799,18 @@ mod tests {
                 .unwrap_or_default()
                 .as_nanos()
         ));
-        let path = composition.write_clipboard_png(&dir).unwrap();
+        let path = composition.write_clipboard_png(&dir, None).unwrap();
         assert!(path.exists());
         assert_eq!(&std::fs::read(&path).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
-        std::fs::remove_file(path).unwrap();
+        let linked = composition.write_clipboard_png(&dir, Some(&path)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let fallback = composition.write_clipboard_png(&dir, Some(&path)).unwrap();
+        assert_eq!(
+            std::fs::read(&linked).unwrap(),
+            std::fs::read(&fallback).unwrap()
+        );
+        std::fs::remove_file(linked).unwrap();
+        std::fs::remove_file(fallback).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 

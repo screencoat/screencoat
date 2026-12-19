@@ -1,22 +1,168 @@
-//! Clipboard helpers shared by the history panel and finished recordings.
+//! Clipboard helpers shared by screenshots, history and finished recordings.
 
 use std::path::Path;
 
-use gpui_kit::{App, ClipboardItem, Image, ImageFormat};
+use gpui_kit::App;
+#[cfg(not(windows))]
+use gpui_kit::{ClipboardItem, Image, ImageFormat};
 
-/// Load an on-disk PNG / GIF off the UI thread before publishing it.
-pub(crate) fn read_image_file(path: &Path, format: ImageFormat) -> anyhow::Result<Image> {
-    Ok(Image::from_bytes(format, std::fs::read(path)?))
+#[cfg(windows)]
+mod win;
+
+pub(crate) fn revision() -> Option<i64> {
+    #[cfg(windows)]
+    {
+        let n = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        (n != 0).then_some(i64::from(n))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{
+            msg_send,
+            runtime::{AnyClass, AnyObject},
+        };
+        let class = AnyClass::get(c"NSPasteboard")?;
+        let board: *mut AnyObject = unsafe { msg_send![class, generalPasteboard] };
+        if board.is_null() {
+            return None;
+        }
+        let count: isize = unsafe { msg_send![board, changeCount] };
+        Some(count as i64)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    None
+}
+
+fn ensure_current(expected: Option<i64>) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        expected.is_none() || expected == revision(),
+        "clipboard changed during copy"
+    );
+    Ok(())
+}
+
+pub(crate) fn write_text(text: &str, expected: Option<i64>, _cx: &App) -> anyhow::Result<()> {
+    #[cfg(not(windows))]
+    ensure_current(expected)?;
+    #[cfg(windows)]
+    {
+        win::copy_text(std::ffi::OsStr::new(text), expected)
+    }
+    #[cfg(not(windows))]
+    {
+        _cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        Ok(())
+    }
+}
+
+pub(crate) enum ClipboardImage {
+    #[cfg(not(windows))]
+    Encoded(Image),
+    #[cfg(windows)]
+    Gif {
+        bytes: Vec<u8>,
+        preview: Option<Vec<u8>>,
+    },
+    #[cfg(windows)]
+    Png {
+        png: std::sync::Arc<Vec<u8>>,
+        dib: Option<Vec<u8>>,
+    },
+}
+
+impl ClipboardImage {
+    pub(crate) fn screenshot(
+        png: std::sync::Arc<Vec<u8>>,
+        composition: &crate::export::ExportComposition,
+    ) -> Self {
+        #[cfg(windows)]
+        {
+            let dib = composition
+                .sdr_preview()
+                .and_then(|image| win::dib(&image).map_err(|e| e.to_string()));
+            Self::Png {
+                png,
+                dib: bitmap_or_warn(dib),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = composition;
+            Self::Encoded(Image::from_bytes(
+                ImageFormat::Png,
+                std::sync::Arc::unwrap_or_clone(png),
+            ))
+        }
+    }
+
+    pub(crate) fn write(self, expected: Option<i64>, _cx: &App) -> anyhow::Result<()> {
+        #[cfg(not(windows))]
+        ensure_current(expected)?;
+        match self {
+            #[cfg(not(windows))]
+            Self::Encoded(image) => {
+                _cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                Ok(())
+            }
+            #[cfg(windows)]
+            Self::Png { png, dib } => win::write_screenshot(&png, dib.as_deref(), expected),
+            #[cfg(windows)]
+            Self::Gif { bytes, preview } => win::write_gif(&bytes, preview.as_deref(), expected),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn bitmap_or_warn<E: std::fmt::Display>(result: Result<Vec<u8>, E>) -> Option<Vec<u8>> {
+    result
+        .map_err(|error| log::warn!("clipboard: PNG only, bitmap unavailable: {error}"))
+        .ok()
+}
+
+/// Prepare history images on the worker. Keep animations in their original format.
+pub(crate) fn read_image_file(
+    path: &Path,
+    kind: snapit_store::EntryKind,
+) -> anyhow::Result<ClipboardImage> {
+    use snapit_store::EntryKind;
+    let bytes = std::fs::read(path)?;
+    #[cfg(windows)]
+    match kind {
+        EntryKind::Png | EntryKind::Apng => {
+            let dib = (kind == EntryKind::Png)
+                .then(|| bitmap_or_warn(win::history_dib(&bytes)))
+                .flatten();
+            Ok(ClipboardImage::Png {
+                png: std::sync::Arc::new(bytes),
+                dib,
+            })
+        }
+        EntryKind::Gif => {
+            // Keep GPUI's first-frame PNG fallback, prepared off the UI thread.
+            let preview = image::load_from_memory_with_format(&bytes, image::ImageFormat::Gif)
+                .map_err(anyhow::Error::from)
+                .and_then(|image| snapit_capture::encode_png(&image.into_rgba8()))
+                .map_err(|err| log::warn!("clipboard: GIF preview failed: {err:#}"))
+                .ok();
+            Ok(ClipboardImage::Gif { bytes, preview })
+        }
+        EntryKind::Mp4 => anyhow::bail!("video requires a file reference"),
+    }
+    #[cfg(not(windows))]
+    {
+        let format = match kind {
+            EntryKind::Png | EntryKind::Apng => ImageFormat::Png,
+            EntryKind::Gif => ImageFormat::Gif,
+            EntryKind::Mp4 => anyhow::bail!("video requires a file reference"),
+        };
+        Ok(ClipboardImage::Encoded(Image::from_bytes(format, bytes)))
+    }
 }
 
 /// Fallback temp directory for disk-backed clipboard PNGs when history is
 /// disabled or a copy does not record a history entry (e.g. from a pin).
 pub(crate) fn temp_clipboard_dir() -> std::path::PathBuf {
     std::env::temp_dir().join("snapit").join("clipboard")
-}
-
-pub(crate) fn write_image(image: Image, cx: &App) {
-    cx.write_to_clipboard(ClipboardItem::new_image(&image));
 }
 
 /// Remove one file generated by a copy task without touching any newer task's
@@ -107,11 +253,20 @@ pub(crate) enum FileCopy {
 /// itself. Both platform backends ignore `ClipboardEntry::ExternalPaths` on
 /// write, so the pasteboard (`fileURL`) / clipboard (`CF_HDROP`) is filled
 /// directly. Returns `PathText` when only the path text could be written.
-pub(crate) fn copy_file_reference(path: &Path, cx: &App) -> anyhow::Result<FileCopy> {
+pub(crate) fn copy_file_reference(
+    path: &Path,
+    expected: Option<i64>,
+    cx: &App,
+) -> anyhow::Result<FileCopy> {
+    #[cfg(not(windows))]
+    ensure_current(expected)?;
     #[cfg(target_os = "macos")]
     let native = copy_file_reference_macos(path);
-    #[cfg(target_os = "windows")]
-    let native = copy_file_reference_windows(path);
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        win::copy_file_reference(path, expected)
+    }
     // Unsupported targets are rejected by `main.rs`, but keep the function total
     // so adding a platform cannot turn into a missing-return type error.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -119,85 +274,15 @@ pub(crate) fn copy_file_reference(path: &Path, cx: &App) -> anyhow::Result<FileC
         "no native file-reference clipboard backend"
     ));
 
+    #[cfg(not(windows))]
     match native {
         Ok(()) => Ok(FileCopy::File),
         Err(err) => {
-            // Windows may already have emptied the clipboard before it failed,
-            // so always put something back and report what was actually written.
             log::warn!("clipboard file reference failed, copying the path as text: {err:#}");
             cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
             Ok(FileCopy::PathText)
         }
     }
-}
-
-/// Explorer and chat apps read dropped files from `CF_HDROP`; the registered
-/// "PNG"/"GIF" formats GPUI writes are images, not file references.
-#[cfg(target_os = "windows")]
-fn copy_file_reference_windows(path: &Path) -> anyhow::Result<()> {
-    use std::os::windows::ffi::OsStrExt as _;
-
-    use windows_sys::Win32::Foundation::{GlobalFree, POINT};
-    use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-    };
-    use windows_sys::Win32::System::Memory::{
-        GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
-    };
-    use windows_sys::Win32::System::Ole::CF_HDROP;
-    use windows_sys::Win32::UI::Shell::DROPFILES;
-
-    // The file list is double-null-terminated UTF-16.
-    let mut names: Vec<u16> = path.as_os_str().encode_wide().collect();
-    names.push(0);
-    names.push(0);
-    let header = std::mem::size_of::<DROPFILES>();
-    let size = header + names.len() * std::mem::size_of::<u16>();
-
-    let mut opened = false;
-    for _ in 0..5 {
-        // The clipboard is a global resource other apps hold briefly.
-        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
-            opened = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    anyhow::ensure!(opened, "OpenClipboard failed");
-
-    let result = (|| -> anyhow::Result<()> {
-        anyhow::ensure!(unsafe { EmptyClipboard() } != 0, "EmptyClipboard failed");
-        let mem = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size) };
-        anyhow::ensure!(!mem.is_null(), "GlobalAlloc failed");
-        let ptr = unsafe { GlobalLock(mem) };
-        if ptr.is_null() {
-            unsafe { GlobalFree(mem) };
-            anyhow::bail!("GlobalLock failed");
-        }
-        let dropfiles = DROPFILES {
-            pFiles: header as u32,
-            pt: POINT { x: 0, y: 0 },
-            fNC: 0,
-            fWide: 1,
-        };
-        unsafe {
-            std::ptr::write(ptr as *mut DROPFILES, dropfiles);
-            std::ptr::copy_nonoverlapping(
-                names.as_ptr(),
-                (ptr as *mut u8).add(header) as *mut u16,
-                names.len(),
-            );
-            GlobalUnlock(mem);
-            if SetClipboardData(CF_HDROP as u32, mem).is_null() {
-                GlobalFree(mem);
-                anyhow::bail!("SetClipboardData(CF_HDROP) failed");
-            }
-        }
-        // SetClipboardData succeeded — the clipboard owns the memory now.
-        Ok(())
-    })();
-    unsafe { CloseClipboard() };
-    result
 }
 
 #[cfg(target_os = "macos")]
@@ -261,6 +346,23 @@ mod tests {
             .set_times(FileTimes::new().set_modified(modified))
             .unwrap();
         path
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn apng_keeps_the_original_stream_without_a_static_bitmap() {
+        let dir = test_dir();
+        let path = dir.join("animation.png");
+        let bytes = b"animation stream";
+        std::fs::write(&path, bytes).unwrap();
+        let ClipboardImage::Png { png, dib } =
+            read_image_file(&path, snapit_store::EntryKind::Apng).unwrap()
+        else {
+            panic!("expected PNG");
+        };
+        assert_eq!(png.as_slice(), bytes);
+        assert!(dib.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

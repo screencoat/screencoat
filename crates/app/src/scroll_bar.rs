@@ -13,22 +13,21 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
-    toolbar::Toolbar,
     v_flex,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, RenderImage, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, actions,
-    canvas, div, img, point, prelude::FluentBuilder as _, px, size,
+    InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement as _,
+    Pixels, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Subscription, Window, actions, canvas, div, img, point,
+    prelude::FluentBuilder as _, px, size,
 };
 use snapit_capture::RgbaImage;
 use snapit_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning};
 
 use crate::annotate::{self, Tool};
 use crate::capture_toolbar::{self, ExportActionLabels};
-use crate::controller::{Controller, ScrollFinishAction};
+use crate::controller::{Controller, StillAction};
 use crate::native_window::exclude_from_capture;
 use crate::session;
 
@@ -37,7 +36,6 @@ actions!(
     [
         FinishCopy,
         FinishSave,
-        FinishEdit,
         CancelScroll,
         ToggleAutoScroll,
         TogglePreview,
@@ -45,8 +43,11 @@ actions!(
     ]
 );
 
-/// Fits the `Tool::CAPTURE` annotation tools; each toolbar button adds 32 px.
-pub const SCROLL_BAR_SIZE: (f32, f32) = (618., 36.);
+/// Include the status dot and all scroll actions in the native window.
+pub const SCROLL_BAR_SIZE: (f32, f32) = (
+    capture_toolbar::Row::SCROLL.width(),
+    capture_toolbar::HEIGHT,
+);
 const SCROLL_BAR_WARNING_HEIGHT: f32 = 28.;
 pub const SCROLL_BAR_EXPANDED_HEIGHT: f32 = SCROLL_BAR_SIZE.1 + SCROLL_BAR_WARNING_HEIGHT;
 pub const PREVIEW_WINDOW_WIDTH: f32 = 280.;
@@ -60,36 +61,27 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", CancelScroll, Some(CONTEXT)),
         KeyBinding::new("enter", FinishCopy, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("s"), FinishSave, Some(CONTEXT)),
-        KeyBinding::new("e", FinishEdit, Some(CONTEXT)),
         KeyBinding::new("space", ToggleAutoScroll, Some(CONTEXT)),
     ]);
+}
+
+pub fn bar_size(available: Pixels) -> gpui_kit::Size<Pixels> {
+    size(px(SCROLL_BAR_SIZE.0).min(available), px(SCROLL_BAR_SIZE.1))
 }
 
 pub fn scroll_bar_bounds(
     display_bounds: Bounds<Pixels>,
     selection: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
-    let bar = size(px(SCROLL_BAR_SIZE.0), px(SCROLL_BAR_SIZE.1));
-    let gap = px(8.);
-    let bottom = selection.origin.y + selection.size.height;
-    let right = selection.origin.x + selection.size.width;
-    let aligned_x = if right >= bar.width {
-        right - bar.width
-    } else {
-        selection.origin.x
-    }
-    .max(px(0.))
-    .min((display_bounds.size.width - bar.width).max(px(0.)));
-    let expanded_h = px(SCROLL_BAR_EXPANDED_HEIGHT);
-    let y = if bottom + gap + expanded_h <= display_bounds.size.height {
-        bottom + gap
-    } else if selection.origin.y >= bar.height + gap {
-        selection.origin.y - gap - bar.height
-    } else {
-        (bottom - gap - expanded_h).max(px(0.))
-    }
-    .min((display_bounds.size.height - expanded_h).max(px(0.)));
-    Bounds::new(display_bounds.origin + point(aligned_x, y), bar)
+    let bar = bar_size(display_bounds.size.width);
+    crate::geometry::bar_bounds(
+        display_bounds,
+        selection,
+        bar,
+        crate::geometry::BarPlacement::Scroll {
+            expanded_height: px(SCROLL_BAR_EXPANDED_HEIGHT),
+        },
+    )
 }
 
 pub fn scroll_preview_bounds(
@@ -238,10 +230,6 @@ pub struct ScrollBar {
     _subscription: Subscription,
 }
 
-fn drag_window(window: &mut Window) {
-    crate::native_window::begin_drag(window);
-}
-
 /// Unified scrolling-capture control bar card shared by the floating
 /// `ScrollBar` window and the in-place `OverlayView` annotation state.
 #[allow(clippy::too_many_arguments)]
@@ -255,7 +243,9 @@ pub(crate) fn render_scroll_bar_card(
     can_undo: bool,
     id_prefix: &'static str,
     on_select_tool: impl Fn(Tool, &ClickEvent, &mut Window, &mut App) + 'static,
-    on_drag: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    width: Pixels,
+    inline_style: Option<Div>,
+    on_drag: capture_toolbar::DragHandler,
     extra_bottom_row: Option<AnyElement>,
     theme: &Theme,
 ) -> Div {
@@ -273,7 +263,6 @@ pub(crate) fn render_scroll_bar_card(
     let auto_down_hint = t!("scroll.auto_down_hint").to_string();
     let preview_hint = t!("scroll.preview_toggle").to_string();
     let reset_hint = t!("scroll.reset").to_string();
-    let edit_hint = t!("scroll.edit").to_string();
 
     let undo_ctrl = controller.clone();
     let clear_ctrl = controller.clone();
@@ -281,7 +270,6 @@ pub(crate) fn render_scroll_bar_card(
     let auto_down_ctrl = controller.clone();
     let preview_ctrl = controller.clone();
     let reset_ctrl = controller.clone();
-    let edit_ctrl = controller.clone();
     let ocr_ctrl = controller.clone();
     let pin_ctrl = controller.clone();
     let save_ctrl = controller.clone();
@@ -289,14 +277,17 @@ pub(crate) fn render_scroll_bar_card(
     let copy_ctrl = controller;
 
     let actions_toolbar = capture_toolbar::append_export_actions(
-        capture_toolbar::append_annotation_tools(
-            Toolbar::new(SharedString::from(format!("{id_prefix}-actions"))).p_0(),
+        capture_toolbar::annotation_toolbar(
+            capture_toolbar::Host::Scroll {
+                drag: on_drag,
+                status: dot_color,
+            },
+            inline_style,
+            width,
             id_prefix,
-            &Tool::CAPTURE,
             active_tool,
             can_undo,
             !can_export,
-            None,
             theme,
             on_select_tool,
             move |_, _, cx| {
@@ -359,20 +350,6 @@ pub(crate) fn render_scroll_bar_card(
                 reset_ctrl.update(cx, |controller, cx| controller.reset_scroll(cx));
             }),
         )
-        .child(
-            capture_toolbar::toolbar_button(
-                SharedString::from(format!("{id_prefix}-edit")),
-                LucideIcon::Crop,
-                edit_hint,
-                false,
-                !can_export,
-            )
-            .on_click(move |_, _, cx| {
-                edit_ctrl.update(cx, |controller, cx| {
-                    controller.finish_scroll(ScrollFinishAction::Edit, cx)
-                });
-            }),
-        )
         .content(capture_toolbar::toolbar_divider(theme)),
         id_prefix,
         ExportActionLabels::scroll(),
@@ -380,17 +357,17 @@ pub(crate) fn render_scroll_bar_card(
         !can_act,
         move |_, _, cx| {
             ocr_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Recognize, cx)
+                controller.finish_scroll(StillAction::Recognize, cx)
             });
         },
         move |_, _, cx| {
             pin_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Pin, cx)
+                controller.finish_scroll(StillAction::Pin, cx)
             });
         },
         move |_, _, cx| {
             save_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Save, cx)
+                controller.finish_scroll(StillAction::Save, cx)
             });
         },
         move |_, _, cx| {
@@ -398,7 +375,7 @@ pub(crate) fn render_scroll_bar_card(
         },
         move |_, _, cx| {
             copy_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Copy, cx)
+                controller.finish_scroll(StillAction::Copy, cx)
             });
         },
     );
@@ -406,32 +383,8 @@ pub(crate) fn render_scroll_bar_card(
     capture_toolbar::toolbar_card(theme)
         .flex()
         .flex_col()
-        .w(px(SCROLL_BAR_SIZE.0))
-        .child(
-            h_flex()
-                .w_full()
-                .h(px(SCROLL_BAR_SIZE.1 - 2.))
-                .px_1()
-                .items_center()
-                .justify_between()
-                .on_mouse_down(MouseButton::Left, on_drag)
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .h_full()
-                        .pl_1p5()
-                        .pr_1p5()
-                        .items_center()
-                        .justify_center()
-                        .child(div().size_2().flex_none().rounded_full().bg(dot_color)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(actions_toolbar),
-                ),
-        )
+        .w(width)
+        .child(actions_toolbar)
         .when_some(extra_bottom_row, |this, row| this.child(row))
 }
 
@@ -461,7 +414,7 @@ impl ScrollBar {
         }
     }
 
-    fn finish(&mut self, action: ScrollFinishAction, cx: &mut Context<Self>) {
+    fn finish(&mut self, action: StillAction, cx: &mut Context<Self>) {
         self.controller
             .update(cx, |controller, cx| controller.finish_scroll(action, cx));
     }
@@ -498,7 +451,7 @@ impl Render for ScrollBar {
             } else {
                 SCROLL_BAR_SIZE.1
             };
-            window.resize(size(px(SCROLL_BAR_SIZE.0), px(target_h)));
+            window.resize(size(window.viewport_size().width, px(target_h)));
         }
 
         let theme = cx.theme().clone();
@@ -513,7 +466,6 @@ impl Render for ScrollBar {
                 .border_t_1()
                 .border_color(theme.warning.opacity(0.45))
                 .bg(theme.warning.opacity(0.14))
-                .on_mouse_down(MouseButton::Left, |_, window, _| drag_window(window))
                 .child(div().size_2().flex_none().rounded_full().bg(theme.warning))
                 .child(
                     div()
@@ -534,17 +486,12 @@ impl Render for ScrollBar {
             .size_full()
             .on_action(cx.listener(|this, _: &FinishCopy, _, cx| {
                 if this.controller.read(cx).can_finish_scroll() {
-                    this.finish(ScrollFinishAction::Copy, cx);
+                    this.finish(StillAction::Copy, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FinishSave, _, cx| {
                 if this.controller.read(cx).can_finish_scroll() {
-                    this.finish(ScrollFinishAction::Save, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FinishEdit, _, cx| {
-                if this.controller.read(cx).can_finish_scroll() {
-                    this.finish(ScrollFinishAction::Edit, cx);
+                    this.finish(StillAction::Save, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CancelScroll, _, cx| {
@@ -579,7 +526,9 @@ impl Render for ScrollBar {
                             controller.start_scroll_annotation_with_tool(tool, cx)
                         });
                     },
-                    |_, window, _| drag_window(window),
+                    window.viewport_size().width,
+                    None,
+                    Box::new(|_, window, _| crate::native_window::begin_drag(window)),
                     warning_row,
                     &theme,
                 )

@@ -35,6 +35,7 @@ use gpui_kit::{
     canvas, container_query, div, fill, img, point, prelude::FluentBuilder as _, px, rgb, size,
 };
 use snapit_capture::ElementBounds;
+use snapit_store::watermark_limits as limits;
 use snapit_store::{
     WatermarkConfig, WatermarkElement, WatermarkKind, WatermarkPlacement, WatermarkPreset,
     WatermarkTarget,
@@ -1276,19 +1277,19 @@ impl WatermarkEditor {
         let value = value as f32;
         match field {
             NumberField::MarginX => {
-                self.preset.margin_x = value.clamp(0.0, 2048.0);
+                self.preset.margin_x = limits::MARGIN.clamp(value);
                 return;
             }
             NumberField::MarginY => {
-                self.preset.margin_y = value.clamp(0.0, 2048.0);
+                self.preset.margin_y = limits::MARGIN.clamp(value);
                 return;
             }
             NumberField::TileSpacingX => {
-                self.preset.tile_spacing_x = value.clamp(8.0, 4096.0);
+                self.preset.tile_spacing_x = limits::TILE_SPACING.clamp(value);
                 return;
             }
             NumberField::TileSpacingY => {
-                self.preset.tile_spacing_y = value.clamp(8.0, 4096.0);
+                self.preset.tile_spacing_y = limits::TILE_SPACING.clamp(value);
                 return;
             }
             _ => {}
@@ -1298,16 +1299,18 @@ impl WatermarkEditor {
         };
         match field {
             NumberField::FontSize => {
-                element.text.font_size = value.clamp(8.0, 256.0);
+                element.text.font_size = limits::FONT_SIZE.clamp(value);
                 element.scale = 1.0;
             }
             NumberField::ImageWidth => {
-                element.image.width = value.clamp(8.0, 2048.0);
+                element.image.width = limits::IMAGE_WIDTH.clamp(value);
                 element.scale = 1.0;
             }
-            NumberField::OffsetX => element.x = value.clamp(-4096.0, 4096.0),
-            NumberField::OffsetY => element.y = value.clamp(-4096.0, 4096.0),
-            NumberField::StrokeWidth => element.text.stroke_width = value.clamp(0.0, 12.0),
+            NumberField::OffsetX => element.x = limits::OFFSET.clamp(value),
+            NumberField::OffsetY => element.y = limits::OFFSET.clamp(value),
+            NumberField::StrokeWidth => {
+                element.text.stroke_width = limits::STROKE_WIDTH.clamp(value)
+            }
             NumberField::MarginX
             | NumberField::MarginY
             | NumberField::TileSpacingX
@@ -1318,26 +1321,32 @@ impl WatermarkEditor {
     fn set_slider(&mut self, field: SliderField, value: f32) {
         if self.mode == EditorMode::Layout {
             match field {
-                SliderField::Rotation => self.preset.rotation_degrees = value.clamp(-180.0, 180.0),
-                SliderField::Scale => self.preset.scale = value.clamp(0.1, 8.0),
+                SliderField::Rotation => {
+                    self.preset.rotation_degrees = limits::ROTATION.clamp(value)
+                }
+                SliderField::Scale => self.preset.scale = limits::SCALE.clamp(value),
                 _ => {}
             }
             return;
         }
         if let Some(element) = self.selected_element_mut() {
             match field {
-                SliderField::Rotation => element.rotation_degrees = value.clamp(-180.0, 180.0),
-                SliderField::Scale => self.preset.scale = value.clamp(0.1, 8.0),
-                SliderField::Opacity => element.opacity = value.clamp(0.0, 1.0),
+                SliderField::Rotation => element.rotation_degrees = limits::ROTATION.clamp(value),
+                SliderField::Scale => self.preset.scale = limits::SCALE.clamp(value),
+                SliderField::Opacity => element.opacity = limits::OPACITY.clamp(value),
                 SliderField::BackgroundOpacity => {
-                    element.text.background_opacity = value.clamp(0.0, 1.0)
+                    element.text.background_opacity = limits::OPACITY.clamp(value)
                 }
-                SliderField::CornerRadius => element.image.corner_radius = value.clamp(0.0, 50.0),
+                SliderField::CornerRadius => {
+                    element.image.corner_radius = limits::CORNER_RADIUS.clamp(value)
+                }
             }
         } else {
             match field {
-                SliderField::Rotation => self.preset.rotation_degrees = value.clamp(-180.0, 180.0),
-                SliderField::Scale => self.preset.scale = value.clamp(0.1, 8.0),
+                SliderField::Rotation => {
+                    self.preset.rotation_degrees = limits::ROTATION.clamp(value)
+                }
+                SliderField::Scale => self.preset.scale = limits::SCALE.clamp(value),
                 _ => {}
             }
         }
@@ -1439,8 +1448,8 @@ impl WatermarkEditor {
         self.push_undo_snapshot();
         let mut cloned = self.preset.elements[index].clone();
         cloned.id = self.preset.next_element_id();
-        cloned.x = (cloned.x + 16.0).clamp(-4096.0, 4096.0);
-        cloned.y = (cloned.y + 16.0).clamp(-4096.0, 4096.0);
+        cloned.x = limits::OFFSET.clamp(cloned.x + 16.0);
+        cloned.y = limits::OFFSET.clamp(cloned.y + 16.0);
         let new_id = cloned.id.clone();
         self.preset.elements.insert(index + 1, cloned);
         self.selected_id = Some(new_id);
@@ -1487,8 +1496,8 @@ impl WatermarkEditor {
         }
         self.push_undo_snapshot();
         if let Some(element) = self.selected_element_mut() {
-            element.x = (element.x + dx).clamp(-4096.0, 4096.0);
-            element.y = (element.y + dy).clamp(-4096.0, 4096.0);
+            element.x = limits::OFFSET.clamp(element.x + dx);
+            element.y = limits::OFFSET.clamp(element.y + dy);
         }
         self.sync_controls(window, cx);
         self.refresh_preview(cx);
@@ -1940,8 +1949,8 @@ impl WatermarkEditor {
                 }
                 if let Some(element) = self.preset.elements.iter_mut().find(|e| e.id == element_id)
                 {
-                    element.x = (start_x + dx).round().clamp(-4096.0, 4096.0);
-                    element.y = (start_y + dy).round().clamp(-4096.0, 4096.0);
+                    element.x = limits::OFFSET.clamp((start_x + dx).round());
+                    element.y = limits::OFFSET.clamp((start_y + dy).round());
                 }
                 self.hover_cursor = CursorStyle::ClosedHand;
             }
@@ -1962,10 +1971,10 @@ impl WatermarkEditor {
                 {
                     match element.kind {
                         WatermarkKind::Text => {
-                            element.text.font_size = next.clamp(8.0, 256.0);
+                            element.text.font_size = limits::FONT_SIZE.clamp(next);
                         }
                         WatermarkKind::Image => {
-                            element.image.width = next.clamp(8.0, 2048.0);
+                            element.image.width = limits::IMAGE_WIDTH.clamp(next);
                         }
                     }
                     element.scale = 1.0;
@@ -1988,7 +1997,7 @@ impl WatermarkEditor {
                 }
                 if let Some(element) = self.preset.elements.iter_mut().find(|e| e.id == element_id)
                 {
-                    element.rotation_degrees = next.round().clamp(-180.0, 180.0);
+                    element.rotation_degrees = limits::ROTATION.clamp(next.round());
                 }
                 self.hover_cursor = CursorStyle::ClosedHand;
             }
@@ -2310,18 +2319,14 @@ impl WatermarkEditor {
                 let dy = f32::from(event.position.y - drag.press.y) * drag.ratio;
                 let mut changed = false;
                 if x_dir != 0.0 {
-                    let next = (drag.start_margin_x + dx * x_dir)
-                        .round()
-                        .clamp(0.0, 2048.0);
+                    let next = limits::MARGIN.clamp((drag.start_margin_x + dx * x_dir).round());
                     if (this.preset.margin_x - next).abs() > 0.1 {
                         this.preset.margin_x = next;
                         changed = true;
                     }
                 }
                 if y_dir != 0.0 {
-                    let next = (drag.start_margin_y + dy * y_dir)
-                        .round()
-                        .clamp(0.0, 2048.0);
+                    let next = limits::MARGIN.clamp((drag.start_margin_y + dy * y_dir).round());
                     if (this.preset.margin_y - next).abs() > 0.1 {
                         this.preset.margin_y = next;
                         changed = true;
@@ -4266,23 +4271,25 @@ impl NumberField {
 }
 
 fn number_range(field: NumberField) -> (f64, f64, f64) {
-    match field {
-        NumberField::FontSize => (8.0, 256.0, 1.0),
-        NumberField::ImageWidth => (8.0, 2048.0, 4.0),
-        NumberField::OffsetX | NumberField::OffsetY => (-4096.0, 4096.0, 1.0),
-        NumberField::StrokeWidth => (0.0, 12.0, 0.5),
-        NumberField::MarginX | NumberField::MarginY => (0.0, 2048.0, 4.0),
-        NumberField::TileSpacingX | NumberField::TileSpacingY => (8.0, 4096.0, 8.0),
-    }
+    let (range, step) = match field {
+        NumberField::FontSize => (limits::FONT_SIZE, 1.0),
+        NumberField::ImageWidth => (limits::IMAGE_WIDTH, 4.0),
+        NumberField::OffsetX | NumberField::OffsetY => (limits::OFFSET, 1.0),
+        NumberField::StrokeWidth => (limits::STROKE_WIDTH, 0.5),
+        NumberField::MarginX | NumberField::MarginY => (limits::MARGIN, 4.0),
+        NumberField::TileSpacingX | NumberField::TileSpacingY => (limits::TILE_SPACING, 8.0),
+    };
+    (f64::from(range.0), f64::from(range.1), step)
 }
 
 fn slider_range(field: SliderField) -> (f32, f32, f32) {
-    match field {
-        SliderField::Rotation => (-180.0, 180.0, 1.0),
-        SliderField::Scale => (0.1, 8.0, 0.1),
-        SliderField::Opacity | SliderField::BackgroundOpacity => (0.0, 1.0, 0.01),
-        SliderField::CornerRadius => (0.0, 50.0, 1.0),
-    }
+    let (range, step) = match field {
+        SliderField::Rotation => (limits::ROTATION, 1.0),
+        SliderField::Scale => (limits::SCALE, 0.1),
+        SliderField::Opacity | SliderField::BackgroundOpacity => (limits::OPACITY, 0.01),
+        SliderField::CornerRadius => (limits::CORNER_RADIUS, 1.0),
+    };
+    (range.0, range.1, step)
 }
 
 fn color_to_rgb(color: Hsla) -> u32 {

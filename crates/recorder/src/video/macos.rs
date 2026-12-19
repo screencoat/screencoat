@@ -308,15 +308,8 @@ impl FrameSink for Mp4Sink {
         // A container ends at its last sample, so the closing still stretch
         // needs a frame of its own or the video looks cut short.
         if let Some((frame, at)) = self.last.take()
-            && end > at
+            && let Some(hold) = super::closing_timestamp(at, end, Duration::from_millis(2))
         {
-            // CMTime quantizes seconds to 1/600 s, so a one-millisecond nudge
-            // can land on the same tick as the last sample. A duplicate
-            // presentation time makes AVAssetWriter fail at finishWriting on
-            // very short recordings.
-            let hold = end
-                .saturating_sub(Duration::from_millis(1))
-                .max(at + Duration::from_millis(2));
             self.append_scaled(&frame, hold)?;
             closing = closing_started.elapsed();
         }
@@ -344,27 +337,6 @@ impl FrameSink for Mp4Sink {
             crate::ms(finished_in)
         );
         Ok(())
-    }
-}
-
-/// The MP4 backend for these frames: HEVC Main10 for extended range, H.264 for
-/// 8-bit. A Mac without a working 10-bit HEVC encoder gets the SDR recording it
-/// would have got without the HDR option, from a file recreated from scratch.
-pub(crate) fn open(
-    output: &Path,
-    options: &RecordOptions,
-    first: &FrameData,
-) -> Result<Box<dyn FrameSink>> {
-    match first {
-        FrameData::Sdr(image) => Ok(Box::new(Mp4Sink::new(output, options, image)?)),
-        FrameData::Hdr(hdr) => match HdrMp4Sink::new(output, options, hdr) {
-            Ok(sink) => Ok(Box::new(sink)),
-            Err(err) => {
-                log::warn!("HEVC Main10 encoder unavailable, recording SDR: {err:#}");
-                let _ = std::fs::remove_file(output);
-                Ok(Box::new(Mp4Sink::new(output, options, &hdr.to_sdr())?))
-            }
-        },
     }
 }
 
@@ -399,7 +371,7 @@ pub(crate) struct HdrMp4Sink {
 unsafe impl Send for HdrMp4Sink {}
 
 impl HdrMp4Sink {
-    fn new(path: &Path, options: &RecordOptions, probe: &HdrImage) -> Result<Self> {
+    pub(super) fn new(path: &Path, options: &RecordOptions, probe: &HdrImage) -> Result<Self> {
         let first = hdr::prepare(probe, options.max_width);
         let (width, height) = (first.width(), first.height());
         let (y_len, uv_len) = hdr::plane_lens(width, height);
@@ -667,13 +639,8 @@ impl FrameSink for HdrMp4Sink {
         let closing_started = Instant::now();
         let mut closing = Duration::ZERO;
         if let Some(at) = self.last_at
-            && end > at
+            && let Some(hold) = super::closing_timestamp(at, end, Duration::from_millis(2))
         {
-            // CMTime quantizes seconds to 1/600 s, so the closing sample has to
-            // clear the last presentation time by more than a millisecond.
-            let hold = end
-                .saturating_sub(Duration::from_millis(1))
-                .max(at + Duration::from_millis(2));
             self.append_planes(hold)?;
             closing = closing_started.elapsed();
         }
@@ -950,7 +917,7 @@ mod hdr_sink_tests {
             image::Rgba([colours[0][0], colours[0][1], colours[0][2], 255]),
         )))
         .apply_watermark(Some(&watermark));
-        let mut sink = open(&path, &options, &first).expect("mp4 sink");
+        let mut sink = crate::video::open(&path, &options, &first).expect("mp4 sink");
 
         for index in 0..320 {
             let colour = colours[index % colours.len()];
@@ -1006,7 +973,7 @@ mod hdr_sink_tests {
         let watermark = watermark();
         let first = FrameData::Hdr(Arc::new(synth_solid(width, height, colours[0], 203.0)))
             .apply_watermark(Some(&watermark));
-        let mut sink = open(&path, &options, &first).expect("mp4 sink");
+        let mut sink = crate::video::open(&path, &options, &first).expect("mp4 sink");
 
         for (index, colour) in colours.into_iter().cycle().take(10).enumerate() {
             let frame = if index == 5 {
