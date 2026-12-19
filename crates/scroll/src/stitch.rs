@@ -438,6 +438,55 @@ fn cached_band_weights(
     computed
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Anchor {
+    Previous,
+    Committed,
+}
+
+/// Try the most likely overlap first. A committed match avoids accumulated
+/// drift, but a reversal deserves a second opinion from the previous frame.
+fn match_anchor(
+    prefer_previous: bool,
+    last_dy: Option<i32>,
+    previous_y: Option<i32>,
+    estimate: impl Fn(Anchor) -> Result<(i32, i32), ScrollWarning>,
+) -> Result<(Anchor, i32, i32), ScrollWarning> {
+    use Anchor::{Committed, Previous};
+    let (first, second) = if prefer_previous && previous_y.is_some() {
+        (Previous, Committed)
+    } else {
+        (Committed, Previous)
+    };
+    match estimate(first) {
+        Ok((base, shift)) => {
+            if first == Committed
+                && let (Some(last), Some(y)) = (last_dy, previous_y)
+                && last != 0
+            {
+                let step = i64::from(base) + i64::from(shift) - i64::from(y);
+                if step != 0
+                    && step.signum() != i64::from(last.signum())
+                    && let Ok((prev, dy)) = estimate(Previous)
+                    && dy.signum() == last.signum()
+                {
+                    return Ok((Previous, prev, dy));
+                }
+            }
+            Ok((first, base, shift))
+        }
+        Err(warning) if previous_y.is_none() => Err(warning),
+        Err(first_warning) => match estimate(second) {
+            Ok((base, shift)) => Ok((second, base, shift)),
+            Err(second_warning) => Err(if first_warning == second_warning {
+                first_warning
+            } else {
+                ScrollWarning::TooFast
+            }),
+        },
+    }
+}
+
 #[derive(Clone)]
 struct CommittedAnchor {
     profile: Arc<FrameProfile>,
@@ -947,170 +996,57 @@ impl Stitcher {
         let prefer_prev = prev_offset > active_h as i32 / 2
             || committed_expected_dy.is_some_and(|dy| dy.abs() > active_h as i32 * 75 / 100);
 
-        let (base_y, shift) = if prefer_prev {
-            let prev_match = self.prev.as_ref().zip(prev_weights.as_ref()).map(|(prev, weights)| {
-                (
-                    prev.y,
-                    estimate_shift(
-                        &prev.profile,
-                        &curr,
-                        search_top,
-                        search_bottom,
-                        &fine_x,
-                        self.last_dy,
-                        weights,
-                    ),
-                )
-            });
-            match prev_match {
-                Some((prev_y, Ok(dy))) => {
-                    if let Some((prev_profile, prev_image)) =
-                        self.prev.as_ref().map(|p| (p.profile.clone(), p.image.clone()))
-                        && let Err(error) = self.commit_frame(prev_profile, &prev_image, prev_y)
-                    {
-                        return FeedOutcome::Failed(format!("{error:#}"));
+        let matched = match_anchor(
+            prefer_prev,
+            self.last_dy,
+            self.prev.as_ref().map(|p| p.y),
+            |anchor| {
+                let (y, profile, expected, weights) = match anchor {
+                    Anchor::Previous => {
+                        let prev = self.prev.as_ref().expect("previous anchor available");
+                        (
+                            prev.y,
+                            &prev.profile,
+                            self.last_dy,
+                            prev_weights.as_ref().expect("previous weights"),
+                        )
                     }
-                    (prev_y, dy)
-                }
-                Some((_, Err(prev_warn))) => {
-                    let committed_match = self.committed.as_ref().zip(committed_weights.as_ref()).map(
-                        |(anchor, weights)| {
-                            (
-                                anchor.y,
-                                estimate_shift(
-                                    &anchor.profile,
-                                    &curr,
-                                    search_top,
-                                    search_bottom,
-                                    &fine_x,
-                                    committed_expected_dy,
-                                    weights,
-                                ),
-                            )
-                        },
-                    );
-                    match committed_match {
-                        Some((anchor_y, Ok(dy))) => (anchor_y, dy),
-                        Some((_, Err(committed_warn))) => {
-                            let warning = if prev_warn == ScrollWarning::LowTexture
-                                && committed_warn == ScrollWarning::LowTexture
-                            {
-                                ScrollWarning::LowTexture
-                            } else {
-                                ScrollWarning::TooFast
-                            };
-                            log::debug!("scroll match warning: {warning:?}");
-                            return FeedOutcome::Warning(warning);
-                        }
-                        None => return FeedOutcome::Warning(prev_warn),
-                    }
-                }
-                None => unreachable!(),
-            }
-        } else {
-            // Try matching against committed anchor first (zero drift); if out of
-            // overlap range, match against previous frame and commit previous first.
-            let committed_match =
-                self.committed
-                    .as_ref()
-                    .zip(committed_weights.as_ref())
-                    .map(|(anchor, weights)| {
-                        let match_res = estimate_shift(
-                            &anchor.profile,
-                            &curr,
-                            search_top,
-                            search_bottom,
-                            &fine_x,
+                    Anchor::Committed => {
+                        let committed = self.committed.as_ref().expect("initialized above");
+                        (
+                            committed.y,
+                            &committed.profile,
                             committed_expected_dy,
-                            weights,
-                        );
-                        (anchor.y, match_res)
-                    });
-
-            match committed_match {
-                Some((anchor_y, Ok(dy))) => {
-                    let reverses_direction = self.last_dy.is_some_and(|prev_dy| {
-                        prev_dy != 0
-                            && self.prev.as_ref().is_some_and(|prev| {
-                                let step = (anchor_y + dy) - prev.y;
-                                step != 0 && step.signum() != prev_dy.signum()
-                            })
-                    });
-                    if reverses_direction
-                        && let Some((prev_y, Ok(p_dy))) =
-                            self.prev.as_ref().zip(prev_weights.as_ref()).map(|(prev, weights)| {
-                                (
-                                    prev.y,
-                                    estimate_shift(
-                                        &prev.profile,
-                                        &curr,
-                                        search_top,
-                                        search_bottom,
-                                        &fine_x,
-                                        self.last_dy,
-                                        weights,
-                                    ),
-                                )
-                            })
-                        && self
-                            .last_dy
-                            .is_some_and(|prev_dy| p_dy != 0 && p_dy.signum() == prev_dy.signum())
-                    {
-                        if let Some((prev_profile, prev_image)) =
-                            self.prev.as_ref().map(|p| (p.profile.clone(), p.image.clone()))
-                            && let Err(error) = self.commit_frame(prev_profile, &prev_image, prev_y)
-                        {
-                            return FeedOutcome::Failed(format!("{error:#}"));
-                        }
-                        (prev_y, p_dy)
-                    } else {
-                        (anchor_y, dy)
+                            committed_weights.as_ref().expect("committed weights"),
+                        )
                     }
-                }
-                Some((_, Err(committed_warn))) => {
-                    let prev_match =
-                        self.prev.as_ref().zip(prev_weights.as_ref()).map(|(prev, weights)| {
-                            (
-                                prev.y,
-                                estimate_shift(
-                                    &prev.profile,
-                                    &curr,
-                                    search_top,
-                                    search_bottom,
-                                    &fine_x,
-                                    self.last_dy,
-                                    weights,
-                                ),
-                            )
-                        });
-                    match prev_match {
-                        Some((prev_y, Ok(dy))) => {
-                            if let Some((prev_profile, prev_image)) =
-                                self.prev.as_ref().map(|p| (p.profile.clone(), p.image.clone()))
-                                && let Err(error) =
-                                    self.commit_frame(prev_profile, &prev_image, prev_y)
-                            {
-                                return FeedOutcome::Failed(format!("{error:#}"));
-                            }
-                            (prev_y, dy)
-                        }
-                        Some((_, Err(prev_warn))) => {
-                            let warning = if prev_warn == ScrollWarning::LowTexture
-                                && committed_warn == ScrollWarning::LowTexture
-                            {
-                                ScrollWarning::LowTexture
-                            } else {
-                                ScrollWarning::TooFast
-                            };
-                            log::debug!("scroll match warning: {warning:?}");
-                            return FeedOutcome::Warning(warning);
-                        }
-                        None => return FeedOutcome::Warning(committed_warn),
-                    }
-                }
-                None => unreachable!(),
+                };
+                estimate_shift(
+                    profile,
+                    &curr,
+                    search_top,
+                    search_bottom,
+                    &fine_x,
+                    expected,
+                    weights,
+                )
+                .map(|dy| (y, dy))
+            },
+        );
+        let (anchor, base_y, shift) = match matched {
+            Ok(found) => found,
+            Err(warning) => {
+                log::debug!("scroll match warning: {warning:?}");
+                return FeedOutcome::Warning(warning);
             }
         };
+        if anchor == Anchor::Previous {
+            let prev = self.prev.as_ref().expect("selected previous anchor");
+            let image = prev.image.clone();
+            if let Err(error) = self.commit_frame(prev.profile.clone(), &image, base_y) {
+                return FeedOutcome::Failed(format!("{error:#}"));
+            }
+        }
 
         if shift == 0 {
             self.prev = Some(PendingAnchor::new(curr, image, base_y));
@@ -3938,6 +3874,51 @@ fn score_fine_shift(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anchor_fallback_and_warnings_are_independent_of_search_order() {
+        use ScrollWarning::{LowTexture, TooFast};
+        for prefer in [true, false] {
+            for winner in [Anchor::Previous, Anchor::Committed] {
+                assert_eq!(
+                    match_anchor(prefer, None, Some(0), |a| if a == winner {
+                        Ok((1, 2))
+                    } else {
+                        Err(TooFast)
+                    }),
+                    Ok((winner, 1, 2))
+                );
+            }
+            assert_eq!(
+                match_anchor(prefer, None, Some(0), |_| Err(LowTexture)),
+                Err(LowTexture)
+            );
+            assert_eq!(
+                match_anchor(prefer, None, Some(0), |a| Err(if a == Anchor::Previous {
+                    LowTexture
+                } else {
+                    TooFast
+                })),
+                Err(TooFast)
+            );
+        }
+    }
+
+    #[test]
+    fn previous_anchor_checks_reversals_but_not_ordinary_steps() {
+        let result = match_anchor(false, Some(10), Some(20), |a| match a {
+            Anchor::Previous => Ok((20, 10)),
+            Anchor::Committed => Ok((0, 5)),
+        });
+        assert_eq!(result, Ok((Anchor::Previous, 20, 10)));
+        assert_eq!(
+            match_anchor(false, Some(10), Some(20), |a| {
+                assert_eq!(a, Anchor::Committed);
+                Ok((0, 30))
+            }),
+            Ok((Anchor::Committed, 0, 30))
+        );
+    }
 
     fn profile(image: RgbaImage, scale: f32) -> FrameProfile {
         let (w, h) = image.dimensions();
