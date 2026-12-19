@@ -206,7 +206,7 @@ impl HistoryView {
 
     fn copy_image(&mut self, path: PathBuf, kind: EntryKind, cx: &mut Context<Self>) {
         let controller = Controller::global(cx);
-        let serial = controller.update(cx, |controller, _| controller.next_copy_serial());
+        let serial = controller.update(cx, |controller, _| controller.begin_pending_copy());
         cx.spawn(async move |_, cx| {
             let result = cx
                 .background_spawn(async move { clipboard::read_image_file(&path, kind) })

@@ -2,13 +2,28 @@
 //! Unlike atomic replacement, collisions must leave the existing file intact.
 use std::{fs::File, io, path::Path};
 
-struct Unfinished<'a>(&'a Path);
-impl Drop for Unfinished<'_> {
+/// Own an unpublished file until the operation commits or drops it.
+pub(crate) struct Pending(Option<std::path::PathBuf>);
+
+impl Pending {
+    pub(crate) fn new(path: std::path::PathBuf) -> Self {
+        Self(Some(path))
+    }
+    pub(crate) fn path(&self) -> &Path {
+        self.0.as_deref().expect("pending file")
+    }
+    pub(crate) fn keep(mut self) -> std::path::PathBuf {
+        self.0.take().expect("pending file")
+    }
+}
+
+impl Drop for Pending {
     fn drop(&mut self) {
-        if let Err(err) = std::fs::remove_file(self.0)
+        if let Some(path) = self.0.as_ref()
+            && let Err(err) = std::fs::remove_file(path)
             && err.kind() != io::ErrorKind::NotFound
         {
-            log::warn!("cleanup failed for {}: {err}", self.0.display());
+            log::warn!("cleanup failed for {}: {err}", path.display());
         }
     }
 }
@@ -24,9 +39,9 @@ pub(crate) fn create(
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
         Err(err) => return Err(err.into()),
     };
-    let guard = Unfinished(path);
+    let guard = Pending::new(path.to_owned());
     write(file)?;
-    std::mem::forget(guard);
+    guard.keep();
     Ok(true)
 }
 

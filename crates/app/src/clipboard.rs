@@ -9,10 +9,44 @@ use gpui_kit::{ClipboardItem, Image, ImageFormat};
 #[cfg(windows)]
 mod win;
 
-pub(crate) fn write_text(text: &str, _cx: &App) -> anyhow::Result<()> {
+pub(crate) fn revision() -> Option<i64> {
     #[cfg(windows)]
     {
-        win::copy_text(std::ffi::OsStr::new(text))
+        let n = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        (n != 0).then_some(i64::from(n))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{
+            msg_send,
+            runtime::{AnyClass, AnyObject},
+        };
+        let class = AnyClass::get(c"NSPasteboard")?;
+        let board: *mut AnyObject = unsafe { msg_send![class, generalPasteboard] };
+        if board.is_null() {
+            return None;
+        }
+        let count: isize = unsafe { msg_send![board, changeCount] };
+        Some(count as i64)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    None
+}
+
+fn ensure_current(expected: Option<i64>) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        expected.is_none() || expected == revision(),
+        "clipboard changed during copy"
+    );
+    Ok(())
+}
+
+pub(crate) fn write_text(text: &str, expected: Option<i64>, _cx: &App) -> anyhow::Result<()> {
+    #[cfg(not(windows))]
+    ensure_current(expected)?;
+    #[cfg(windows)]
+    {
+        win::copy_text(std::ffi::OsStr::new(text), expected)
     }
     #[cfg(not(windows))]
     {
@@ -61,7 +95,9 @@ impl ClipboardImage {
         }
     }
 
-    pub(crate) fn write(self, _cx: &App) -> anyhow::Result<()> {
+    pub(crate) fn write(self, expected: Option<i64>, _cx: &App) -> anyhow::Result<()> {
+        #[cfg(not(windows))]
+        ensure_current(expected)?;
         match self {
             #[cfg(not(windows))]
             Self::Encoded(image) => {
@@ -69,9 +105,9 @@ impl ClipboardImage {
                 Ok(())
             }
             #[cfg(windows)]
-            Self::Png { png, dib } => win::write_screenshot(&png, dib.as_deref()),
+            Self::Png { png, dib } => win::write_screenshot(&png, dib.as_deref(), expected),
             #[cfg(windows)]
-            Self::Gif { bytes, preview } => win::write_gif(&bytes, preview.as_deref()),
+            Self::Gif { bytes, preview } => win::write_gif(&bytes, preview.as_deref(), expected),
         }
     }
 }
@@ -217,14 +253,20 @@ pub(crate) enum FileCopy {
 /// itself. Both platform backends ignore `ClipboardEntry::ExternalPaths` on
 /// write, so the pasteboard (`fileURL`) / clipboard (`CF_HDROP`) is filled
 /// directly. Returns `PathText` when only the path text could be written.
-pub(crate) fn copy_file_reference(path: &Path, cx: &App) -> anyhow::Result<FileCopy> {
+pub(crate) fn copy_file_reference(
+    path: &Path,
+    expected: Option<i64>,
+    cx: &App,
+) -> anyhow::Result<FileCopy> {
+    #[cfg(not(windows))]
+    ensure_current(expected)?;
     #[cfg(target_os = "macos")]
     let native = copy_file_reference_macos(path);
-    #[cfg(target_os = "windows")]
-    let native = {
+    #[cfg(windows)]
+    {
         let _ = cx;
-        win::copy_file_reference(path)
-    };
+        win::copy_file_reference(path, expected)
+    }
     // Unsupported targets are rejected by `main.rs`, but keep the function total
     // so adding a platform cannot turn into a missing-return type error.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -232,15 +274,11 @@ pub(crate) fn copy_file_reference(path: &Path, cx: &App) -> anyhow::Result<FileC
         "no native file-reference clipboard backend"
     ));
 
+    #[cfg(not(windows))]
     match native {
         Ok(()) => Ok(FileCopy::File),
         Err(err) => {
-            // Windows may already have emptied the clipboard before it failed,
-            // so always put something back and report what was actually written.
             log::warn!("clipboard file reference failed, copying the path as text: {err:#}");
-            #[cfg(windows)]
-            win::copy_text(path.as_os_str())?;
-            #[cfg(not(windows))]
             cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
             Ok(FileCopy::PathText)
         }

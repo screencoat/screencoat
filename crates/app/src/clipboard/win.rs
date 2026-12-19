@@ -9,7 +9,7 @@ use windows_sys::Win32::{
             SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
-        Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
+        Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
     },
     UI::{
         Shell::DROPFILES,
@@ -17,30 +17,63 @@ use windows_sys::Win32::{
     },
 };
 
-/// BITMAPINFOHEADER + bottom-up BGR rows, each padded to a DWORD boundary.
+/// Opaque screenshots use padded BGR24. Transparent images need a V5 alpha mask.
 /// PNG remains the lossless representation, including alpha and HDR.
 pub(super) fn dib(image: &image::RgbaImage) -> Result<Vec<u8>> {
     let (width, height) = image.dimensions();
     ensure!(width > 0 && height > 0, "empty screenshot");
-    let stride = (width as usize * 3).next_multiple_of(4);
+    let alpha = image
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|pixel| pixel[3] != 255);
+    let header = if alpha { 124usize } else { 40 };
+    let stride = (width as usize * if alpha { 4 } else { 3 }).next_multiple_of(4);
     let len = stride
         .checked_mul(height as usize)
         .context("bitmap overflow")?;
     let size = u32::try_from(len)?;
     let mut bytes = Vec::new();
-    bytes.try_reserve_exact(40 + len)?;
-    bytes.resize(40 + len, 0);
-    bytes[..4].copy_from_slice(&40u32.to_le_bytes());
+    bytes.try_reserve_exact(header + len)?;
+    bytes.resize(header + len, 0);
+    bytes[..4].copy_from_slice(&(header as u32).to_le_bytes());
     bytes[4..8].copy_from_slice(&i32::try_from(width)?.to_le_bytes());
     bytes[8..12].copy_from_slice(&i32::try_from(height)?.to_le_bytes());
     bytes[12..14].copy_from_slice(&1u16.to_le_bytes());
-    bytes[14..16].copy_from_slice(&24u16.to_le_bytes());
+    bytes[14..16].copy_from_slice(&(if alpha { 32u16 } else { 24 }).to_le_bytes());
     bytes[20..24].copy_from_slice(&size.to_le_bytes());
+    if alpha {
+        bytes[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+        for (field, value) in bytes[40..60].as_chunks_mut::<4>().0.iter_mut().zip(
+            [
+                0x00ff0000u32,
+                0x0000ff00,
+                0x000000ff,
+                0xff000000,
+                0x73524742,
+            ], // RGBA, LCS_sRGB
+        ) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[108..112].copy_from_slice(&4u32.to_le_bytes()); // LCS_GM_IMAGES
+    }
     for (row, dest) in image
         .as_raw()
         .rchunks_exact(width as usize * 4)
-        .zip(bytes[40..].chunks_exact_mut(stride))
+        .zip(bytes[header..].chunks_exact_mut(stride))
     {
+        if alpha {
+            for (p, out) in row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dest.as_chunks_mut::<4>().0.iter_mut())
+            {
+                *out = [p[2], p[1], p[0], p[3]];
+            }
+            continue;
+        }
         for (pixel, bgr) in row
             .as_chunks::<4>()
             .0
@@ -107,7 +140,25 @@ impl Block {
     }
 }
 
-fn with_clipboard(write: impl FnOnce() -> Result<()>) -> Result<()> {
+struct Owner(windows_sys::Win32::Foundation::HWND);
+impl Drop for Owner {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.0);
+        }
+    }
+}
+
+struct ClipboardLock;
+impl Drop for ClipboardLock {
+    fn drop(&mut self) {
+        if unsafe { CloseClipboard() } == 0 {
+            log::warn!("CloseClipboard failed: {}", io::Error::last_os_error());
+        }
+    }
+}
+
+fn with_clipboard<T>(expected: Option<i64>, write: impl FnOnce() -> Result<T>) -> Result<T> {
     // EmptyClipboard requires an owner for subsequent writes. The overlay may
     // already be closed, so use a message-only window on this thread.
     unsafe {
@@ -128,17 +179,18 @@ fn with_clipboard(write: impl FnOnce() -> Result<()>) -> Result<()> {
         if owner.is_null() {
             return Err(io::Error::last_os_error()).context("clipboard owner");
         }
+        let owner = Owner(owner);
         let mut retries = 4;
-        let result = loop {
-            if OpenClipboard(owner) != 0 {
+        loop {
+            if OpenClipboard(owner.0) != 0 {
+                let _lock = ClipboardLock;
+                // Allocation and OpenClipboard retries may have taken time.
+                super::ensure_current(expected)?;
                 let result = if EmptyClipboard() == 0 {
                     Err(io::Error::last_os_error()).context("EmptyClipboard")
                 } else {
                     write()
                 };
-                if CloseClipboard() == 0 {
-                    break Err(io::Error::last_os_error()).context("CloseClipboard");
-                }
                 break result;
             }
             if retries == 0 {
@@ -146,21 +198,28 @@ fn with_clipboard(write: impl FnOnce() -> Result<()>) -> Result<()> {
             }
             retries -= 1;
             std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        DestroyWindow(owner);
-        result
+        }
     }
 }
 
-pub(super) fn write_screenshot(png: &[u8], bitmap: Option<&[u8]>) -> Result<()> {
+pub(super) fn write_screenshot(
+    png: &[u8],
+    bitmap: Option<&[u8]>,
+    expected: Option<i64>,
+) -> Result<()> {
     let format = unsafe { RegisterClipboardFormatW(windows_sys::w!("PNG")) };
-    write_image(format, png, "PNG", CF_DIB.into(), bitmap, "CF_DIB")
+    let (id, name) = if bitmap.is_some_and(|b| b.starts_with(&124u32.to_le_bytes())) {
+        (CF_DIBV5, "CF_DIBV5")
+    } else {
+        (CF_DIB, "CF_DIB")
+    };
+    write_image(format, png, "PNG", id.into(), bitmap, name, expected)
 }
 
-pub(super) fn write_gif(gif: &[u8], preview: Option<&[u8]>) -> Result<()> {
+pub(super) fn write_gif(gif: &[u8], preview: Option<&[u8]>, expected: Option<i64>) -> Result<()> {
     let format = unsafe { RegisterClipboardFormatW(windows_sys::w!("GIF")) };
     let png = unsafe { RegisterClipboardFormatW(windows_sys::w!("PNG")) };
-    write_image(format, gif, "GIF", png, preview, "PNG")
+    write_image(format, gif, "GIF", png, preview, "PNG", expected)
 }
 
 fn write_image(
@@ -170,6 +229,7 @@ fn write_image(
     fallback_format: u32,
     fallback_bytes: Option<&[u8]>,
     fallback_name: &str,
+    expected: Option<i64>,
 ) -> Result<()> {
     ensure!(format != 0, "cannot register {name} clipboard format");
     let original = Block::new(bytes)?;
@@ -182,7 +242,7 @@ fn write_image(
             .map_err(|e| log::warn!("clipboard: {fallback_name} allocation failed: {e:#}"))
             .ok()
     });
-    with_clipboard(|| {
+    with_clipboard(expected, || {
         original.publish(format)?;
         if let Some(block) = fallback {
             match block.publish(fallback_format) {
@@ -196,7 +256,7 @@ fn write_image(
     })
 }
 
-pub(super) fn copy_file_reference(path: &Path) -> Result<()> {
+pub(super) fn copy_file_reference(path: &Path, expected: Option<i64>) -> Result<super::FileCopy> {
     let header = size_of::<DROPFILES>();
     let mut bytes = vec![0; header];
     bytes[..4].copy_from_slice(&(header as u32).to_le_bytes());
@@ -208,18 +268,36 @@ pub(super) fn copy_file_reference(path: &Path) -> Result<()> {
             .chain([0, 0])
             .flat_map(u16::to_le_bytes),
     );
-    let block = Block::new(&bytes)?;
-    with_clipboard(|| block.publish(CF_HDROP.into()))
+    let file = Block::new(&bytes);
+    let fallback = text_block(path.as_os_str());
+    if file.is_err() && fallback.is_err() {
+        anyhow::bail!("cannot allocate file or path clipboard data");
+    }
+    // A failed CF_HDROP must not open a second clipboard transaction.
+    with_clipboard(expected, || {
+        match file.and_then(|block| block.publish(CF_HDROP.into())) {
+            Ok(()) => Ok(super::FileCopy::File),
+            Err(err) => {
+                log::warn!("clipboard file reference failed, copying path: {err:#}");
+                fallback?.publish(CF_UNICODETEXT.into())?;
+                Ok(super::FileCopy::PathText)
+            }
+        }
+    })
 }
 
-pub(super) fn copy_text(text: &std::ffi::OsStr) -> Result<()> {
+fn text_block(text: &std::ffi::OsStr) -> Result<Block> {
     let bytes: Vec<_> = text
         .encode_wide()
         .chain([0])
         .flat_map(u16::to_le_bytes)
         .collect();
-    let block = Block::new(&bytes)?;
-    with_clipboard(|| block.publish(CF_UNICODETEXT.into()))
+    Block::new(&bytes)
+}
+
+pub(super) fn copy_text(text: &std::ffi::OsStr, expected: Option<i64>) -> Result<()> {
+    let block = text_block(text)?;
+    with_clipboard(expected, || block.publish(CF_UNICODETEXT.into()))
 }
 
 #[cfg(test)]
@@ -231,6 +309,15 @@ mod tests {
         let data = dib(&pixels).unwrap();
         assert_eq!(&data[12..16], &[1, 0, 24, 0]);
         assert_eq!(&data[40..], &[6, 5, 4, 0, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn transparent_bitmap_has_explicit_alpha_and_bottom_up_bgra() {
+        let pixels = image::RgbaImage::from_raw(1, 2, vec![1, 2, 3, 128, 4, 5, 6, 0]).unwrap();
+        let data = dib(&pixels).unwrap();
+        assert_eq!(&data[..4], &124u32.to_le_bytes());
+        assert_eq!(&data[52..56], &0xff000000u32.to_le_bytes());
+        assert_eq!(&data[124..], &[6, 5, 4, 0, 3, 2, 1, 128]);
     }
 
     #[test]
@@ -259,7 +346,7 @@ mod tests {
         let pixels = image::RgbaImage::from_pixel(5, 3, image::Rgba([1, 2, 3, 255]));
         let png = snapit_capture::encode_png(&pixels).unwrap();
         let data = history_dib(&png).unwrap();
-        write_screenshot(&png, Some(&data)).unwrap();
+        write_screenshot(&png, Some(&data), None).unwrap();
         // Reopen after the temporary owner window has gone away.
         unsafe {
             assert_ne!(OpenClipboard(null_mut()), 0);

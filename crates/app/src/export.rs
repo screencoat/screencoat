@@ -369,7 +369,11 @@ impl ExportComposition {
         self.frozen_png.is_none() && self.hdr_source.is_none() && self.clean_sdr.is_disk()
     }
 
-    pub fn write_clipboard_png(&self, dir: &Path) -> std::result::Result<PathBuf, String> {
+    pub fn write_clipboard_png(
+        &self,
+        dir: &Path,
+        history: Option<&Path>,
+    ) -> std::result::Result<PathBuf, String> {
         std::fs::create_dir_all(dir).map_err(|error| format!("{error:#}"))?;
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -380,6 +384,19 @@ impl ExportComposition {
                 "snapit-copy-{}-{nonce}-{attempt}.png",
                 std::process::id()
             ));
+            // A separate directory entry survives history eviction without re-encoding.
+            if let Some(source) = history {
+                match std::fs::hard_link(source, &path) {
+                    Ok(()) => {
+                        log::info!("copy: linked history PNG into clipboard directory");
+                        return Ok(path);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => {
+                        log::warn!("copy: history link failed, encoding clipboard PNG: {err}")
+                    }
+                }
+            }
             if crate::managed_file::create(&path, |file| {
                 drop(file);
                 self.write_png(&path).map_err(anyhow::Error::msg)
@@ -790,10 +807,18 @@ mod tests {
                 .unwrap_or_default()
                 .as_nanos()
         ));
-        let path = composition.write_clipboard_png(&dir).unwrap();
+        let path = composition.write_clipboard_png(&dir, None).unwrap();
         assert!(path.exists());
         assert_eq!(&std::fs::read(&path).unwrap()[..8], b"\x89PNG\r\n\x1a\n");
-        std::fs::remove_file(path).unwrap();
+        let linked = composition.write_clipboard_png(&dir, Some(&path)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let fallback = composition.write_clipboard_png(&dir, Some(&path)).unwrap();
+        assert_eq!(
+            std::fs::read(&linked).unwrap(),
+            std::fs::read(&fallback).unwrap()
+        );
+        std::fs::remove_file(linked).unwrap();
+        std::fs::remove_file(fallback).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 
