@@ -90,7 +90,7 @@ impl Controller {
         Ok(kind)
     }
 
-    /// One ordering across all capture, pin, editor and history windows.
+    /// One ordering across all capture, pin and history windows.
     pub(crate) fn next_copy_serial(&mut self) -> OperationToken {
         self.copy_serial.advance()
     }
@@ -116,12 +116,7 @@ impl Controller {
         self.clipboard_file.replace(path)
     }
 
-    pub(super) fn remember_and_copy(
-        &mut self,
-        captured: Captured,
-        editor: Option<WeakEntity<ImageEditorView>>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn remember_and_copy(&mut self, captured: Captured, cx: &mut Context<Self>) {
         if captured.composition.clipboard_uses_file() {
             self.last_capture = Some(captured.clone());
             let history_task = HistoryStore::global(cx).update(cx, |history, cx| {
@@ -134,22 +129,21 @@ impl Controller {
                     )
                 })
             });
-            self.copy_image_inner(captured, history_task, editor, cx);
+            self.copy_image_inner(captured, history_task, cx);
         } else {
             self.remember(&captured, cx);
-            self.copy_image_inner(captured, None, editor, cx);
+            self.copy_image_inner(captured, None, cx);
         }
     }
 
     pub(crate) fn copy_image(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.copy_image_inner(captured, None, None, cx);
+        self.copy_image_inner(captured, None, cx);
     }
 
     fn copy_image_inner(
         &mut self,
         captured: Captured,
         history_task: Option<Task<Result<Option<PathBuf>>>>,
-        editor: Option<WeakEntity<ImageEditorView>>,
         cx: &mut Context<Self>,
     ) {
         let busy = self.begin_busy(Busy::Encoding);
@@ -180,7 +174,7 @@ impl Controller {
                 let result = payload.and_then(|payload| {
                     payload.publish(pending.revision, cx).map_err(|error| format!("{error:#}"))
                 });
-                let message = match result {
+                match result {
                     Ok((outcome, backing)) => {
                         let previous = match backing {
                             Some(path) => this.replace_clipboard_file(copy_serial, path),
@@ -196,18 +190,9 @@ impl Controller {
                             ms(encode),
                             ms(writing.elapsed())
                         );
-                        let message = outcome.message(width, height);
-                        this.inform(message.clone(), cx);
-                        message
+                        this.inform(outcome.message(width, height), cx);
                     }
-                    Err(err) => {
-                        let message = t!("controller.copy_failed", error = err).to_string();
-                        this.fail(message.clone(), cx);
-                        message
-                    }
-                };
-                if let Some(editor) = editor {
-                    editor.update(cx, |view, cx| view.show_toast(message, cx)).ok();
+                    Err(err) => this.fail(t!("controller.copy_failed", error = err).to_string(), cx),
                 }
                 this.finish_still_export(busy, cx);
             })

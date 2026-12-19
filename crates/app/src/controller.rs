@@ -35,7 +35,6 @@ use crate::export::{ExportComposition, WatermarkUse};
 use crate::history_store::HistoryStore;
 use crate::history_view::HistoryView;
 use crate::hotkey::HotkeyAction;
-use crate::image_editor::ImageEditorView;
 use crate::live_annotate::{LiveEvent, LiveSession};
 use crate::native_window::{Popup, open_popup};
 use crate::ocr_view::OcrView;
@@ -66,12 +65,6 @@ impl OperationToken {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScrollFinishAction {
-    Export(StillAction),
-    Edit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StillAction {
     Copy,
     Save,
@@ -95,22 +88,13 @@ impl StillAction {
             SessionCommand::Save => Some(Self::Save),
             SessionCommand::Pin => Some(Self::Pin),
             SessionCommand::Recognize => Some(Self::Recognize),
-            SessionCommand::Edit
-            | SessionCommand::Cancel
-            | SessionCommand::Scroll
-            | SessionCommand::Record(_) => None,
+            SessionCommand::Cancel | SessionCommand::Scroll | SessionCommand::Record(_) => None,
         }
     }
 
     fn asynchronous_export(self) -> bool {
         matches!(self, Self::Copy | Self::Save)
     }
-}
-
-pub(crate) enum StillOrigin {
-    Selection(Option<pin::Placement>),
-    Scroll,
-    Editor(WeakEntity<ImageEditorView>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -255,7 +239,7 @@ struct ActiveScroll {
     annotation_mode: Option<ScrollAnnotationMode>,
     preview_visible: bool,
     finishing: bool,
-    pending_finish: Option<ScrollFinishAction>,
+    pending_finish: Option<StillAction>,
     last_warning: bool,
 }
 
@@ -438,7 +422,6 @@ pub struct Controller {
     pending_close: Vec<AnyWindowHandle>,
     recording: Option<ActiveRecording>,
     scroll: Option<ActiveScroll>,
-    image_editors: Vec<AnyWindowHandle>,
     watermark_editor: Option<AnyWindowHandle>,
     workflow_serial: OperationToken,
     log_operation: Option<u64>,
@@ -486,7 +469,6 @@ impl Controller {
             pending_close: Vec::new(),
             recording: None,
             scroll: None,
-            image_editors: Vec::new(),
             watermark_editor: None,
             workflow_serial: OperationToken::default(),
             log_operation: None,
@@ -521,9 +503,6 @@ impl Controller {
                             slot.handle = None;
                         }
                     }
-                    controller
-                        .image_editors
-                        .retain(|handle| handle.window_id() != window_id);
                     if controller
                         .watermark_editor
                         .is_some_and(|handle| handle.window_id() == window_id)
@@ -660,7 +639,7 @@ impl Controller {
                 if queue {
                     self.queued_capture = Some(intent);
                 }
-                self.finish_scroll(ScrollFinishAction::Export(StillAction::Copy), cx);
+                self.finish_scroll(StillAction::Copy, cx);
             }
             (HotkeyRoute::Capture, Some(intent)) => self.start_capture(intent, cx),
         }
@@ -1268,11 +1247,10 @@ impl Controller {
         };
         let multi = active.session.read(cx).multi_selection();
         let composed = active.session.read(cx).is_composed();
-        let edit_mode = command == SessionCommand::Edit;
         let bake = action.is_some_and(|action| action != StillAction::Recognize);
-        let needs_pixels = action.is_some() || edit_mode;
+        let needs_pixels = action.is_some();
         let (image, record_target, live_scale) = active.session.update(cx, |session, _| {
-            if bake || edit_mode {
+            if bake {
                 session.finish_annotations();
             }
             let hdr = if needs_pixels {
@@ -1284,10 +1262,8 @@ impl Controller {
                 .then(|| session.crop_selections())
                 .flatten()
                 .map(|(image, _bounds, scale)| {
-                    let shapes = ((bake || edit_mode)
-                        && !multi
-                        && !session.annotations().committed().is_empty())
-                    .then(|| Arc::new(session.annotations().committed().to_vec()));
+                    let shapes = (bake && !multi && !session.annotations().committed().is_empty())
+                        .then(|| Arc::new(session.annotations().committed().to_vec()));
                     Captured::new(image, hdr, scale, shapes, watermark.clone())
                 });
             let record_target = session.selected_frame().map(|(frame, bounds)| {
@@ -1325,7 +1301,7 @@ impl Controller {
             ) || image.is_none()
             {
                 self.restore_previous_app();
-            } else if matches!(command, SessionCommand::Recognize | SessionCommand::Edit) {
+            } else if matches!(command, SessionCommand::Recognize) {
                 self.pending_restore_app = None;
             }
             self.close_selection(cx);
@@ -1343,15 +1319,6 @@ impl Controller {
         let async_still = action.is_some_and(StillAction::asynchronous_export) && image.is_some();
         match (command, image) {
             (SessionCommand::Cancel, _) => {}
-            (SessionCommand::Edit, Some(captured)) => {
-                let display_id = record_target
-                    .filter(|_| !multi)
-                    .and_then(|(_, _, display_id, _, _)| display_id);
-                let image = (*captured.clean_sdr).clone();
-                let hdr = captured.composition.hdr_source().cloned();
-                let shapes = captured.composition.shapes().clone();
-                self.open_image_editor(image, hdr, captured.scale, display_id, shapes, true, cx);
-            }
             (SessionCommand::Scroll, _) if let Some((target, scale)) = live_target => {
                 self.start_scroll(target, scale, cx);
             }
@@ -1366,7 +1333,7 @@ impl Controller {
                         bounds: Bounds::new(display_bounds.origin + bounds.origin, bounds.size),
                     },
                 );
-                self.dispatch_still(action, captured, StillOrigin::Selection(placement), cx);
+                self.dispatch_still(action, captured, placement, cx);
             }
             (_, None) => self.fail(t!("controller.selection_empty").to_string(), cx),
         }
@@ -1424,28 +1391,22 @@ impl Controller {
     }
 
     /// Keep a capture for "pin last capture" and auto-save it to history.
-    pub(crate) fn remember(&mut self, captured: &Captured, cx: &mut Context<Self>) {
+    fn remember(&mut self, captured: &Captured, cx: &mut Context<Self>) {
         self.last_capture = Some(captured.clone());
         HistoryStore::global(cx).update(cx, |history, cx| {
             history.add_image(captured.composition.clone(), captured.scale, None, cx)
         });
     }
 
-    pub(crate) fn dispatch_still(
+    fn dispatch_still(
         &mut self,
         action: StillAction,
         captured: Captured,
-        origin: StillOrigin,
+        placement: Option<pin::Placement>,
         cx: &mut Context<Self>,
     ) {
         match action {
-            StillAction::Copy => {
-                let editor = match origin {
-                    StillOrigin::Editor(view) => Some(view),
-                    _ => None,
-                };
-                self.remember_and_copy(captured, editor, cx);
-            }
+            StillAction::Copy => self.remember_and_copy(captured, cx),
             StillAction::Recognize => self.recognize(captured, cx),
             StillAction::Save => {
                 self.remember(&captured, cx);
@@ -1453,10 +1414,6 @@ impl Controller {
             }
             StillAction::Pin => {
                 self.remember(&captured, cx);
-                let placement = match origin {
-                    StillOrigin::Selection(placement) => placement,
-                    _ => None,
-                };
                 self.open_pin_async(captured, placement, cx);
             }
         }
@@ -1609,96 +1566,6 @@ impl Controller {
         .detach();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn open_image_editor(
-        &mut self,
-        image: ImageSource,
-        hdr: Option<Arc<HdrImage>>,
-        scale: f32,
-        display_id: Option<gpui_kit::DisplayId>,
-        shapes: Arc<Vec<Shape>>,
-        initial_crop_mode: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_image_editor_inner(
-            image,
-            hdr,
-            scale,
-            display_id,
-            shapes,
-            initial_crop_mode,
-            false,
-            cx,
-        );
-    }
-
-    pub(crate) fn open_image_editor_from_history(
-        &mut self,
-        image: ImageSource,
-        scale: f32,
-        display_id: Option<gpui_kit::DisplayId>,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_image_editor_inner(
-            image,
-            None,
-            scale,
-            display_id,
-            Arc::new(Vec::new()),
-            true,
-            true,
-            cx,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn open_image_editor_inner(
-        &mut self,
-        image: ImageSource,
-        hdr: Option<Arc<HdrImage>>,
-        scale: f32,
-        display_id: Option<gpui_kit::DisplayId>,
-        shapes: Arc<Vec<Shape>>,
-        initial_crop_mode: bool,
-        already_recorded: bool,
-        cx: &mut Context<Self>,
-    ) {
-        // The editor does not read the controller while it is constructed, so
-        // open it synchronously and handle failure before this update returns.
-        // Deferring used to silently lose the image after teardown.
-        self.pending_restore_app = None;
-        match crate::image_editor::open(
-            image,
-            hdr,
-            scale,
-            display_id,
-            shapes,
-            initial_crop_mode,
-            already_recorded,
-            cx,
-        ) {
-            Ok(handle) => {
-                self.image_editors.push(handle);
-                self.sync_dock_visible(cx);
-                #[cfg(target_os = "macos")]
-                crate::overlay::activate_app_single_window();
-                #[cfg(not(target_os = "macos"))]
-                cx.activate(true);
-            }
-            Err(err) => {
-                log::error!("failed to open scroll editor: {err:#}");
-                self.fail(
-                    t!(
-                        "controller.scroll_failed",
-                        error = format!("editor: {err:#}")
-                    )
-                    .to_string(),
-                    cx,
-                );
-            }
-        }
-    }
-
     pub fn open_watermark_editor(
         &mut self,
         target: snapit_store::WatermarkTarget,
@@ -1739,7 +1606,7 @@ impl Controller {
         });
     }
 
-    /// macOS: the Dock icon is visible only while a panel or editor window is open.
+    /// macOS: the Dock icon is visible only while a panel or the watermark designer is open.
     fn sync_dock_visible(&self, cx: &mut App) {
         let open = cx.windows();
         let any_panel = self.panels.iter().any(|slot| {
@@ -1748,15 +1615,11 @@ impl Controller {
                     .any(|window| window.window_id() == handle.window_id())
             })
         });
-        let any_editor = self.image_editors.iter().any(|handle| {
-            open.iter()
-                .any(|window| window.window_id() == handle.window_id())
-        });
         let has_watermark_editor = self.watermark_editor.is_some_and(|handle| {
             open.iter()
                 .any(|window| window.window_id() == handle.window_id())
         });
-        appearance::set_dock_visible(any_panel || any_editor || has_watermark_editor, cx);
+        appearance::set_dock_visible(any_panel || has_watermark_editor, cx);
     }
 
     /// Retitle open panels after the UI language changes.
@@ -1768,12 +1631,6 @@ impl Controller {
             let title = panel_title(panel);
             handle
                 .update(cx, |_, window, _| window.set_window_title(&title))
-                .ok();
-        }
-        let editor_title = t!("image_editor.title").to_string();
-        for handle in &self.image_editors {
-            handle
-                .update(cx, |_, window, _| window.set_window_title(&editor_title))
                 .ok();
         }
         if let Some(handle) = self.watermark_editor {
@@ -2536,7 +2393,6 @@ mod tests {
                 .watermark(),
             WatermarkUse::History
         );
-        assert_eq!(StillAction::from_command(SessionCommand::Edit), None);
     }
 
     #[test]

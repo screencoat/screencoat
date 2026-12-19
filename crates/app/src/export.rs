@@ -15,7 +15,7 @@ use snapit_store::{WatermarkKind as ConfigKind, WatermarkPreset};
 use crate::annotate::{Shape, bake, bake_hdr};
 
 /// Explicit exports must keep the requested watermark. An automatic history
-/// entry must not prevent OCR or closing an editor when an asset is missing.
+/// entry must not prevent OCR when an asset is missing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WatermarkUse {
     Export(WatermarkTarget),
@@ -220,14 +220,6 @@ impl ExportComposition {
             .as_ref()
             .map(|image| (image.width(), image.height()))
             .unwrap_or_else(|| self.clean_sdr.dimensions())
-    }
-
-    pub(crate) fn hdr_source(&self) -> Option<&Arc<HdrImage>> {
-        self.hdr_source.as_ref()
-    }
-
-    pub(crate) fn shapes(&self) -> &Arc<Vec<Shape>> {
-        &self.shapes
     }
 
     pub fn result(&self) -> std::result::Result<Arc<ExportResult>, String> {

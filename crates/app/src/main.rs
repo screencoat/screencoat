@@ -29,7 +29,6 @@ mod history_store;
 mod history_view;
 mod hotkey;
 mod i18n;
-mod image_editor;
 mod instance;
 mod live_annotate;
 mod logging;
@@ -164,7 +163,6 @@ fn main() {
         pin::init(cx);
         watermark_editor::init(cx);
         scroll_bar::init(cx);
-        image_editor::init(cx);
 
         cx.bind_keys([
             KeyBinding::new(shortcut!("q"), Quit, None),

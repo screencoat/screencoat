@@ -66,7 +66,6 @@ actions!(
         ScrollCapture,
         RecordAnimation,
         RecordVideo,
-        EditSelection,
         UndoAnnotations,
         ClearAnnotations,
         SelectFullScreen,
@@ -82,7 +81,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", ConfirmSelection, Some(CONTEXT)),
         KeyBinding::new("f", SelectFullScreen, Some(CONTEXT)),
         KeyBinding::new("c", CopyColor, Some(CONTEXT)),
-        KeyBinding::new("e", EditSelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("c"), CopySelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("s"), SaveSelection, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("z"), UndoAnnotations, Some(CONTEXT)),
@@ -1442,22 +1440,8 @@ impl OverlayView {
                                     },
                                 )),
                             )
+                            .content(capture_toolbar::toolbar_divider(&theme))
                         })
-                        .child(
-                            capture_toolbar::toolbar_button(
-                                "edit-selection",
-                                LucideIcon::Crop,
-                                t!("overlay.edit").to_string(),
-                                false,
-                                false,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.request(SessionCommand::Edit, cx)
-                                }),
-                            ),
-                        )
-                        .content(capture_toolbar::toolbar_divider(&theme))
                         .map(|toolbar| {
                             let ocr_overlay = overlay.clone();
                             let pin_overlay = overlay.clone();
@@ -2447,12 +2431,6 @@ impl Render for OverlayView {
                     return;
                 }
                 this.request(SessionCommand::Record(RecordFormat::Mp4), cx)
-            }))
-            .on_action(cx.listener(|this, _: &EditSelection, _, cx| {
-                if this.typing(cx) || !this.selection_committed(cx) {
-                    return;
-                }
-                this.request(SessionCommand::Edit, cx)
             }))
             .on_action(cx.listener(|this, _: &UndoAnnotations, _, cx| {
                 this.style_open = false;

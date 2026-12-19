@@ -1,8 +1,8 @@
 //! Host-agnostic pointer, keyboard and IME handling for an annotation
 //! [`Layer`].
 //!
-//! Every view that hosts a layer (the capture overlay, scroll annotation, the
-//! image editor, the live drawing canvas) maps its window events to
+//! Every view that hosts a layer (the capture overlay, scroll annotation,
+//! the live drawing canvas) maps its window events to
 //! layer-local logical points and calls these, so the press order, the text
 //! keys and the IME answers stay the same everywhere.
 

@@ -96,7 +96,7 @@ pub enum Tool {
 }
 
 /// Availability depends on what the canvas can render, independently of
-/// whether it lives in an overlay, the scrolling bar or the editor.
+/// whether the image comes from a selection or a scrolling capture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Image,
@@ -690,14 +690,6 @@ impl Layer {
     pub fn new(defaults: AnnotationConfig) -> Self {
         Self {
             defaults,
-            ..Self::default()
-        }
-    }
-
-    pub fn from_shapes(defaults: AnnotationConfig, shapes: Arc<Vec<Shape>>) -> Self {
-        Self {
-            defaults,
-            shapes,
             ..Self::default()
         }
     }
@@ -1733,7 +1725,7 @@ fn average_hdr(raw: &[u8], width: u32, x0: i32, y0: i32, x1: i32, y1: i32) -> [f
 /// never inherit the previous frame's colours.
 #[derive(Clone, Copy)]
 pub(crate) struct MosaicSource<'a> {
-    pub image: MosaicImage<'a>,
+    image: &'a RgbaImage,
     pub stamp: u64,
     /// Shape/clip coordinates are logical; this converts them to source pixels.
     /// Full-resolution captures use their layout scale, while a downscaled
@@ -1745,26 +1737,10 @@ pub(crate) struct MosaicSource<'a> {
     use_layout_scale: bool,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum MosaicImage<'a> {
-    Memory(&'a RgbaImage),
-    Source(&'a ImageSource),
-}
-
 impl<'a> MosaicSource<'a> {
     pub fn memory(image: &'a RgbaImage, stamp: u64) -> Self {
         Self {
-            image: MosaicImage::Memory(image),
-            stamp,
-            pixels_per_logical_unit: 1.0,
-            origin: [0.0, 0.0],
-            use_layout_scale: true,
-        }
-    }
-
-    pub fn source(image: &'a ImageSource, stamp: u64) -> Self {
-        Self {
-            image: MosaicImage::Source(image),
+            image,
             stamp,
             pixels_per_logical_unit: 1.0,
             origin: [0.0, 0.0],
@@ -1782,7 +1758,7 @@ impl<'a> MosaicSource<'a> {
         pixels_per_logical_unit: f32,
     ) -> Self {
         Self {
-            image: MosaicImage::Memory(image),
+            image,
             stamp,
             pixels_per_logical_unit: if pixels_per_logical_unit.is_finite()
                 && pixels_per_logical_unit > 0.0
@@ -1942,17 +1918,6 @@ impl MosaicCache {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
     }
-}
-
-pub(crate) fn shift_shapes(shapes: &[Shape], dx: f32, dy: f32) -> Vec<Shape> {
-    shapes
-        .iter()
-        .cloned()
-        .map(|mut shape| {
-            shape.shift(dx, dy);
-            shape
-        })
-        .collect()
 }
 
 pub(crate) fn paint_layer(
@@ -2269,12 +2234,8 @@ fn mosaic_blocks(
     source: MosaicSource<'_>,
     clip: [f32; 4],
 ) -> Vec<MosaicBlock> {
-    const DISK_CHUNK_BYTES: usize = 4 * 1024 * 1024;
     let pixels_per_logical_unit = source.pixels_per_logical_unit;
-    let source_height = match source.image {
-        MosaicImage::Memory(image) => image.height(),
-        MosaicImage::Source(image) => image.height(),
-    };
+    let source_height = source.image.height();
     let clip = [
         clip[0] - source.origin[0],
         clip[1] - source.origin[1],
@@ -2289,9 +2250,6 @@ fn mosaic_blocks(
     }
     let block = block_size.max(2.0);
     let mut blocks: Vec<MosaicBlock> = Vec::new();
-    let vis_py_end = ((y + h).min(clip[3]) * pixels_per_logical_unit).round() as i32;
-    let vis_py_end = vis_py_end.clamp(0, source_height as i32);
-    let mut disk_chunk: Option<(i32, i32, RgbaImage)> = None;
     let mut row = y;
     while row < y + h {
         let bh = block.min(y + h - row);
@@ -2307,31 +2265,6 @@ fn mosaic_blocks(
             row += bh;
             continue;
         }
-        let (image, chunk_base_y) = match source.image {
-            MosaicImage::Memory(image) => (image, 0),
-            MosaicImage::Source(image) => {
-                let need_load = !disk_chunk
-                    .as_ref()
-                    .is_some_and(|(s, e, _)| py_start >= *s && py_end <= *e);
-                if need_load {
-                    let row_bytes = (image.width() as usize * 4).max(1);
-                    let max_rows = (DISK_CHUNK_BYTES / row_bytes).max(1) as i32;
-                    let chunk_end = (py_start + max_rows).min(vis_py_end).max(py_end);
-                    match image.read_rows(py_start as u32, (chunk_end - py_start) as u32) {
-                        Ok(loaded) => {
-                            disk_chunk = Some((py_start, chunk_end, loaded));
-                        }
-                        Err(error) => {
-                            log::warn!("mosaic preview read failed: {error:#}");
-                            row += bh;
-                            continue;
-                        }
-                    }
-                }
-                let (chunk_start, _, loaded) = disk_chunk.as_ref().expect("disk chunk loaded");
-                (loaded, *chunk_start)
-            }
-        };
         let mut col = x;
         while col < x + w {
             let bw = block.min(x + w - col);
@@ -2340,10 +2273,8 @@ fn mosaic_blocks(
                 continue;
             }
             let px0 = (col * pixels_per_logical_unit).round() as i32;
-            let py0 = (row * pixels_per_logical_unit).round() as i32;
             let px1 = ((col + bw) * pixels_per_logical_unit).round() as i32;
-            let py1 = ((row + bh) * pixels_per_logical_unit).round() as i32;
-            let color = average_rgba(image, px0, py0 - chunk_base_y, px1, py1 - chunk_base_y);
+            let color = average_rgba(source.image, px0, py_start, px1, py_end);
             let joined = match blocks.last_mut() {
                 Some(last)
                     if last.color == color

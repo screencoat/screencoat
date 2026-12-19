@@ -27,7 +27,7 @@ use snapit_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning
 
 use crate::annotate::{self, Tool};
 use crate::capture_toolbar::{self, ExportActionLabels};
-use crate::controller::{Controller, ScrollFinishAction, StillAction};
+use crate::controller::{Controller, StillAction};
 use crate::native_window::exclude_from_capture;
 use crate::session;
 
@@ -36,7 +36,6 @@ actions!(
     [
         FinishCopy,
         FinishSave,
-        FinishEdit,
         CancelScroll,
         ToggleAutoScroll,
         TogglePreview,
@@ -62,7 +61,6 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", CancelScroll, Some(CONTEXT)),
         KeyBinding::new("enter", FinishCopy, Some(CONTEXT)),
         KeyBinding::new(crate::shortcut!("s"), FinishSave, Some(CONTEXT)),
-        KeyBinding::new("e", FinishEdit, Some(CONTEXT)),
         KeyBinding::new("space", ToggleAutoScroll, Some(CONTEXT)),
     ]);
 }
@@ -264,7 +262,6 @@ pub(crate) fn render_scroll_bar_card(
     let auto_down_hint = t!("scroll.auto_down_hint").to_string();
     let preview_hint = t!("scroll.preview_toggle").to_string();
     let reset_hint = t!("scroll.reset").to_string();
-    let edit_hint = t!("scroll.edit").to_string();
 
     let undo_ctrl = controller.clone();
     let clear_ctrl = controller.clone();
@@ -272,7 +269,6 @@ pub(crate) fn render_scroll_bar_card(
     let auto_down_ctrl = controller.clone();
     let preview_ctrl = controller.clone();
     let reset_ctrl = controller.clone();
-    let edit_ctrl = controller.clone();
     let ocr_ctrl = controller.clone();
     let pin_ctrl = controller.clone();
     let save_ctrl = controller.clone();
@@ -352,20 +348,6 @@ pub(crate) fn render_scroll_bar_card(
                 reset_ctrl.update(cx, |controller, cx| controller.reset_scroll(cx));
             }),
         )
-        .child(
-            capture_toolbar::toolbar_button(
-                SharedString::from(format!("{id_prefix}-edit")),
-                LucideIcon::Crop,
-                edit_hint,
-                false,
-                !can_export,
-            )
-            .on_click(move |_, _, cx| {
-                edit_ctrl.update(cx, |controller, cx| {
-                    controller.finish_scroll(ScrollFinishAction::Edit, cx)
-                });
-            }),
-        )
         .content(capture_toolbar::toolbar_divider(theme)),
         id_prefix,
         ExportActionLabels::scroll(),
@@ -373,17 +355,17 @@ pub(crate) fn render_scroll_bar_card(
         !can_act,
         move |_, _, cx| {
             ocr_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Export(StillAction::Recognize), cx)
+                controller.finish_scroll(StillAction::Recognize, cx)
             });
         },
         move |_, _, cx| {
             pin_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Export(StillAction::Pin), cx)
+                controller.finish_scroll(StillAction::Pin, cx)
             });
         },
         move |_, _, cx| {
             save_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Export(StillAction::Save), cx)
+                controller.finish_scroll(StillAction::Save, cx)
             });
         },
         move |_, _, cx| {
@@ -391,7 +373,7 @@ pub(crate) fn render_scroll_bar_card(
         },
         move |_, _, cx| {
             copy_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Export(StillAction::Copy), cx)
+                controller.finish_scroll(StillAction::Copy, cx)
             });
         },
     );
@@ -430,7 +412,7 @@ impl ScrollBar {
         }
     }
 
-    fn finish(&mut self, action: ScrollFinishAction, cx: &mut Context<Self>) {
+    fn finish(&mut self, action: StillAction, cx: &mut Context<Self>) {
         self.controller
             .update(cx, |controller, cx| controller.finish_scroll(action, cx));
     }
@@ -502,17 +484,12 @@ impl Render for ScrollBar {
             .size_full()
             .on_action(cx.listener(|this, _: &FinishCopy, _, cx| {
                 if this.controller.read(cx).can_finish_scroll() {
-                    this.finish(ScrollFinishAction::Export(StillAction::Copy), cx);
+                    this.finish(StillAction::Copy, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FinishSave, _, cx| {
                 if this.controller.read(cx).can_finish_scroll() {
-                    this.finish(ScrollFinishAction::Export(StillAction::Save), cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FinishEdit, _, cx| {
-                if this.controller.read(cx).can_finish_scroll() {
-                    this.finish(ScrollFinishAction::Edit, cx);
+                    this.finish(StillAction::Save, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &CancelScroll, _, cx| {

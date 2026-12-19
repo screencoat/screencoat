@@ -1,4 +1,4 @@
-//! One sequential worker follows the latest visible range in each pin or editor.
+//! One sequential worker follows the latest visible range in each pin.
 use crate::session;
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::{AsyncApp, Context, RenderImage, Task, WeakEntity};

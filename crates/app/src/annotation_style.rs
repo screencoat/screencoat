@@ -313,7 +313,7 @@ const WHEEL_PIXELS_PER_NOTCH: f32 = 40.;
 
 /// Whether a wheel event over an annotation view changes the size: Alt+wheel
 /// does in every view, the plain wheel too where it has nothing to scroll
-/// (`view_scrolls`: the image editor and scroll annotation scroll with it).
+/// (`view_scrolls`: scroll annotation uses the wheel for scrolling).
 /// Other modifiers keep their meaning (Ctrl zooms, Shift scrolls sideways).
 pub fn wheel_changes_size(modifiers: &Modifiers, view_scrolls: bool) -> bool {
     if modifiers.control || modifiers.platform || modifiers.shift || modifiers.function {

@@ -1026,7 +1026,7 @@ impl Controller {
         self.resume_queued_capture(cx);
     }
 
-    pub fn finish_scroll(&mut self, action: ScrollFinishAction, cx: &mut Context<Self>) {
+    pub fn finish_scroll(&mut self, action: StillAction, cx: &mut Context<Self>) {
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
@@ -1047,10 +1047,8 @@ impl Controller {
             return;
         }
         let usage = match action {
-            ScrollFinishAction::Export(StillAction::Recognize) | ScrollFinishAction::Edit => {
-                WatermarkUse::Skip
-            }
-            ScrollFinishAction::Export(action) => action.watermark(),
+            StillAction::Recognize => WatermarkUse::Skip,
+            _ => action.watermark(),
         };
         let watermark = match usage.resolve(cx) {
             Ok(spec) => spec,
@@ -1073,7 +1071,6 @@ impl Controller {
         let mut annotation_content_shift = active.annotation_content_shift;
         let mut annotation_reset_pending = active.annotation_reset_pending;
         let scale = active.scale;
-        let display_id = active.display_id;
         active.finishing = true;
         self.busy = Some(Busy::Encoding);
         cx.notify();
@@ -1112,30 +1109,15 @@ impl Controller {
             };
             this.update(cx, |this, cx| {
                 let restore_app = !matches!(&image, Ok(Some(_)))
-                    || matches!(
-                        action,
-                        ScrollFinishAction::Export(StillAction::Copy | StillAction::Pin)
-                    );
+                    || matches!(action, StillAction::Copy | StillAction::Pin);
                 this.finish_scroll_ui(restore_app, cx);
-                let hands_off_export = matches!(&image, Ok(Some(_)))
-                    && matches!(action, ScrollFinishAction::Export(a) if a.asynchronous_export());
+                let hands_off_export =
+                    matches!(&image, Ok(Some(_))) && action.asynchronous_export();
                 match image {
-                    Ok(Some((image, shapes))) => match action {
-                        ScrollFinishAction::Edit => this.open_image_editor(
-                            ImageSource::from(image),
-                            None,
-                            scale,
-                            display_id,
-                            shapes,
-                            false,
-                            cx,
-                        ),
-                        ScrollFinishAction::Export(action) => {
-                            let captured =
-                                Captured::new(image, None, scale, Some(shapes), watermark);
-                            this.dispatch_still(action, captured, StillOrigin::Scroll, cx);
-                        }
-                    },
+                    Ok(Some((image, shapes))) => {
+                        let captured = Captured::new(image, None, scale, Some(shapes), watermark);
+                        this.dispatch_still(action, captured, None, cx);
+                    }
                     Ok(None) => {
                         this.fail(t!("controller.scroll_empty").to_string(), cx);
                     }

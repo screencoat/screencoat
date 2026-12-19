@@ -1,10 +1,10 @@
 //! Shared floating toolbar building blocks for capture, scrolling-capture
-//! annotation, scroll control bar, long-image editor and live drawing.
+//! annotation, scroll control bar and live drawing.
 //!
 //! Every annotation host builds its toolbar row from the same pieces: the tool
 //! group ([`annotation_toolbar`]) and the style section
 //! ([`render_style_section`]), shown either inline in that row (live drawing)
-//! or in an on-demand [`style_card`] next to it (overlay, image editor).
+//! or in an on-demand [`style_card`] next to it (overlay, scroll annotation).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -117,10 +117,9 @@ pub struct Row {
 impl Row {
     // The shared tools, Undo and Clear are counted once. Only the trailing
     // workflow commands and the leading pointer vary between surfaces.
-    pub const SELECTION: Self = Self::new(Surface::Image, 4 + 5, 3, 0.);
-    pub const SCROLL: Self = Self::new(Surface::Image, 5 + 5, 3, 8. + GAP);
+    pub const SELECTION: Self = Self::new(Surface::Image, 3 + 5, 3, 0.);
+    pub const SCROLL: Self = Self::new(Surface::Image, 4 + 5, 3, 8. + GAP);
     pub const LIVE: Self = Self::new(Surface::Live, 2, 3, 300. + GAP);
-    const EDITOR: Self = Self::new(Surface::Image, 3, 2, 280.);
 
     const fn new(surface: Surface, actions: usize, dividers: usize, extra: f32) -> Self {
         Self {
@@ -192,7 +191,6 @@ pub enum Host {
     Live {
         controls: Box<(Button, Div)>,
     },
-    Editor,
 }
 
 fn grip(theme: &Theme, drag: DragHandler) -> Div {
@@ -230,17 +228,15 @@ pub fn annotation_toolbar(
         Host::Selection { .. } => Row::SELECTION.button(available),
         Host::Scroll { .. } => Row::SCROLL.button(available),
         Host::Live { .. } => Row::LIVE.button(available),
-        // Leave room for export buttons and native title bar controls.
-        Host::Editor => Row::EDITOR.button(available),
     };
     let mut toolbar = Toolbar::new(SharedString::from(format!("{id_prefix}-tools")))
         .with_size(button)
         .min_h_0()
         .p_0()
-        .gap(px(GAP));
-    if !matches!(host, Host::Editor) {
-        toolbar = toolbar.h(px(HEIGHT - 2.)).px(px(PADDING));
-    }
+        .gap(px(GAP))
+        .h(px(HEIGHT - 2.))
+        .px(px(PADDING));
+
     let (surface, inline_style) = match host {
         Host::Selection { drag, multiple } => {
             toolbar = toolbar.content(grip(theme, drag));
@@ -272,7 +268,6 @@ pub fn annotation_toolbar(
                 .child(pointer);
             (Surface::Live, Some(style))
         }
-        Host::Editor => (Surface::Image, None),
     };
     let on_select = Rc::new(on_select);
     for tool in Tool::for_surface(surface) {
@@ -426,7 +421,7 @@ pub type ColorPickHandler = Rc<dyn Fn(u32, &ClickEvent, &mut Window, &mut App) +
 /// How a style section offers colours.
 pub enum ColorControl<'a> {
     /// The palette chip; its popover needs room around the toolbar, so hosts
-    /// that draw inside a large window use it (overlay, image editor).
+    /// that draw inside a large window use it (overlay, scroll annotation).
     Picker(&'a Entity<ColorPickerState>),
     /// The palette as inline swatches, for a toolbar whose window is exactly
     /// the size of its card (live drawing): a popover would be clipped there.
@@ -522,7 +517,7 @@ pub fn render_annotation_style_bar(
 }
 
 /// The card that holds an on-demand style section next to a toolbar. It keeps
-/// clicks from reaching the surface below (a selection, the editor canvas) and,
+/// clicks from reaching the surface below (a selection or scrolling canvas) and,
 /// when `measured` is given, records its bounds so the host can place it.
 pub fn style_card(
     theme: &Theme,
