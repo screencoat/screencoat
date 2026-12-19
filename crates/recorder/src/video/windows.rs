@@ -110,29 +110,6 @@ impl<'a> LockedMfBuffer<'a> {
     }
 }
 
-/// The MP4 backend for these frames: HEVC Main10 for extended range, H.264 for
-/// 8-bit. A machine without a usable 10-bit HEVC encoder — no extension
-/// installed, or a driver that rejects the input type — gets the SDR recording
-/// it would have got without the HDR option, because the file is reopened from
-/// scratch before the fallback writer starts.
-pub(crate) fn open(
-    output: &Path,
-    options: &RecordOptions,
-    first: &FrameData,
-) -> Result<Box<dyn FrameSink>> {
-    match first {
-        FrameData::Sdr(image) => Ok(Box::new(Mp4Sink::new(output, options, image)?)),
-        FrameData::Hdr(hdr) => match HdrMp4Sink::new(output, options, hdr) {
-            Ok(sink) => Ok(Box::new(sink)),
-            Err(err) => {
-                log::warn!("HEVC Main10 encoder unavailable, recording SDR: {err:#}");
-                let _ = std::fs::remove_file(output);
-                Ok(Box::new(Mp4Sink::new(output, options, &hdr.to_sdr())?))
-            }
-        },
-    }
-}
-
 pub(crate) struct Mp4Sink {
     writer: IMFSinkWriter,
     /// Must follow `writer`: dropping the sink releases the writer first.
@@ -733,7 +710,7 @@ mod hdr_sink_tests {
         let first = FrameData::Hdr(Arc::new(
             synth_solid(width, height, colours[0], 80.0).with_sdr_white(200.0),
         ));
-        let mut sink = open(&path, &options, &first).expect("mp4 sink");
+        let mut sink = crate::video::open(&path, &options, &first).expect("mp4 sink");
 
         for (index, colour) in colours.into_iter().cycle().take(10).enumerate() {
             let frame = if index == 5 {

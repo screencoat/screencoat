@@ -347,27 +347,6 @@ impl FrameSink for Mp4Sink {
     }
 }
 
-/// The MP4 backend for these frames: HEVC Main10 for extended range, H.264 for
-/// 8-bit. A Mac without a working 10-bit HEVC encoder gets the SDR recording it
-/// would have got without the HDR option, from a file recreated from scratch.
-pub(crate) fn open(
-    output: &Path,
-    options: &RecordOptions,
-    first: &FrameData,
-) -> Result<Box<dyn FrameSink>> {
-    match first {
-        FrameData::Sdr(image) => Ok(Box::new(Mp4Sink::new(output, options, image)?)),
-        FrameData::Hdr(hdr) => match HdrMp4Sink::new(output, options, hdr) {
-            Ok(sink) => Ok(Box::new(sink)),
-            Err(err) => {
-                log::warn!("HEVC Main10 encoder unavailable, recording SDR: {err:#}");
-                let _ = std::fs::remove_file(output);
-                Ok(Box::new(Mp4Sink::new(output, options, &hdr.to_sdr())?))
-            }
-        },
-    }
-}
-
 /// HDR10: PQ BT.2020 in 10-bit 4:2:0, encoded by the system HEVC encoder.
 pub(crate) struct HdrMp4Sink {
     writer: Retained<AVAssetWriter>,
@@ -399,7 +378,7 @@ pub(crate) struct HdrMp4Sink {
 unsafe impl Send for HdrMp4Sink {}
 
 impl HdrMp4Sink {
-    fn new(path: &Path, options: &RecordOptions, probe: &HdrImage) -> Result<Self> {
+    pub(super) fn new(path: &Path, options: &RecordOptions, probe: &HdrImage) -> Result<Self> {
         let first = hdr::prepare(probe, options.max_width);
         let (width, height) = (first.width(), first.height());
         let (y_len, uv_len) = hdr::plane_lens(width, height);
@@ -950,7 +929,7 @@ mod hdr_sink_tests {
             image::Rgba([colours[0][0], colours[0][1], colours[0][2], 255]),
         )))
         .apply_watermark(Some(&watermark));
-        let mut sink = open(&path, &options, &first).expect("mp4 sink");
+        let mut sink = crate::video::open(&path, &options, &first).expect("mp4 sink");
 
         for index in 0..320 {
             let colour = colours[index % colours.len()];
@@ -1006,7 +985,7 @@ mod hdr_sink_tests {
         let watermark = watermark();
         let first = FrameData::Hdr(Arc::new(synth_solid(width, height, colours[0], 203.0)))
             .apply_watermark(Some(&watermark));
-        let mut sink = open(&path, &options, &first).expect("mp4 sink");
+        let mut sink = crate::video::open(&path, &options, &first).expect("mp4 sink");
 
         for (index, colour) in colours.into_iter().cycle().take(10).enumerate() {
             let frame = if index == 5 {
