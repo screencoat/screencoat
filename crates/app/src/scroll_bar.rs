@@ -28,7 +28,7 @@ use snapit_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning
 
 use crate::annotate::{self, Tool};
 use crate::capture_toolbar::{self, ExportActionLabels};
-use crate::controller::{Controller, ScrollFinishAction};
+use crate::controller::{Controller, ScrollFinishAction, StillAction};
 use crate::native_window::exclude_from_capture;
 use crate::session;
 
@@ -70,26 +70,14 @@ pub fn scroll_bar_bounds(
     selection: Bounds<Pixels>,
 ) -> Bounds<Pixels> {
     let bar = size(px(SCROLL_BAR_SIZE.0), px(SCROLL_BAR_SIZE.1));
-    let gap = px(8.);
-    let bottom = selection.origin.y + selection.size.height;
-    let right = selection.origin.x + selection.size.width;
-    let aligned_x = if right >= bar.width {
-        right - bar.width
-    } else {
-        selection.origin.x
-    }
-    .max(px(0.))
-    .min((display_bounds.size.width - bar.width).max(px(0.)));
-    let expanded_h = px(SCROLL_BAR_EXPANDED_HEIGHT);
-    let y = if bottom + gap + expanded_h <= display_bounds.size.height {
-        bottom + gap
-    } else if selection.origin.y >= bar.height + gap {
-        selection.origin.y - gap - bar.height
-    } else {
-        (bottom - gap - expanded_h).max(px(0.))
-    }
-    .min((display_bounds.size.height - expanded_h).max(px(0.)));
-    Bounds::new(display_bounds.origin + point(aligned_x, y), bar)
+    crate::geometry::bar_bounds(
+        display_bounds,
+        selection,
+        bar,
+        crate::geometry::BarPlacement::Scroll {
+            expanded_height: px(SCROLL_BAR_EXPANDED_HEIGHT),
+        },
+    )
 }
 
 pub fn scroll_preview_bounds(
@@ -380,17 +368,17 @@ pub(crate) fn render_scroll_bar_card(
         !can_act,
         move |_, _, cx| {
             ocr_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Recognize, cx)
+                controller.finish_scroll(ScrollFinishAction::Export(StillAction::Recognize), cx)
             });
         },
         move |_, _, cx| {
             pin_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Pin, cx)
+                controller.finish_scroll(ScrollFinishAction::Export(StillAction::Pin), cx)
             });
         },
         move |_, _, cx| {
             save_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Save, cx)
+                controller.finish_scroll(ScrollFinishAction::Export(StillAction::Save), cx)
             });
         },
         move |_, _, cx| {
@@ -398,7 +386,7 @@ pub(crate) fn render_scroll_bar_card(
         },
         move |_, _, cx| {
             copy_ctrl.update(cx, |controller, cx| {
-                controller.finish_scroll(ScrollFinishAction::Copy, cx)
+                controller.finish_scroll(ScrollFinishAction::Export(StillAction::Copy), cx)
             });
         },
     );
@@ -534,12 +522,12 @@ impl Render for ScrollBar {
             .size_full()
             .on_action(cx.listener(|this, _: &FinishCopy, _, cx| {
                 if this.controller.read(cx).can_finish_scroll() {
-                    this.finish(ScrollFinishAction::Copy, cx);
+                    this.finish(ScrollFinishAction::Export(StillAction::Copy), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FinishSave, _, cx| {
                 if this.controller.read(cx).can_finish_scroll() {
-                    this.finish(ScrollFinishAction::Save, cx);
+                    this.finish(ScrollFinishAction::Export(StillAction::Save), cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FinishEdit, _, cx| {

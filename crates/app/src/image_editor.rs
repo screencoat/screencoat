@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::export::WatermarkUse;
 use anyhow::Context as _;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
@@ -30,8 +31,7 @@ use gpui_kit::{
     StyledImage as _, Subscription, UTF16Selection, WeakEntity, Window, WindowBounds,
     WindowOptions, actions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
-use snapit_capture::{HdrImage, ImageSource, WatermarkSpec};
-use snapit_store::WatermarkTarget;
+use snapit_capture::{HdrImage, ImageSource};
 
 use crate::annotate::input::{self, Pick, Press};
 use crate::annotate::{self, Layer, Shape, Tool};
@@ -40,7 +40,7 @@ use crate::annotation_style::{
 };
 use crate::appearance;
 use crate::capture_toolbar;
-use crate::controller::{Captured, Controller};
+use crate::controller::{Captured, Controller, StillAction, StillOrigin};
 use crate::settings::AppSettings;
 use crate::tiles::{TILE_OVERSCAN, TileCache, TileHost, visible_tile_range};
 
@@ -409,16 +409,16 @@ fn zoomed_scroll_offset(
     let old_pad_x = ((inner_w - old_disp_w) * 0.5).max(0.0);
     let new_pad_x = ((inner_w - new_disp_w) * 0.5).max(0.0);
 
-    let anchor_vx = (anchor.x - viewport.origin.x).as_f32();
-    let anchor_vy = (anchor.y - viewport.origin.y).as_f32();
-    let local_x = anchor_vx - current_offset.x.as_f32() - VIEWPORT_PADDING_PX - old_pad_x;
-    let local_y = anchor_vy - current_offset.y.as_f32() - VIEWPORT_PADDING_PX;
-
+    let anchor = anchor - viewport.origin;
     let ratio = new_zoom / old_zoom.max(0.001);
-    let raw_x = anchor_vx - VIEWPORT_PADDING_PX - new_pad_x - local_x * ratio;
-    let raw_y = anchor_vy - VIEWPORT_PADDING_PX - local_y * ratio;
+    let padding = px(VIEWPORT_PADDING_PX);
+    let x =
+        crate::geometry::zoom_origin(current_offset.x + padding + px(old_pad_x), anchor.x, ratio)
+            - padding
+            - px(new_pad_x);
+    let y = crate::geometry::zoom_origin(current_offset.y + padding, anchor.y, ratio) - padding;
     clamp_scroll_offset(
-        point(px(raw_x), px(raw_y)),
+        point(x, y),
         viewport.size,
         editor_content_size(logical_size.0, logical_size.1, new_zoom),
     )
@@ -611,7 +611,7 @@ impl ImageEditorView {
             .update(cx, |controls, cx| controls.sync(tool, style, window, cx));
     }
 
-    fn show_toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub(crate) fn show_toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.toast = Some((text.into(), Instant::now()));
         cx.notify();
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -655,19 +655,9 @@ impl ImageEditorView {
         self.crop.is_cropped(img_w, img_h)
     }
 
-    fn export_captured(&mut self, cx: &App) -> anyhow::Result<Captured> {
+    fn export_captured(&mut self, usage: WatermarkUse, cx: &App) -> anyhow::Result<Captured> {
         self.annotations.commit();
-        let watermark_cfg = AppSettings::get(cx).watermark.clone();
-        let watermark = if watermark_cfg.target_enabled(WatermarkTarget::Screenshot) {
-            watermark_cfg
-                .preset(WatermarkTarget::Screenshot)
-                .ok_or_else(|| anyhow::anyhow!("watermark template is unavailable"))
-                .and_then(|preset| {
-                    crate::export::watermark_spec(preset, AppSettings::watermark_dir(cx))
-                })?
-        } else {
-            WatermarkSpec::default()
-        };
+        let watermark = usage.resolve(cx)?;
         let content = crop_and_shift_shapes(
             &self.image,
             self.hdr.as_deref(),
@@ -684,35 +674,11 @@ impl ImageEditorView {
         ))
     }
 
-    fn export_captured_for_history(&mut self, cx: &App) -> anyhow::Result<Captured> {
-        match self.export_captured(cx) {
-            Ok(captured) => Ok(captured),
-            Err(err) => {
-                log::warn!("scroll editor watermark skipped for history save: {err:#}");
-                self.annotations.commit();
-                let content = crop_and_shift_shapes(
-                    &self.image,
-                    self.hdr.as_deref(),
-                    self.annotations.committed(),
-                    self.scale,
-                    self.crop,
-                )?;
-                Ok(Captured::from_parts(
-                    content.image,
-                    content.hdr,
-                    self.scale,
-                    content.shapes,
-                    WatermarkSpec::default(),
-                ))
-            }
-        }
-    }
-
     fn remember_if_unrecorded(&mut self, cx: &mut App) {
         if self.recorded_in_history {
             return;
         }
-        match self.export_captured_for_history(cx) {
+        match self.export_captured(WatermarkUse::History, cx) {
             Ok(captured) => {
                 self.recorded_in_history = true;
                 cx.defer(move |cx| {
@@ -727,52 +693,15 @@ impl ImageEditorView {
         }
     }
 
-    fn copy_result(&mut self, cx: &mut Context<Self>) {
-        match self.export_captured(cx) {
+    fn export_result(&mut self, action: StillAction, cx: &mut Context<Self>) {
+        match self.export_captured(action.watermark(), cx) {
             Ok(captured) => {
-                self.recorded_in_history = true;
-                let (w, h) = captured.clean_sdr.dimensions();
+                if action != StillAction::Recognize {
+                    self.recorded_in_history = true;
+                }
+                let origin = StillOrigin::Editor(cx.entity().downgrade());
                 Controller::global(cx).update(cx, |controller, cx| {
-                    controller.remember_and_copy(captured, cx);
-                });
-                self.show_toast(
-                    t!("image_editor.copied", width = w, height = h).to_string(),
-                    cx,
-                );
-            }
-            Err(err) => self.show_toast(format!("{err:#}"), cx),
-        }
-    }
-
-    fn save_result(&mut self, cx: &mut Context<Self>) {
-        match self.export_captured(cx) {
-            Ok(captured) => {
-                self.recorded_in_history = true;
-                Controller::global(cx).update(cx, |controller, cx| {
-                    controller.remember_and_save(captured, cx);
-                });
-            }
-            Err(err) => self.show_toast(format!("{err:#}"), cx),
-        }
-    }
-
-    fn pin_result(&mut self, cx: &mut Context<Self>) {
-        match self.export_captured(cx) {
-            Ok(captured) => {
-                self.recorded_in_history = true;
-                Controller::global(cx).update(cx, |controller, cx| {
-                    controller.remember_and_pin(captured, cx);
-                });
-            }
-            Err(err) => self.show_toast(format!("{err:#}"), cx),
-        }
-    }
-
-    fn ocr_result(&mut self, cx: &mut Context<Self>) {
-        match self.export_captured(cx) {
-            Ok(captured) => {
-                Controller::global(cx).update(cx, |controller, cx| {
-                    controller.recognize_captured(captured, cx);
+                    controller.dispatch_still(action, captured, origin, cx)
                 });
             }
             Err(err) => self.show_toast(format!("{err:#}"), cx),
@@ -1229,8 +1158,8 @@ impl Render for ImageEditorView {
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .on_action(cx.listener(|this, _: &CopyResult, _, cx| this.copy_result(cx)))
-            .on_action(cx.listener(|this, _: &SaveResult, _, cx| this.save_result(cx)))
+            .on_action(cx.listener(|this, _: &CopyResult, _, cx| this.export_result(StillAction::Copy, cx)))
+            .on_action(cx.listener(|this, _: &SaveResult, _, cx| this.export_result(StillAction::Save, cx)))
             .on_action(cx.listener(|this, _: &UndoEdit, _, cx| {
                 this.annotations.undo();
                 cx.notify();
@@ -1382,7 +1311,7 @@ impl Render for ImageEditorView {
                                     .icon(LucideIcon::ScanText)
                                     .tooltip(t!("overlay.ocr").to_string())
                                     .accessibility_label(t!("overlay.ocr").to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| this.ocr_result(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.export_result(StillAction::Recognize, cx))),
                             )
                             .child(
                                 Button::new("ed-pin")
@@ -1391,7 +1320,7 @@ impl Render for ImageEditorView {
                                     .icon(LucideIcon::Pin)
                                     .tooltip(t!("overlay.pin").to_string())
                                     .accessibility_label(t!("overlay.pin").to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| this.pin_result(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.export_result(StillAction::Pin, cx))),
                             )
                             .child(
                                 Button::new("ed-save")
@@ -1399,7 +1328,7 @@ impl Render for ImageEditorView {
                                     .small()
                                     .icon(LucideIcon::Save)
                                     .label(t!("overlay.save").to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_result(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.export_result(StillAction::Save, cx))),
                             )
                             .child(
                                 Button::new("ed-copy")
@@ -1407,7 +1336,7 @@ impl Render for ImageEditorView {
                                     .small()
                                     .icon(IconName::Copy)
                                     .label(t!("overlay.copy").to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| this.copy_result(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.export_result(StillAction::Copy, cx))),
                             ),
                     ),
             )
@@ -2201,7 +2130,7 @@ mod tests {
             with_shapes.hdr,
             2.0,
             with_shapes.shapes,
-            WatermarkSpec::default(),
+            snapit_capture::WatermarkSpec::default(),
         );
         assert!(captured.composition.has_hdr_original());
     }

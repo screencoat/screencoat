@@ -2,15 +2,35 @@
 
 use std::path::Path;
 
-use gpui_kit::{App, ClipboardItem, Image, ImageFormat};
+use gpui_kit::App;
+#[cfg(not(windows))]
+use gpui_kit::{ClipboardItem, Image, ImageFormat};
 
 #[cfg(windows)]
 mod win;
 
+pub(crate) fn write_text(text: &str, _cx: &App) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        win::copy_text(std::ffi::OsStr::new(text))
+    }
+    #[cfg(not(windows))]
+    {
+        _cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        Ok(())
+    }
+}
+
 pub(crate) enum ClipboardImage {
+    #[cfg(not(windows))]
     Encoded(Image),
     #[cfg(windows)]
-    Screenshot {
+    Gif {
+        bytes: Vec<u8>,
+        preview: Option<Vec<u8>>,
+    },
+    #[cfg(windows)]
+    Png {
         png: std::sync::Arc<Vec<u8>>,
         dib: Option<Vec<u8>>,
     },
@@ -26,7 +46,7 @@ impl ClipboardImage {
             let dib = composition
                 .sdr_preview()
                 .and_then(|image| win::dib(&image).map_err(|e| e.to_string()));
-            Self::Screenshot {
+            Self::Png {
                 png,
                 dib: bitmap_or_warn(dib),
             }
@@ -41,13 +61,18 @@ impl ClipboardImage {
         }
     }
 
-    pub(crate) fn write(self, cx: &App) -> anyhow::Result<()> {
+    pub(crate) fn write(self, _cx: &App) -> anyhow::Result<()> {
         match self {
-            Self::Encoded(image) => cx.write_to_clipboard(ClipboardItem::new_image(&image)),
+            #[cfg(not(windows))]
+            Self::Encoded(image) => {
+                _cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                Ok(())
+            }
             #[cfg(windows)]
-            Self::Screenshot { png, dib } => return win::write_screenshot(&png, dib.as_deref()),
+            Self::Png { png, dib } => win::write_screenshot(&png, dib.as_deref()),
+            #[cfg(windows)]
+            Self::Gif { bytes, preview } => win::write_gif(&bytes, preview.as_deref()),
         }
-        Ok(())
     }
 }
 
@@ -66,19 +91,36 @@ pub(crate) fn read_image_file(
     use snapit_store::EntryKind;
     let bytes = std::fs::read(path)?;
     #[cfg(windows)]
-    if kind == EntryKind::Png {
-        let dib = bitmap_or_warn(win::history_dib(&bytes));
-        return Ok(ClipboardImage::Screenshot {
-            png: std::sync::Arc::new(bytes),
-            dib,
-        });
-    }
-    let format = match kind {
-        EntryKind::Png | EntryKind::Apng => ImageFormat::Png,
-        EntryKind::Gif => ImageFormat::Gif,
+    match kind {
+        EntryKind::Png | EntryKind::Apng => {
+            let dib = (kind == EntryKind::Png)
+                .then(|| bitmap_or_warn(win::history_dib(&bytes)))
+                .flatten();
+            Ok(ClipboardImage::Png {
+                png: std::sync::Arc::new(bytes),
+                dib,
+            })
+        }
+        EntryKind::Gif => {
+            // Keep GPUI's first-frame PNG fallback, prepared off the UI thread.
+            let preview = image::load_from_memory_with_format(&bytes, image::ImageFormat::Gif)
+                .map_err(anyhow::Error::from)
+                .and_then(|image| snapit_capture::encode_png(&image.into_rgba8()))
+                .map_err(|err| log::warn!("clipboard: GIF preview failed: {err:#}"))
+                .ok();
+            Ok(ClipboardImage::Gif { bytes, preview })
+        }
         EntryKind::Mp4 => anyhow::bail!("video requires a file reference"),
-    };
-    Ok(ClipboardImage::Encoded(Image::from_bytes(format, bytes)))
+    }
+    #[cfg(not(windows))]
+    {
+        let format = match kind {
+            EntryKind::Png | EntryKind::Apng => ImageFormat::Png,
+            EntryKind::Gif => ImageFormat::Gif,
+            EntryKind::Mp4 => anyhow::bail!("video requires a file reference"),
+        };
+        Ok(ClipboardImage::Encoded(Image::from_bytes(format, bytes)))
+    }
 }
 
 /// Fallback temp directory for disk-backed clipboard PNGs when history is
@@ -197,7 +239,7 @@ pub(crate) fn copy_file_reference(path: &Path, cx: &App) -> anyhow::Result<FileC
             // so always put something back and report what was actually written.
             log::warn!("clipboard file reference failed, copying the path as text: {err:#}");
             #[cfg(windows)]
-            win::copy_path_text(path)?;
+            win::copy_text(path.as_os_str())?;
             #[cfg(not(windows))]
             cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
             Ok(FileCopy::PathText)
@@ -266,6 +308,23 @@ mod tests {
             .set_times(FileTimes::new().set_modified(modified))
             .unwrap();
         path
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn apng_keeps_the_original_stream_without_a_static_bitmap() {
+        let dir = test_dir();
+        let path = dir.join("animation.png");
+        let bytes = b"animation stream";
+        std::fs::write(&path, bytes).unwrap();
+        let ClipboardImage::Png { png, dib } =
+            read_image_file(&path, snapit_store::EntryKind::Apng).unwrap()
+        else {
+            panic!("expected PNG");
+        };
+        assert_eq!(png.as_slice(), bytes);
+        assert!(dib.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

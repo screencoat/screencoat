@@ -104,7 +104,7 @@ Only one SnapIt process runs per data directory, so the tray icon and global hot
 1. Press the capture shortcut, or choose Screenshot in the tray. Every display freezes immediately and an overlay opens on each monitor.
 2. Drag to select a region; after releasing, drag the edges or handles to resize.
 3. Press `Enter` or double-click inside the selection to copy, or use a toolbar button. `Esc` or right-click cancels; with a selection active, right-click clears the selection first.
-4. `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves. SnapIt copies a PNG. On Windows it also provides a standard bitmap for apps that need it and for [Win+V clipboard history](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) (4 MB per item). Disk-backed captures are copied as PNG file references. If you start another copy from a capture, pin, editor or history window, the latest request takes precedence.
+4. `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves. SnapIt copies a PNG. On Windows it also provides a standard bitmap for apps that need it and for [Win+V clipboard history](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) (4 MB per item). Disk-backed captures are copied as PNG file references. If you start another copy from a capture, pin, editor or history window, the latest request takes precedence. The editor confirms a copy after the clipboard write finishes.
 5. `F` selects the whole current display; `C` copies the color under the cursor (`#RRGGBB`, also shown in the magnifier).
 6. Hold `Shift` to enter multi-select: click windows / elements or drag to add regions, click a selected region to remove it. Releasing `Shift` combines same-display regions into one selection that can be annotated, copied, saved and pinned: each region keeps its original on-screen position and the rest is transparent in PNG. A combined selection cannot be resized and does not support recording; hold `Shift` again to restore the separate regions for further edits. Regions on different displays are stitched top to bottom and stay separate (no annotations or recording).
 
@@ -183,9 +183,9 @@ Imported images are checked for format, dimensions and file size, then copied in
 
 Press the OCR shortcut, choose Recognize Text in the tray, or click the recognize button in the overlay toolbar. Recognition starts as soon as the region is committed and opens a small results panel:
 
-- A result is **copied to the clipboard automatically**.
+- SnapIt **copies the recognized text automatically** unless you start another copy in SnapIt while recognition is running.
 - The panel can copy the text again; no text, a failed recognition or an unavailable backend is reported in the panel.
-- Recognition uses the original selection, without annotations or watermarks; the image stored in history still matches Copy and Save.
+- Recognition reads the original selection without annotations or watermarks. If the selected watermark template is unavailable, recognition still runs and the automatic history entry is saved without the watermark. Explicit Copy, Save and Pin actions report the error.
 
 Choose the language of the text in your captures in **Settings → Text Recognition**: automatic (English first, then Simplified Chinese and Traditional Chinese on macOS; the user-profile languages on Windows) or an explicit English, Simplified Chinese, Traditional Chinese, Japanese, Korean, French or German. The setting applies to macOS Vision and Windows.Media.Ocr; the ocrs backend only supports Latin script, so the setting does not change its results.
 

@@ -14,10 +14,9 @@ use std::{
 
 use anyhow::{Context as _, Result, bail};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, ClipboardItem, Context, Entity,
-    Global, Image, ImageFormat, Pixels, SharedString, Subscription, Task, TitlebarOptions,
-    WeakEntity, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point, px,
-    size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Global, Pixels,
+    SharedString, Subscription, Task, TitlebarOptions, WeakEntity, WindowBackgroundAppearance,
+    WindowBounds, WindowKind, WindowOptions, px, size,
 };
 use snapit_capture::{HdrImage, ImageSource, RgbaImage, WatermarkSpec};
 use snapit_ocr::{OcrEngine, OcrOptions};
@@ -32,10 +31,11 @@ use crate::annotate::{self, Layer, Shape};
 use crate::annotation_style::ToolSet;
 use crate::appearance;
 use crate::clipboard;
-use crate::export::ExportComposition;
+use crate::export::{ExportComposition, WatermarkUse};
 use crate::history_store::HistoryStore;
 use crate::history_view::HistoryView;
 use crate::hotkey::HotkeyAction;
+use crate::image_editor::ImageEditorView;
 use crate::live_annotate::{LiveEvent, LiveSession};
 use crate::native_window::{Popup, open_popup};
 use crate::ocr_view::OcrView;
@@ -53,13 +53,64 @@ use crate::update_view::UpdateView;
 const RECORDING_TICK: Duration = Duration::from_millis(250);
 const SCROLL_TICK: Duration = Duration::from_millis(16);
 
+/// Issued on the UI thread. A job keeps its token across awaits and may
+/// only complete the operation that still owns it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OperationToken(u64);
+
+impl OperationToken {
+    fn advance(&mut self) -> Self {
+        self.0 = self.0.wrapping_add(1);
+        *self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollFinishAction {
+    Export(StillAction),
+    Edit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StillAction {
     Copy,
     Save,
     Pin,
     Recognize,
-    Edit,
+}
+
+impl StillAction {
+    pub(crate) fn watermark(self) -> WatermarkUse {
+        match self {
+            Self::Recognize => WatermarkUse::History,
+            Self::Copy | Self::Save | Self::Pin => {
+                WatermarkUse::Export(WatermarkTarget::Screenshot)
+            }
+        }
+    }
+
+    fn from_command(command: SessionCommand) -> Option<Self> {
+        match command {
+            SessionCommand::Copy => Some(Self::Copy),
+            SessionCommand::Save => Some(Self::Save),
+            SessionCommand::Pin => Some(Self::Pin),
+            SessionCommand::Recognize => Some(Self::Recognize),
+            SessionCommand::Edit
+            | SessionCommand::Cancel
+            | SessionCommand::Scroll
+            | SessionCommand::Record(_) => None,
+        }
+    }
+
+    fn asynchronous_export(self) -> bool {
+        matches!(self, Self::Copy | Self::Save)
+    }
+}
+
+pub(crate) enum StillOrigin {
+    Selection(Option<pin::Placement>),
+    Scroll,
+    Editor(WeakEntity<ImageEditorView>),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -132,7 +183,7 @@ fn hotkey_route(action: HotkeyAction, recording: bool, scrolling: bool) -> Hotke
 
 struct ActiveRecording {
     /// Distinguishes delayed callbacks from an older recording session.
-    id: u64,
+    id: OperationToken,
     /// `None` while the recorder is starting, or after stop while the encoder flushes.
     recorder: Option<Recorder>,
     start: Option<RecorderStart>,
@@ -164,7 +215,7 @@ struct ScrollAnnotationMode {
 }
 
 struct ActiveScroll {
-    id: u64,
+    id: OperationToken,
     session: Option<ScrollSession>,
     start: Option<ScrollStart>,
     bar: Option<AnyWindowHandle>,
@@ -270,6 +321,15 @@ enum CopyOutcome {
     File(clipboard::FileCopy),
 }
 
+impl CopyOutcome {
+    fn message(&self, width: u32, height: u32) -> String {
+        match self {
+            Self::File(clipboard::FileCopy::PathText) => t!("history.copied_path").to_string(),
+            _ => t!("controller.copy_done", width = width, height = height).to_string(),
+        }
+    }
+}
+
 impl ClipboardPayload {
     /// Return the path that must remain alive after a successful write.
     fn publish(self, cx: &App) -> anyhow::Result<(CopyOutcome, Option<PathBuf>)> {
@@ -336,8 +396,8 @@ pub struct Controller {
     busy: Option<Busy>,
     /// Identifies the async operation allowed to release `busy`. Recording and
     /// scrolling own it directly and therefore leave this empty.
-    busy_serial: u64,
-    busy_owner: Option<u64>,
+    busy_serial: OperationToken,
+    busy_owner: Option<OperationToken>,
     panels: [PanelSlot; Panel::COUNT],
     settings_view: Option<WeakEntity<SettingsView>>,
     pending_settings_page: Option<SettingsPage>,
@@ -348,12 +408,10 @@ pub struct Controller {
     /// synchronously.
     pending_close: Vec<AnyWindowHandle>,
     recording: Option<ActiveRecording>,
-    recording_serial: u64,
     scroll: Option<ActiveScroll>,
-    scroll_serial: u64,
     image_editors: Vec<AnyWindowHandle>,
     watermark_editor: Option<AnyWindowHandle>,
-    workflow_serial: u64,
+    workflow_serial: OperationToken,
     log_operation: Option<u64>,
     ocr: OcrState,
     ocr_revision: usize,
@@ -363,7 +421,7 @@ pub struct Controller {
     clipboard_file: Option<PathBuf>,
     /// Only the newest screenshot or history copy may publish, replace the managed file,
     /// or announce completion. Older workers clean up only their own output.
-    copy_serial: u64,
+    copy_serial: OperationToken,
     /// Screen the user last captured/recorded on. Panel windows (and their
     /// notifications) open there instead of always landing on the primary
     /// display in a multi-monitor setup.
@@ -390,7 +448,7 @@ impl Controller {
     pub fn init(cx: &mut App) -> Entity<Self> {
         let controller = cx.new(|_| Self {
             busy: None,
-            busy_serial: 0,
+            busy_serial: OperationToken::default(),
             busy_owner: None,
             panels: Default::default(),
             settings_view: None,
@@ -398,12 +456,10 @@ impl Controller {
             selection: None,
             pending_close: Vec::new(),
             recording: None,
-            recording_serial: 0,
             scroll: None,
-            scroll_serial: 0,
             image_editors: Vec::new(),
             watermark_editor: None,
-            workflow_serial: 0,
+            workflow_serial: OperationToken::default(),
             log_operation: None,
             ocr: OcrState::Idle,
             ocr_revision: 0,
@@ -411,7 +467,7 @@ impl Controller {
             ocr_engine: None,
             last_capture: None,
             clipboard_file: None,
-            copy_serial: 0,
+            copy_serial: OperationToken::default(),
             last_display_id: None,
             pending_capture: None,
             queued_capture: None,
@@ -478,15 +534,14 @@ impl Controller {
 
     /// Start an owned async phase and return the token its completion must use.
     /// A late callback can never clear a newer operation's busy state.
-    fn begin_busy(&mut self, state: Busy) -> u64 {
-        self.busy_serial = self.busy_serial.wrapping_add(1);
-        let owner = self.busy_serial;
+    fn begin_busy(&mut self, state: Busy) -> OperationToken {
+        let owner = self.busy_serial.advance();
         self.busy = Some(state);
         self.busy_owner = Some(owner);
         owner
     }
 
-    fn finish_busy(&mut self, owner: u64) -> bool {
+    fn finish_busy(&mut self, owner: OperationToken) -> bool {
         if self.busy_owner != Some(owner) {
             return false;
         }
@@ -525,7 +580,7 @@ impl Controller {
     }
 
     /// Release a selection/capture only if no export replaced its owner.
-    fn finish_selection_busy(&mut self, capture_busy: Option<u64>) {
+    fn finish_selection_busy(&mut self, capture_busy: Option<OperationToken>) {
         if capture_busy.is_some_and(|owner| self.busy_owner == Some(owner))
             && let Some(owner) = capture_busy
         {
@@ -535,7 +590,7 @@ impl Controller {
 
     pub(crate) fn finish_history_copy(
         &mut self,
-        serial: u64,
+        serial: OperationToken,
         image: anyhow::Result<clipboard::ClipboardImage>,
         cx: &mut Context<Self>,
     ) {
@@ -554,7 +609,14 @@ impl Controller {
         }
     }
 
-    fn release_clipboard_file(&mut self, serial: u64) {
+    pub(crate) fn copy_text(&mut self, text: &str, cx: &App) -> anyhow::Result<()> {
+        let serial = self.next_copy_serial();
+        clipboard::write_text(text, cx)?;
+        self.release_clipboard_file(serial);
+        Ok(())
+    }
+
+    fn release_clipboard_file(&mut self, serial: OperationToken) {
         if let Some(path) = self.clear_clipboard_file(serial) {
             clipboard::remove_clipboard_file(&path);
         }
@@ -572,22 +634,21 @@ impl Controller {
     }
 
     /// One ordering across all capture, pin, editor and history windows.
-    pub(crate) fn next_copy_serial(&mut self) -> u64 {
-        self.copy_serial = self.copy_serial.wrapping_add(1);
-        self.copy_serial
+    pub(crate) fn next_copy_serial(&mut self) -> OperationToken {
+        self.copy_serial.advance()
     }
 
-    fn copy_is_current(&self, serial: u64) -> bool {
+    fn copy_is_current(&self, serial: OperationToken) -> bool {
         self.copy_serial == serial
     }
 
-    fn clear_clipboard_file(&mut self, serial: u64) -> Option<PathBuf> {
+    fn clear_clipboard_file(&mut self, serial: OperationToken) -> Option<PathBuf> {
         self.copy_is_current(serial)
             .then(|| self.clipboard_file.take())
             .flatten()
     }
 
-    fn replace_clipboard_file(&mut self, serial: u64, path: PathBuf) -> Option<PathBuf> {
+    fn replace_clipboard_file(&mut self, serial: OperationToken, path: PathBuf) -> Option<PathBuf> {
         if !self.copy_is_current(serial) {
             return None;
         }
@@ -1188,7 +1249,7 @@ impl Controller {
                 if queue {
                     self.queued_capture = Some(intent);
                 }
-                self.finish_scroll(ScrollFinishAction::Copy, cx);
+                self.finish_scroll(ScrollFinishAction::Export(StillAction::Copy), cx);
             }
             (HotkeyRoute::Capture, Some(intent)) => self.start_capture(intent, cx),
         }
@@ -1499,7 +1560,7 @@ impl Controller {
             return;
         }
         self.pending_restore_app = crate::overlay::frontmost_other_app().or(restore_app);
-        self.workflow_serial = self.workflow_serial.wrapping_add(1);
+        self.workflow_serial.advance();
         self.log_operation = Some(crate::logging::begin_capture());
         log::info!("capture start: intent={intent:?}");
         let capture_busy = self.begin_busy(Busy::Capturing);
@@ -1819,61 +1880,25 @@ impl Controller {
             return;
         };
         let capture_busy = self.busy_owner;
-        let wants_still = matches!(
-            command,
-            SessionCommand::Copy
-                | SessionCommand::Save
-                | SessionCommand::Pin
-                | SessionCommand::Recognize
-        );
-        let watermark_config = AppSettings::get(cx).watermark.clone();
-        let screenshot_target_enabled =
-            watermark_config.target_enabled(WatermarkTarget::Screenshot);
-        let watermark = if wants_still && screenshot_target_enabled {
-            match watermark_config
-                .preset(WatermarkTarget::Screenshot)
-                .context("watermark template is unavailable")
-                .and_then(|preset| {
-                    crate::export::watermark_spec(preset, AppSettings::watermark_dir(cx))
-                }) {
-                Ok(spec) => {
-                    log::info!("watermark: enabled for screenshot export");
-                    spec
-                }
-                Err(err) => {
-                    self.fail(
-                        t!("controller.watermark_failed", error = format!("{err:#}")).to_string(),
-                        cx,
-                    );
-                    return;
-                }
+        let action = StillAction::from_command(command);
+        let watermark = match action
+            .map_or(WatermarkUse::Skip, StillAction::watermark)
+            .resolve(cx)
+        {
+            Ok(spec) => spec,
+            Err(err) => {
+                self.fail(
+                    t!("controller.watermark_failed", error = format!("{err:#}")).to_string(),
+                    cx,
+                );
+                return;
             }
-        } else {
-            log::info!(
-                "watermark: skipped for screenshot export (template={:?})",
-                watermark_config.selected_template_id(WatermarkTarget::Screenshot)
-            );
-            WatermarkSpec::default()
         };
         let multi = active.session.read(cx).multi_selection();
         let composed = active.session.read(cx).is_composed();
-        let bake = matches!(
-            command,
-            SessionCommand::Copy | SessionCommand::Save | SessionCommand::Pin
-        );
-        let edit_mode = matches!(command, SessionCommand::Edit);
-        // Every durable export (Save, Copy, history via remember, and Pin) plus
-        // OCR (which also indexes into history) and Crop & Edit must see the
-        // same HDR frame so all outputs stay consistent. Cancel/Record need no
-        // still HDR crop.
-        let want_hdr = matches!(
-            command,
-            SessionCommand::Copy
-                | SessionCommand::Save
-                | SessionCommand::Pin
-                | SessionCommand::Recognize
-                | SessionCommand::Edit
-        );
+        let edit_mode = command == SessionCommand::Edit;
+        let bake = action.is_some_and(|action| action != StillAction::Recognize);
+        let want_hdr = action.is_some() || edit_mode;
         let (image, record_target) = active.session.update(cx, |session, _| {
             if bake || edit_mode {
                 session.finish_annotations();
@@ -1934,29 +1959,9 @@ impl Controller {
             ms(started.elapsed())
         );
 
-        let async_still =
-            matches!(command, SessionCommand::Copy | SessionCommand::Save) && image.is_some();
+        let async_still = action.is_some_and(StillAction::asynchronous_export) && image.is_some();
         match (command, image) {
             (SessionCommand::Cancel, _) => {}
-            (SessionCommand::Copy, Some(captured)) => self.remember_and_copy(captured, cx),
-            (SessionCommand::Save, Some(captured)) => {
-                self.remember(&captured, cx);
-                self.save_image(captured, cx)
-            }
-            (SessionCommand::Pin, Some(captured)) => {
-                self.remember(&captured, cx);
-                // A cross-display collection is larger than the active region,
-                // so center it instead of reusing that region's box.
-                let placement = record_target.filter(|_| !multi).map(
-                    |(_, _, display_id, display_bounds, bounds)| pin::Placement {
-                        display_id,
-                        bounds: Bounds::new(display_bounds.origin + bounds.origin, bounds.size),
-                    },
-                );
-                // Open after the overlays are gone so the pin is not stacked beneath them.
-                self.open_pin_async(captured, placement, cx);
-            }
-            (SessionCommand::Recognize, Some(captured)) => self.recognize(captured, cx),
             (SessionCommand::Edit, Some(captured)) => {
                 let display_id = record_target
                     .filter(|_| !multi)
@@ -1976,6 +1981,16 @@ impl Controller {
                     self.start_recording(target, format, cx);
                 }
             }
+            (_, Some(captured)) => {
+                let action = action.expect("still command");
+                let placement = record_target.filter(|_| !multi).map(
+                    |(_, _, display_id, display_bounds, bounds)| pin::Placement {
+                        display_id,
+                        bounds: Bounds::new(display_bounds.origin + bounds.origin, bounds.size),
+                    },
+                );
+                self.dispatch_still(action, captured, StillOrigin::Selection(placement), cx);
+            }
             (_, None) => self.fail(t!("controller.selection_empty").to_string(), cx),
         }
         // Copy/Save replace the capture owner with an Encoding owner. Cancel,
@@ -1990,7 +2005,7 @@ impl Controller {
         // Copy and Save flush the hidden overlays from their async completion
         // (after the clipboard/file write). Every other command has no such
         // late work, so release the overlays now rather than leaking them.
-        if !matches!(command, SessionCommand::Copy | SessionCommand::Save) {
+        if !async_still {
             self.finish_pending_close(cx);
         }
         cx.notify();
@@ -2039,7 +2054,43 @@ impl Controller {
         });
     }
 
-    pub(crate) fn remember_and_copy(&mut self, captured: Captured, cx: &mut Context<Self>) {
+    pub(crate) fn dispatch_still(
+        &mut self,
+        action: StillAction,
+        captured: Captured,
+        origin: StillOrigin,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            StillAction::Copy => {
+                let editor = match origin {
+                    StillOrigin::Editor(view) => Some(view),
+                    _ => None,
+                };
+                self.remember_and_copy(captured, editor, cx);
+            }
+            StillAction::Recognize => self.recognize(captured, cx),
+            StillAction::Save => {
+                self.remember(&captured, cx);
+                self.save_image(captured, cx);
+            }
+            StillAction::Pin => {
+                self.remember(&captured, cx);
+                let placement = match origin {
+                    StillOrigin::Selection(placement) => placement,
+                    _ => None,
+                };
+                self.open_pin_async(captured, placement, cx);
+            }
+        }
+    }
+
+    fn remember_and_copy(
+        &mut self,
+        captured: Captured,
+        editor: Option<WeakEntity<ImageEditorView>>,
+        cx: &mut Context<Self>,
+    ) {
         if captured.composition.clipboard_uses_file() {
             self.last_capture = Some(captured.clone());
             let history_task = HistoryStore::global(cx).update(cx, |history, cx| {
@@ -2052,25 +2103,11 @@ impl Controller {
                     )
                 })
             });
-            self.copy_image_inner(captured, history_task, cx);
+            self.copy_image_inner(captured, history_task, editor, cx);
         } else {
             self.remember(&captured, cx);
-            self.copy_image_inner(captured, None, cx);
+            self.copy_image_inner(captured, None, editor, cx);
         }
-    }
-
-    pub(crate) fn remember_and_save(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.remember(&captured, cx);
-        self.save_image(captured, cx);
-    }
-
-    pub(crate) fn remember_and_pin(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.remember(&captured, cx);
-        self.open_pin_async(captured, None, cx);
-    }
-
-    pub(crate) fn recognize_captured(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.recognize(captured, cx);
     }
 
     fn open_pin_async(
@@ -2133,13 +2170,14 @@ impl Controller {
     }
 
     pub(crate) fn copy_image(&mut self, captured: Captured, cx: &mut Context<Self>) {
-        self.copy_image_inner(captured, None, cx);
+        self.copy_image_inner(captured, None, None, cx);
     }
 
     fn copy_image_inner(
         &mut self,
         captured: Captured,
         history_task: Option<Task<Result<Option<PathBuf>>>>,
+        editor: Option<WeakEntity<ImageEditorView>>,
         cx: &mut Context<Self>,
     ) {
         let busy = self.begin_busy(Busy::Encoding);
@@ -2216,14 +2254,14 @@ impl Controller {
                     if let Ok(ClipboardPayload::ManagedFile(path)) = payload {
                         clipboard::remove_clipboard_file(&path);
                     }
-                    this.finish_image_copy(busy, cx);
+                    this.finish_still_export(busy, cx);
                     return;
                 }
                 let writing = Instant::now();
                 let result = payload.and_then(|payload| {
                     payload.publish(cx).map_err(|error| format!("{error:#}"))
                 });
-                match result {
+                let message = match result {
                     Ok((outcome, backing)) => {
                         let previous = match backing {
                             Some(path) => this.replace_clipboard_file(copy_serial, path),
@@ -2239,20 +2277,20 @@ impl Controller {
                             ms(encode),
                             ms(writing.elapsed())
                         );
-                        this.inform(
-                            match outcome {
-                                CopyOutcome::File(clipboard::FileCopy::PathText) => t!("history.copied_path").to_string(),
-                                _ => t!("controller.copy_done", width = width, height = height).to_string(),
-                            },
-                            cx,
-                        );
+                        let message = outcome.message(width, height);
+                        this.inform(message.clone(), cx);
+                        message
                     }
-                    Err(err) => this.fail(
-                        t!("controller.copy_failed", error = format!("{err:#}")).to_string(),
-                        cx,
-                    ),
+                    Err(err) => {
+                        let message = t!("controller.copy_failed", error = err).to_string();
+                        this.fail(message.clone(), cx);
+                        message
+                    }
+                };
+                if let Some(editor) = editor {
+                    editor.update(cx, |view, cx| view.show_toast(message, cx)).ok();
                 }
-                this.finish_image_copy(busy, cx);
+                this.finish_still_export(busy, cx);
             })
             .ok();
             log::debug!(target: "timing", "copy command handled in {:.1} ms", ms(started.elapsed()));
@@ -2260,8 +2298,8 @@ impl Controller {
         .detach();
     }
 
-    // Superseded copies still own deferred overlay teardown and their busy token.
-    fn finish_image_copy(&mut self, busy: u64, cx: &mut Context<Self>) {
+    // Also called for superseded copies and cancelled save dialogs.
+    fn finish_still_export(&mut self, busy: OperationToken, cx: &mut Context<Self>) {
         if self.finish_busy(busy) {
             self.retire_log_operation();
         }
@@ -2288,13 +2326,7 @@ impl Controller {
                 // hidden overlays, so release them and the busy phase here.
                 this.update(cx, |this, cx| {
                     this.restore_previous_app();
-                    if this.finish_busy(busy) {
-                        this.retire_log_operation();
-                    }
-                    this.finish_pending_close(cx);
-                    if this.busy.is_none() {
-                        this.resume_queued_capture(cx);
-                    }
+                    this.finish_still_export(busy, cx);
                 })
                 .ok();
                 return;
@@ -2347,13 +2379,7 @@ impl Controller {
                     ),
                 }
                 this.restore_previous_app();
-                if this.finish_busy(busy) {
-                    this.retire_log_operation();
-                }
-                this.finish_pending_close(cx);
-                if this.busy.is_none() {
-                    this.resume_queued_capture(cx);
-                }
+                this.finish_still_export(busy, cx);
             })
             .ok();
         })
@@ -2370,6 +2396,7 @@ impl Controller {
         } = captured;
         self.ocr = OcrState::Running;
         let revision = self.begin_ocr_attempt();
+        let copy_serial = self.next_copy_serial();
         self.open_panel(Panel::Ocr, cx);
         let engine = self.ocr_engine.clone();
         let options = OcrOptions::default().with_languages(settings_view::ocr_languages(
@@ -2412,8 +2439,11 @@ impl Controller {
                             this.ocr_engine = Some(engine);
                         }
                         let text: SharedString = text.unwrap_or_default().into();
-                        if !text.is_empty() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                        if !text.is_empty() && this.copy_is_current(copy_serial) {
+                            match clipboard::write_text(&text, cx) {
+                                Ok(()) => this.release_clipboard_file(copy_serial),
+                                Err(err) => log::warn!("OCR clipboard write failed: {err:#}"),
+                            }
                         }
                         OcrState::Done { text, engine: name }
                     }
@@ -2450,38 +2480,20 @@ impl Controller {
         self.busy = Some(Busy::Capturing);
         self.last_display_id = display_id;
         let recording = AppSettings::get(cx).recording.clone();
-        let watermark_config = AppSettings::get(cx).watermark.clone();
-        let (watermark_target, watermark_target_name) = match format {
-            RecordFormat::Gif | RecordFormat::Apng => (WatermarkTarget::Animation, "animation"),
-            RecordFormat::Mp4 => (WatermarkTarget::Video, "video"),
+        let target = match format {
+            RecordFormat::Gif | RecordFormat::Apng => WatermarkTarget::Animation,
+            RecordFormat::Mp4 => WatermarkTarget::Video,
         };
-        let watermark_target_enabled = watermark_config.target_enabled(watermark_target);
-        let watermark = if watermark_target_enabled {
-            match watermark_config
-                .preset(watermark_target)
-                .context("watermark template is unavailable")
-                .and_then(|preset| {
-                    crate::export::watermark_spec(preset, AppSettings::watermark_dir(cx))
-                }) {
-                Ok(spec) => {
-                    log::info!("watermark: enabled for {watermark_target_name} recording");
-                    spec
-                }
-                Err(err) => {
-                    self.busy = None;
-                    self.fail(
-                        t!("controller.watermark_failed", error = err).to_string(),
-                        cx,
-                    );
-                    return;
-                }
+        let watermark = match WatermarkUse::Export(target).resolve(cx) {
+            Ok(spec) => spec,
+            Err(err) => {
+                self.busy = None;
+                self.fail(
+                    t!("controller.watermark_failed", error = err).to_string(),
+                    cx,
+                );
+                return;
             }
-        } else {
-            log::info!(
-                "watermark: skipped for {watermark_target_name} recording (template={:?})",
-                watermark_config.selected_template_id(watermark_target)
-            );
-            WatermarkSpec::default()
         };
         // GIF and APNG share the animation rate; MP4 can afford a smoother one.
         let fps = match format {
@@ -2529,9 +2541,7 @@ impl Controller {
             );
             return;
         };
-        self.workflow_serial = self.workflow_serial.wrapping_add(1);
-        self.recording_serial = self.recording_serial.wrapping_add(1);
-        let recording_id = self.recording_serial;
+        let recording_id = self.workflow_serial.advance();
         self.recording = Some(ActiveRecording {
             id: recording_id,
             recorder: None,
@@ -2618,7 +2628,7 @@ impl Controller {
 
     fn spawn_recorder(
         &mut self,
-        recording_id: u64,
+        recording_id: OperationToken,
         (monitor_id, region): (u32, snapit_capture::Region),
         options: RecordOptions,
         output: PathBuf,
@@ -2678,7 +2688,7 @@ impl Controller {
 
     fn open_recording_bar(
         &mut self,
-        recording_id: u64,
+        recording_id: OperationToken,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
         selection: Bounds<Pixels>,
@@ -2687,38 +2697,14 @@ impl Controller {
         // Window and visible bar are the same size: a transparent margin around
         // it exposes the system window's own border and shadow edge.
         let bar = size(px(BAR_SIZE.0), px(BAR_SIZE.1));
-        let gap = px(8.);
-        let display_size = display_bounds.size;
-        let bottom = selection.origin.y + selection.size.height;
-        let right = selection.origin.x + selection.size.width;
-        let aligned_x = if right >= bar.width {
-            right - bar.width
-        } else {
-            selection.origin.x
-        }
-        .max(px(0.))
-        .min(display_size.width - bar.width);
-        // Prefer placing the bar outside the captured area: below or above
-        // first, then in free space beside a tall selection. It is safe to
-        // overlap when a selection covers the whole display, since the bar is
-        // excluded from the frames either way.
-        let (x, y) = if bottom + gap + bar.height <= display_size.height {
-            (aligned_x, bottom + gap)
-        } else if selection.origin.y >= bar.height + gap {
-            (aligned_x, selection.origin.y - gap - bar.height)
-        } else if right + gap + bar.width <= display_size.width {
-            (right + gap, (bottom - gap - bar.height).max(px(0.)))
-        } else if selection.origin.x >= bar.width + gap {
-            (
-                selection.origin.x - gap - bar.width,
-                (bottom - gap - bar.height).max(px(0.)),
-            )
-        } else {
-            (aligned_x, bottom - gap - bar.height)
-        };
-        let origin = display_bounds.origin + point(x, y);
+        let bounds = crate::geometry::bar_bounds(
+            display_bounds,
+            selection,
+            bar,
+            crate::geometry::BarPlacement::Recording,
+        );
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, bar))),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             focus: true,
             show: true,
@@ -2957,9 +2943,11 @@ impl Controller {
                     };
                     // Read finished animation bytes off the main thread; large
                     // recordings would otherwise stall a frame while copying.
-                    let image = matches!(format, RecordFormat::Gif | RecordFormat::Apng)
-                        .then(|| std::fs::read(&path).ok())
-                        .flatten();
+                    let image = match format {
+                        RecordFormat::Gif => Some(clipboard::read_image_file(&path, EntryKind::Gif)),
+                        RecordFormat::Apng => Some(clipboard::read_image_file(&path, EntryKind::Apng)),
+                        RecordFormat::Mp4 => None,
+                    };
                     Ok::<_, anyhow::Error>((path, image))
                 })
                 .await;
@@ -2973,24 +2961,14 @@ impl Controller {
                         // right after completion must find this recording, not
                         // whatever was copied last.
                         let filling = Instant::now();
-                        let copied = match (summary.format, image) {
-                            (RecordFormat::Gif, Some(bytes)) => {
-                                cx.write_to_clipboard(ClipboardItem::new_image(
-                                    &Image::from_bytes(ImageFormat::Gif, bytes),
-                                ));
-                                Ok(clipboard::FileCopy::File)
-                            }
-                            (RecordFormat::Apng, Some(bytes)) => {
-                                cx.write_to_clipboard(ClipboardItem::new_image(
-                                    &Image::from_bytes(ImageFormat::Png, bytes),
-                                ));
-                                Ok(clipboard::FileCopy::File)
-                            }
-                            (RecordFormat::Gif | RecordFormat::Apng, None) => {
-                                Err(anyhow::anyhow!("cannot read {}", path.display()))
-                            }
-                            (RecordFormat::Mp4, _) => clipboard::copy_file_reference(&path, cx),
+                        let serial = this.next_copy_serial();
+                        let copied = match image {
+                            Some(result) => result.and_then(|image| image.write(cx)).map(|()| clipboard::FileCopy::File),
+                            None => clipboard::copy_file_reference(&path,cx),
                         };
+                        if copied.is_ok() {
+                            this.release_clipboard_file(serial);
+                        }
                         let clipboard_time = filling.elapsed();
                         this.finish_recording_ui(cx);
                         log::info!(
@@ -3136,9 +3114,7 @@ impl Controller {
             self.retire_log_operation();
             return;
         };
-        self.workflow_serial = self.workflow_serial.wrapping_add(1);
-        self.scroll_serial = self.scroll_serial.wrapping_add(1);
-        let scroll_id = self.scroll_serial;
+        let scroll_id = self.workflow_serial.advance();
         let overlay_handle = overlay.window;
         let overlay_view = overlay.view.clone();
         self.scroll = Some(ActiveScroll {
@@ -3201,7 +3177,7 @@ impl Controller {
 
     fn spawn_scroll(
         &mut self,
-        scroll_id: u64,
+        scroll_id: OperationToken,
         (monitor_id, region): (u32, snapit_capture::Region),
         options: ScrollOptions,
         start: ScrollStart,
@@ -3256,7 +3232,7 @@ impl Controller {
         .detach();
     }
 
-    fn tick_scroll(scroll_id: u64, cx: &mut Context<Self>) {
+    fn tick_scroll(scroll_id: OperationToken, cx: &mut Context<Self>) {
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor().timer(SCROLL_TICK).await;
@@ -3343,7 +3319,7 @@ impl Controller {
 
     fn open_scroll_bar(
         &mut self,
-        scroll_id: u64,
+        scroll_id: OperationToken,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
         selection: Bounds<Pixels>,
@@ -3416,7 +3392,7 @@ impl Controller {
 
     fn open_scroll_preview(
         &mut self,
-        scroll_id: u64,
+        scroll_id: OperationToken,
         display_id: Option<gpui_kit::DisplayId>,
         display_bounds: Bounds<Pixels>,
         selection: Bounds<Pixels>,
@@ -3654,41 +3630,27 @@ impl Controller {
             }
             return;
         }
-        let needs_watermark = matches!(
-            action,
-            ScrollFinishAction::Copy | ScrollFinishAction::Save | ScrollFinishAction::Pin
-        );
-        let watermark = if needs_watermark {
-            let watermark_config = AppSettings::get(cx).watermark.clone();
-            if watermark_config.target_enabled(WatermarkTarget::Screenshot) {
-                let resolved = watermark_config
-                    .preset(WatermarkTarget::Screenshot)
-                    .ok_or_else(|| anyhow::anyhow!("watermark template is unavailable"))
-                    .and_then(|preset| {
-                        crate::export::watermark_spec(preset, AppSettings::watermark_dir(cx))
-                    });
-                match resolved {
-                    Ok(spec) => spec,
-                    Err(err) => {
-                        if let Some(session) = active.session.take() {
-                            discard_stale_scroll(session);
-                        }
-                        self.finish_scroll_ui(true, cx);
-                        self.fail(
-                            t!("controller.watermark_failed", error = format!("{err:#}"))
-                                .to_string(),
-                            cx,
-                        );
-                        self.retire_log_operation();
-                        self.resume_queued_capture(cx);
-                        return;
-                    }
-                }
-            } else {
-                WatermarkSpec::default()
+        let usage = match action {
+            ScrollFinishAction::Export(StillAction::Recognize) | ScrollFinishAction::Edit => {
+                WatermarkUse::Skip
             }
-        } else {
-            WatermarkSpec::default()
+            ScrollFinishAction::Export(action) => action.watermark(),
+        };
+        let watermark = match usage.resolve(cx) {
+            Ok(spec) => spec,
+            Err(err) => {
+                if let Some(session) = active.session.take() {
+                    discard_stale_scroll(session);
+                }
+                self.finish_scroll_ui(true, cx);
+                self.fail(
+                    t!("controller.watermark_failed", error = format!("{err:#}")).to_string(),
+                    cx,
+                );
+                self.retire_log_operation();
+                self.resume_queued_capture(cx);
+                return;
+            }
         };
         let session = active.session.take().expect("checked above");
         let mut annotations = active.annotations.clone();
@@ -3734,42 +3696,30 @@ impl Controller {
             };
             this.update(cx, |this, cx| {
                 let restore_app = !matches!(&image, Ok(Some(_)))
-                    || matches!(action, ScrollFinishAction::Copy | ScrollFinishAction::Pin);
+                    || matches!(
+                        action,
+                        ScrollFinishAction::Export(StillAction::Copy | StillAction::Pin)
+                    );
                 this.finish_scroll_ui(restore_app, cx);
                 let hands_off_export = matches!(&image, Ok(Some(_)))
-                    && matches!(action, ScrollFinishAction::Copy | ScrollFinishAction::Save);
+                    && matches!(action, ScrollFinishAction::Export(a) if a.asynchronous_export());
                 match image {
-                    Ok(Some((image, shapes))) => {
-                        if action == ScrollFinishAction::Edit {
-                            this.open_image_editor(
-                                ImageSource::from(image),
-                                None,
-                                scale,
-                                display_id,
-                                shapes,
-                                false,
-                                cx,
-                            );
-                        } else {
+                    Ok(Some((image, shapes))) => match action {
+                        ScrollFinishAction::Edit => this.open_image_editor(
+                            ImageSource::from(image),
+                            None,
+                            scale,
+                            display_id,
+                            shapes,
+                            false,
+                            cx,
+                        ),
+                        ScrollFinishAction::Export(action) => {
                             let captured =
                                 Captured::new(image, None, scale, Some(shapes), watermark);
-                            match action {
-                                ScrollFinishAction::Copy => {
-                                    this.remember_and_copy(captured, cx);
-                                }
-                                ScrollFinishAction::Save => {
-                                    this.remember(&captured, cx);
-                                    this.save_image(captured, cx);
-                                }
-                                ScrollFinishAction::Pin => {
-                                    this.remember(&captured, cx);
-                                    this.open_pin_async(captured, None, cx);
-                                }
-                                ScrollFinishAction::Recognize => this.recognize(captured, cx),
-                                ScrollFinishAction::Edit => unreachable!(),
-                            }
+                            this.dispatch_still(action, captured, StillOrigin::Scroll, cx);
                         }
-                    }
+                    },
                     Ok(None) => {
                         this.fail(t!("controller.scroll_empty").to_string(), cx);
                     }
@@ -4643,7 +4593,7 @@ mod tests {
 
     fn test_recording(encoding: bool) -> ActiveRecording {
         ActiveRecording {
-            id: 1,
+            id: OperationToken(1),
             recorder: None,
             start: None,
             bar: None,
@@ -4697,6 +4647,46 @@ mod tests {
         assert_eq!(controller.busy, Some(Busy::Encoding));
         assert!(controller.finish_busy(save));
         assert_eq!(controller.busy, None);
+    }
+
+    #[test]
+    fn path_fallback_does_not_claim_that_image_pixels_were_copied() {
+        let message = CopyOutcome::File(clipboard::FileCopy::PathText).message(30, 40);
+        assert_eq!(message, t!("history.copied_path").to_string());
+        assert_ne!(message, CopyOutcome::Image.message(30, 40));
+    }
+
+    #[test]
+    fn only_durable_exports_require_the_selected_watermark() {
+        for command in [
+            SessionCommand::Copy,
+            SessionCommand::Save,
+            SessionCommand::Pin,
+        ] {
+            let action = StillAction::from_command(command).unwrap();
+            assert_eq!(
+                action.watermark(),
+                WatermarkUse::Export(WatermarkTarget::Screenshot)
+            );
+        }
+        assert_eq!(
+            StillAction::from_command(SessionCommand::Recognize)
+                .unwrap()
+                .watermark(),
+            WatermarkUse::History
+        );
+        assert_eq!(StillAction::from_command(SessionCommand::Edit), None);
+    }
+
+    #[test]
+    fn newer_copy_suppresses_ocr_clipboard_but_preserves_the_result() {
+        let mut controller = Controller::default();
+        let ocr = controller.begin_ocr_attempt();
+        let automatic = controller.next_copy_serial();
+        let manual = controller.next_copy_serial();
+        assert!(controller.accept_ocr_result(ocr));
+        assert!(!controller.copy_is_current(automatic));
+        assert!(controller.copy_is_current(manual));
     }
 
     #[test]

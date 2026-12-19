@@ -154,20 +154,43 @@ fn with_clipboard(write: impl FnOnce() -> Result<()>) -> Result<()> {
 
 pub(super) fn write_screenshot(png: &[u8], bitmap: Option<&[u8]>) -> Result<()> {
     let format = unsafe { RegisterClipboardFormatW(windows_sys::w!("PNG")) };
-    ensure!(format != 0, "cannot register PNG clipboard format");
-    let original = Block::new(png)?;
-    let fallback = bitmap.and_then(|bytes| {
+    write_image(format, png, "PNG", CF_DIB.into(), bitmap, "CF_DIB")
+}
+
+pub(super) fn write_gif(gif: &[u8], preview: Option<&[u8]>) -> Result<()> {
+    let format = unsafe { RegisterClipboardFormatW(windows_sys::w!("GIF")) };
+    let png = unsafe { RegisterClipboardFormatW(windows_sys::w!("PNG")) };
+    write_image(format, gif, "GIF", png, preview, "PNG")
+}
+
+fn write_image(
+    format: u32,
+    bytes: &[u8],
+    name: &str,
+    fallback_format: u32,
+    fallback_bytes: Option<&[u8]>,
+    fallback_name: &str,
+) -> Result<()> {
+    ensure!(format != 0, "cannot register {name} clipboard format");
+    let original = Block::new(bytes)?;
+    let fallback = fallback_bytes.and_then(|bytes| {
+        if fallback_format == 0 {
+            log::warn!("clipboard: failed to register {fallback_name}");
+            return None;
+        }
         Block::new(bytes)
-            .map_err(|e| log::warn!("clipboard: CF_DIB allocation failed: {e:#}"))
+            .map_err(|e| log::warn!("clipboard: {fallback_name} allocation failed: {e:#}"))
             .ok()
     });
     with_clipboard(|| {
         original.publish(format)?;
         if let Some(block) = fallback {
-            match block.publish(CF_DIB.into()) {
-                Ok(()) => log::info!("clipboard: PNG and CF_DIB published"),
-                Err(err) => log::warn!("clipboard: PNG only, CF_DIB failed: {err:#}"),
+            match block.publish(fallback_format) {
+                Ok(()) => log::info!("clipboard: {name} and {fallback_name} published"),
+                Err(err) => log::warn!("clipboard: {name} only, {fallback_name} failed: {err:#}"),
             }
+        } else {
+            log::info!("clipboard: {name} published");
         }
         Ok(())
     })
@@ -189,9 +212,8 @@ pub(super) fn copy_file_reference(path: &Path) -> Result<()> {
     with_clipboard(|| block.publish(CF_HDROP.into()))
 }
 
-pub(super) fn copy_path_text(path: &Path) -> Result<()> {
-    let bytes: Vec<_> = path
-        .as_os_str()
+pub(super) fn copy_text(text: &std::ffi::OsStr) -> Result<()> {
+    let bytes: Vec<_> = text
         .encode_wide()
         .chain([0])
         .flat_map(u16::to_le_bytes)

@@ -9,8 +9,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, FontWeight, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div,
 };
 
 use crate::appearance;
@@ -64,8 +64,14 @@ impl OcrView {
         if text.is_empty() {
             return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
-        window.push_notification(t!("ocr.copied").to_string(), cx);
+        let result = self
+            .controller
+            .update(cx, |controller, cx| controller.copy_text(&text, cx));
+        let message = match result {
+            Ok(()) => t!("ocr.copied").to_string(),
+            Err(err) => t!("controller.copy_failed", error = err).to_string(),
+        };
+        window.push_notification(message, cx);
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {

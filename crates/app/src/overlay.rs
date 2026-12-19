@@ -10,13 +10,13 @@ use std::{
 
 use gpui_kit::component::{ActiveTheme as _, toolbar::Toolbar};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AsyncApp, Bounds, BoxShadow, ClipboardItem, Context,
-    CursorStyle, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, Pixels, Point,
-    Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
-    StyledImage as _, Subscription, UTF16Selection, WeakEntity, Window, actions, canvas, div, fill,
-    img, point, prelude::FluentBuilder as _, px, rgb, size,
+    AnyElement, App, AppContext as _, AsyncApp, Bounds, BoxShadow, Context, CursorStyle,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Hsla, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, Pixels, Point, Render,
+    RenderImage, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _, StyledImage as _,
+    Subscription, UTF16Selection, WeakEntity, Window, actions, canvas, div, fill, img, point,
+    prelude::FluentBuilder as _, px, rgb, size,
 };
 
 use crate::annotate::{
@@ -616,8 +616,13 @@ impl OverlayView {
             return;
         };
         let hex = format!("#{:06X}", sample.center);
-        cx.write_to_clipboard(ClipboardItem::new_string(hex.clone()));
-        self.show_toast(t!("overlay.color_copied", color = hex).to_string(), cx);
+        let result =
+            Controller::global(cx).update(cx, |controller, cx| controller.copy_text(&hex, cx));
+        let message = match result {
+            Ok(()) => t!("overlay.color_copied", color = hex).to_string(),
+            Err(err) => t!("controller.copy_failed", error = err).to_string(),
+        };
+        self.show_toast(message, cx);
     }
 
     /// Show a short-lived message on this overlay. A newer toast resets the

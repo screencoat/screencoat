@@ -323,12 +323,18 @@ impl PinView {
             // A tall pin keeps its top edge and scrolls instead, so the
             // content under the anchor stays put vertically too.
             let offset = self.scroll_handle.offset();
-            let y = anchor.y - (anchor.y - offset.y) * ratio;
+            let y = crate::geometry::zoom_origin(offset.y, anchor.y, ratio);
             self.scroll_handle
                 .set_offset(point(offset.x, y.min(px(0.))));
-            point(anchor.x * (1. - ratio), px(0.))
+            point(
+                crate::geometry::zoom_origin(px(0.), anchor.x, ratio),
+                px(0.),
+            )
         } else {
-            point(anchor.x * (1. - ratio), anchor.y * (1. - ratio))
+            point(
+                crate::geometry::zoom_origin(px(0.), anchor.x, ratio),
+                crate::geometry::zoom_origin(px(0.), anchor.y, ratio),
+            )
         };
         crate::native_window::move_and_resize(window, shift, next, cx);
         cx.notify();

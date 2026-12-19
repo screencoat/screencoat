@@ -1295,112 +1295,68 @@ pub(crate) fn preview_margin_axes(placement: WatermarkPlacement) -> (f32, f32) {
     (x, y)
 }
 
-static WATERMARK_PASTE_SEQ: AtomicU64 = AtomicU64::new(1);
-
-fn watermark_image_dimensions(bytes: &[u8]) -> anyhow::Result<(u32, u32)> {
-    let dimensions = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .context("invalid watermark image")?
-        .into_dimensions()
-        .context("invalid watermark image")?;
-    let (width, height) = dimensions;
-    anyhow::ensure!(
-        (1..=8192).contains(&width)
-            && (1..=8192).contains(&height)
-            && u64::from(width) * u64::from(height) <= 64 * 1024 * 1024,
-        "watermark image dimensions are invalid or too large"
-    );
-    Ok(dimensions)
-}
+static WATERMARK_ASSET_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn import_watermark_image_bytes(
     bytes: &[u8],
     directory: &std::path::Path,
 ) -> anyhow::Result<(String, u32, u32)> {
-    const MAX_BYTES: usize = 16 * 1024 * 1024;
-    anyhow::ensure!(
-        bytes.len() <= MAX_BYTES,
-        "watermark image exceeds the 16 MiB limit"
-    );
-    let (width, height) = watermark_image_dimensions(bytes)?;
-    let rgba = image::load_from_memory(bytes)
-        .context("invalid watermark image")?
-        .to_rgba8();
-    debug_assert_eq!(rgba.dimensions(), (width, height));
-    std::fs::create_dir_all(directory).context("failed to create the watermark folder")?;
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let seq = WATERMARK_PASTE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let name = format!("watermark-{}-{nonce}-{seq}.png", std::process::id());
-    let mut output = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(directory.join(&name))
-        .context("failed to create the managed watermark image")?;
-    let write_result = image::DynamicImage::ImageRgba8(rgba)
-        .write_to(&mut output, image::ImageFormat::Png)
-        .context("failed to write pasted watermark image");
-    if let Err(error) = write_result {
-        drop(output);
-        let _ = std::fs::remove_file(directory.join(&name));
-        return Err(error);
-    }
-    Ok((name, width, height))
+    let image = snapit_capture::decode_pasted_watermark(bytes)?;
+    store_watermark_asset(directory, "png", image.dimensions(), |file| {
+        image.write_to(&mut *file, image::ImageFormat::Png)?;
+        anyhow::ensure!(
+            file.metadata()?.len() <= snapit_capture::MAX_WATERMARK_IMAGE_BYTES,
+            "watermark PNG exceeds 16 MiB"
+        );
+        Ok(())
+    })
 }
 
 pub(crate) fn import_watermark_image(
     source: &std::path::Path,
     directory: &std::path::Path,
 ) -> anyhow::Result<(String, u32, u32)> {
-    use std::io::{Read as _, Write as _};
-
-    const MAX_BYTES: u64 = 16 * 1024 * 1024;
-    let file = std::fs::File::open(source).context("failed to open the watermark image")?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .context("failed to read the watermark image")?;
-    anyhow::ensure!(
-        bytes.len() as u64 <= MAX_BYTES,
-        "watermark image exceeds the 16 MiB limit"
-    );
-    let format = match image::guess_format(&bytes).context("invalid watermark image")? {
+    use std::io::Write as _;
+    let bytes = snapit_capture::read_watermark_bytes(source)?;
+    let (format, image) = snapit_capture::decode_watermark_image(&bytes)?;
+    let extension = match format {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpg",
-        _ => anyhow::bail!("watermark images must be PNG or JPEG"),
+        _ => anyhow::bail!("unsupported watermark image"),
     };
-    let (width, height) = watermark_image_dimensions(&bytes)?;
-    let rgba = image::load_from_memory(&bytes)
-        .context("invalid watermark image")?
-        .to_rgba8();
-    debug_assert_eq!(rgba.dimensions(), (width, height));
+    store_watermark_asset(directory, extension, image.dimensions(), |file| {
+        file.write_all(&bytes)?;
+        Ok(())
+    })
+}
+
+fn store_watermark_asset(
+    directory: &std::path::Path,
+    extension: &str,
+    (width, height): (u32, u32),
+    write: impl Fn(&mut std::fs::File) -> anyhow::Result<()>,
+) -> anyhow::Result<(String, u32, u32)> {
+    use std::io::Write as _;
     std::fs::create_dir_all(directory).context("failed to create the watermark folder")?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let name = format!("watermark-{}-{nonce}.{format}", std::process::id());
-    let destination = directory.join(&name);
-    let write_result = (|| -> anyhow::Result<()> {
-        let mut output = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&destination)
-            .context("failed to create the managed watermark image")?;
-        std::io::Write::write_all(&mut output, &bytes)
-            .context("failed to copy the watermark image")?;
-        output
-            .flush()
-            .context("failed to flush the managed watermark image")?;
-        Ok(())
-    })();
-    if let Err(error) = write_result {
-        let _ = std::fs::remove_file(&destination);
-        return Err(error);
+    for _ in 0..100 {
+        let seq = WATERMARK_ASSET_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = format!("watermark-{}-{nonce}-{seq}.{extension}", std::process::id());
+        if crate::managed_file::create(&directory.join(&name), |mut file| {
+            write(&mut file)?;
+            file.flush()?;
+            Ok(())
+        })
+        .context("failed to store watermark image")?
+        {
+            log::info!("watermark: imported {width}x{height} {extension}");
+            return Ok((name, width, height));
+        }
     }
-    Ok((name, width, height))
+    anyhow::bail!("failed to reserve a watermark file")
 }
 
 fn click_effect_setting(
@@ -2040,7 +1996,7 @@ mod tests {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         let bytes = bytes.into_inner();
-        let error = watermark_image_dimensions(&bytes).unwrap_err();
+        let error = import_watermark_image_bytes(&bytes, &directory.join("managed")).unwrap_err();
         assert!(error.to_string().contains("dimensions"));
         let source = directory.join("source.png");
         std::fs::write(&source, &bytes).unwrap();
