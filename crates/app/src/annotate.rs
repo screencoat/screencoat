@@ -2184,6 +2184,39 @@ fn quantize_mosaic_clip(clip: [f32; 4]) -> [f32; 4] {
     [clip[0], top, clip[2], bottom]
 }
 
+/// Mouse samples often fall on an integer grid. Smooth subpixel deviations
+/// in logical space before either renderer scales the stroke. Keep the end
+/// points and deliberate corners, and never filter the stored samples twice.
+fn freehand_points(points: &[[f32; 2]]) -> impl Iterator<Item = [f32; 2]> + '_ {
+    points.iter().enumerate().map(|(i, &p)| {
+        if i == 0 || i + 1 == points.len() {
+            return p;
+        }
+        let [x0, y0] = points[i - 1];
+        let [x1, y1] = points[i + 1];
+        // Do not shorten a tight turn or a stroke doubling back on itself.
+        if (p[0] - x0) * (x1 - p[0]) + (p[1] - y0) * (y1 - p[1]) <= 0. {
+            return p;
+        }
+        // Triangular weights [1, 2, 3, 2, 1], or [1, 2, 1] near an end.
+        let offset = |axis: usize| {
+            let pair = |n: usize| (points[i - n][axis] - p[axis]) + (points[i + n][axis] - p[axis]);
+            if i >= 2 && i + 2 < points.len() {
+                (pair(1) * 2. + pair(2)) / 9.
+            } else {
+                pair(1) / 4.
+            }
+        };
+        let dx = offset(0);
+        let dy = offset(1);
+        if dx * dx + dy * dy <= 0.75 * 0.75 {
+            [p[0] + dx, p[1] + dy]
+        } else {
+            p
+        }
+    })
+}
+
 fn paint_gpui_pen(
     window: &mut Window,
     origin: Point<Pixels>,
@@ -2207,10 +2240,17 @@ fn paint_gpui_pen(
             );
         }
         points => {
-            let mut builder = PathBuilder::stroke(stroke);
+            let mut builder = PathBuilder::default().with_style(gpui_kit::PathStyle::Stroke(
+                gpui_kit::StrokeOptions {
+                    line_width: stroke.as_f32(),
+                    line_cap: gpui_kit::LineCap::Round,
+                    line_join: gpui_kit::LineJoin::Round,
+                    ..Default::default()
+                },
+            ));
             builder.move_to(gpui_pt(origin, scaled(points[0])));
-            for point in &points[1..] {
-                builder.line_to(gpui_pt(origin, scaled(*point)));
+            for point in freehand_points(points).skip(1) {
+                builder.line_to(gpui_pt(origin, scaled(point)));
             }
             if let Ok(path) = builder.build() {
                 window.paint_path(path, color);
@@ -2584,7 +2624,7 @@ fn stroke_pen_alpha(
         points => {
             let mut path = SkiaPath::new();
             path.move_to(points[0][0] * scale, points[0][1] * scale);
-            for p in &points[1..] {
+            for p in freehand_points(points).skip(1) {
                 path.line_to(p[0] * scale, p[1] * scale);
             }
             if let Some(path) = path.finish() {
@@ -3715,6 +3755,33 @@ mod tests {
                 color: 0xFFFFFF,
                 size,
             },
+        }
+    }
+
+    #[test]
+    fn freehand_softens_pixel_steps_without_shifting_endpoints_or_turns() {
+        let steps = [
+            [0., 0.],
+            [1., 0.],
+            [2., 1.],
+            [3., 1.],
+            [4., 1.],
+            [5., 2.],
+            [6., 2.],
+        ];
+        let smooth = freehand_points(&steps).collect::<Vec<_>>();
+        assert_eq!(smooth.first(), steps.first());
+        assert_eq!(smooth.last(), steps.last());
+        assert!(smooth.windows(2).all(|pair| {
+            let rise = pair[1][1] - pair[0][1];
+            rise > 0. && rise < 0.5
+        }));
+        let turn = [[0., 0.], [1., 0.], [1., 1.], [1., 0.]];
+        assert!(freehand_points(&turn).eq(turn));
+        let sparse = [[0., 0.], [12., 12.], [30., 12.]];
+        assert!(freehand_points(&sparse).eq(sparse));
+        for n in 0..=2 {
+            assert!(freehand_points(&steps[..n]).eq(steps[..n].iter().copied()));
         }
     }
 

@@ -142,8 +142,8 @@ After selecting a region, you can use the following annotation tools.
 | Rectangle | Line width 1–24 px |
 | Arrow | Line width 1–24 px |
 | Line | Straight line, width 1–24 px |
-| Pen | Freehand, width 1–24 px |
-| Highlighter | Wide translucent freehand stroke, 6–48 px |
+| Pen | Smoothed freehand stroke with rounded ends, width 1–24 px |
+| Highlighter | Smoothed translucent stroke with rounded ends, 6–48 px |
 | Mosaic | Real pixelation, block size 4–48 px; no color |
 | Text | Click to place, then type; `Enter` confirms, `Esc` cancels; font size 10–72 px |
 | Step | Places numbered circles 1, 2, 3…; size 8–40 px |
