@@ -104,7 +104,7 @@ Only one SnapIt process runs per data directory, so the tray icon and global hot
 1. Press the capture shortcut, or choose Screenshot in the tray. Every display freezes immediately and an overlay opens on each monitor.
 2. Drag to select a region; after releasing, drag the edges or handles to resize.
 3. Press `Enter` or double-click inside the selection to copy, or use a toolbar button. `Esc` or right-click cancels; with a selection active, right-click clears the selection first.
-4. `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves. The clipboard always receives a PNG.
+4. `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves. SnapIt copies a PNG. On Windows it also provides a standard bitmap for apps that need it and for [Win+V clipboard history](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) (4 MB per item). Disk-backed captures are copied as PNG file references.
 5. `F` selects the whole current display; `C` copies the color under the cursor (`#RRGGBB`, also shown in the magnifier).
 6. Hold `Shift` to enter multi-select: click windows / elements or drag to add regions, click a selected region to remove it. Releasing `Shift` combines same-display regions into one selection that can be annotated, copied, saved and pinned: each region keeps its original on-screen position and the rest is transparent in PNG. A combined selection cannot be resized and does not support recording; hold `Shift` again to restore the separate regions for further edits. Regions on different displays are stitched top to bottom and stay separate (no annotations or recording).
 

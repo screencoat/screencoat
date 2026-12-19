@@ -15,8 +15,8 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, ImageFormat,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
@@ -207,11 +207,6 @@ impl HistoryView {
     }
 
     fn copy_image(&mut self, path: PathBuf, kind: EntryKind, cx: &mut Context<Self>) {
-        let format = match kind {
-            EntryKind::Png | EntryKind::Apng => ImageFormat::Png,
-            EntryKind::Gif => ImageFormat::Gif,
-            EntryKind::Mp4 => return,
-        };
         self.copy_serial = self.copy_serial.wrapping_add(1);
         let serial = self.copy_serial;
         let view = cx.entity();
@@ -219,16 +214,15 @@ impl HistoryView {
             let result = cx
                 .background_spawn({
                     let path = path.clone();
-                    async move { clipboard::read_image_file(&path, format) }
+                    async move { clipboard::read_image_file(&path, kind) }
                 })
                 .await;
             view.update(cx, |this, cx| {
                 if this.copy_serial != serial {
                     return;
                 }
-                match result {
-                    Ok(image) => {
-                        clipboard::write_image(image, cx);
+                match result.and_then(|image| image.write(cx)) {
+                    Ok(()) => {
                         Controller::global(cx).update(cx, |controller, cx| {
                             controller.inform(t!("history.copied").to_string(), cx)
                         });

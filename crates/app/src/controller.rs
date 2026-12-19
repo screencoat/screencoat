@@ -257,11 +257,40 @@ impl Captured {
 }
 
 enum ClipboardPayload {
-    Image(Vec<u8>),
+    Image(clipboard::ClipboardImage),
     /// History-owned PNG file: never deleted by clipboard lifecycle cleanup.
     SharedFile(PathBuf),
     /// Temp-dir PNG file owned by this copy: removed when superseded/replaced/failed.
     ManagedFile(PathBuf),
+}
+
+#[derive(Debug)]
+enum CopyOutcome {
+    Image,
+    File(clipboard::FileCopy),
+}
+
+impl ClipboardPayload {
+    /// Return the path that must remain alive after a successful write.
+    fn publish(self, cx: &App) -> anyhow::Result<(CopyOutcome, Option<PathBuf>)> {
+        let (path, managed) = match self {
+            Self::Image(image) => {
+                image.write(cx)?;
+                return Ok((CopyOutcome::Image, None));
+            }
+            Self::SharedFile(path) => (path, false),
+            Self::ManagedFile(path) => (path, true),
+        };
+        match clipboard::copy_file_reference(&path, cx) {
+            Ok(kind) => Ok((CopyOutcome::File(kind), managed.then_some(path))),
+            Err(error) => {
+                if managed {
+                    clipboard::remove_clipboard_file(&path);
+                }
+                Err(error)
+            }
+        }
+    }
 }
 
 /// The app's singleton windows (settings / history / OCR results / permissions / update).
@@ -2144,9 +2173,7 @@ impl Controller {
                                 log::info!("copy: clipboard composed SDR PNG");
                             }
                             captured.composition.png().map(|png| {
-                                ClipboardPayload::Image(
-                                    Arc::try_unwrap(png).unwrap_or_else(|png| png.as_ref().clone()),
-                                )
+                                ClipboardPayload::Image(clipboard::ClipboardImage::screenshot(png, &captured.composition))
                             })
                         };
                         log::info!(
@@ -2173,60 +2200,30 @@ impl Controller {
                     return;
                 }
                 let writing = Instant::now();
-                let result = match payload {
-                    Ok(ClipboardPayload::Image(png)) => {
-                        if let Some(previous) = this.clear_clipboard_file(copy_serial) {
-                            clipboard::remove_clipboard_file(&previous);
-                        }
-                        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
-                            ImageFormat::Png,
-                            png,
-                        )));
-                        Ok("image data")
-                    }
-                    Ok(ClipboardPayload::SharedFile(path)) => {
-                        let copied = clipboard::copy_file_reference(&path, cx)
-                            .map_err(|error| format!("{error:#}"));
-                        if copied.is_ok()
-                            && let Some(previous) = this.clear_clipboard_file(copy_serial)
-                        {
-                            clipboard::remove_clipboard_file(&previous);
-                        }
-                        copied.map(|kind| match kind {
-                            clipboard::FileCopy::File => "file reference",
-                            clipboard::FileCopy::PathText => "path text",
-                        })
-                    }
-                    Ok(ClipboardPayload::ManagedFile(path)) => {
-                        let copied = clipboard::copy_file_reference(&path, cx)
-                            .map_err(|error| format!("{error:#}"));
-                        if copied.is_ok() {
-                            if let Some(previous) =
-                                this.replace_clipboard_file(copy_serial, path.clone())
-                            {
-                                clipboard::remove_clipboard_file(&previous);
-                            }
-                        } else {
+                let result = payload.and_then(|payload| {
+                    payload.publish(cx).map_err(|error| format!("{error:#}"))
+                });
+                match result {
+                    Ok((outcome, backing)) => {
+                        let previous = match backing {
+                            Some(path) => this.replace_clipboard_file(copy_serial, path),
+                            None => this.clear_clipboard_file(copy_serial),
+                        };
+                        if let Some(path) = previous {
                             clipboard::remove_clipboard_file(&path);
                         }
-                        copied.map(|kind| match kind {
-                            clipboard::FileCopy::File => "file reference",
-                            clipboard::FileCopy::PathText => "path text",
-                        })
-                    }
-                    Err(err) => Err(err),
-                };
-                match result {
-                    Ok(mode) => {
                         log::info!(
                             target: "timing",
-                            "copy: clipboard filled as {mode} {:.1} ms after the command (worker result at {:.1} ms), write {:.1} ms",
+                            "copy: clipboard filled as {outcome:?} {:.1} ms after the command (worker result at {:.1} ms), write {:.1} ms",
                             ms(started.elapsed()),
                             ms(encode),
                             ms(writing.elapsed())
                         );
                         this.inform(
-                            t!("controller.copy_done", width = width, height = height).to_string(),
+                            match outcome {
+                                CopyOutcome::File(clipboard::FileCopy::PathText) => t!("history.copied_path").to_string(),
+                                _ => t!("controller.copy_done", width = width, height = height).to_string(),
+                            },
                             cx,
                         );
                     }
