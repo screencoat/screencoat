@@ -308,15 +308,8 @@ impl FrameSink for Mp4Sink {
         // A container ends at its last sample, so the closing still stretch
         // needs a frame of its own or the video looks cut short.
         if let Some((frame, at)) = self.last.take()
-            && end > at
+            && let Some(hold) = super::closing_timestamp(at, end, Duration::from_millis(2))
         {
-            // CMTime quantizes seconds to 1/600 s, so a one-millisecond nudge
-            // can land on the same tick as the last sample. A duplicate
-            // presentation time makes AVAssetWriter fail at finishWriting on
-            // very short recordings.
-            let hold = end
-                .saturating_sub(Duration::from_millis(1))
-                .max(at + Duration::from_millis(2));
             self.append_scaled(&frame, hold)?;
             closing = closing_started.elapsed();
         }
@@ -646,13 +639,8 @@ impl FrameSink for HdrMp4Sink {
         let closing_started = Instant::now();
         let mut closing = Duration::ZERO;
         if let Some(at) = self.last_at
-            && end > at
+            && let Some(hold) = super::closing_timestamp(at, end, Duration::from_millis(2))
         {
-            // CMTime quantizes seconds to 1/600 s, so the closing sample has to
-            // clear the last presentation time by more than a millisecond.
-            let hold = end
-                .saturating_sub(Duration::from_millis(1))
-                .max(at + Duration::from_millis(2));
             self.append_planes(hold)?;
             closing = closing_started.elapsed();
         }

@@ -619,12 +619,7 @@ fn pack(high: u32, low: u32) -> u64 {
 }
 
 fn closing_sample(at: Duration, end: Duration, frame_ticks: i64) -> Option<(Duration, i64)> {
-    if end <= at {
-        return None;
-    }
-    let hold = end
-        .saturating_sub(Duration::from_millis(1))
-        .max(at + Duration::from_micros(1));
+    let hold = super::closing_timestamp(at, end, Duration::from_micros(1))?;
     let duration =
         (end.saturating_sub(hold).as_secs_f64() * TICKS_PER_SECOND as f64).round() as i64;
     Some((hold, duration.clamp(1, frame_ticks.max(1))))

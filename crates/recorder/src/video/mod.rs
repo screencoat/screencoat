@@ -1,6 +1,6 @@
 //! MP4 encoder selection and frame preparation shared by both platforms.
 
-use std::{borrow::Cow, path::Path};
+use std::{borrow::Cow, path::Path, time::Duration};
 
 #[cfg(any(target_os = "windows", test))]
 use anyhow::Context as _;
@@ -58,6 +58,18 @@ pub(crate) fn open(
             }
         },
     }
+}
+
+/// Keep the final still visible through stop. The minimum increment must
+/// survive each backend's timestamp quantization (1/600 s on AVFoundation).
+fn closing_timestamp(at: Duration, end: Duration, minimum_step: Duration) -> Option<Duration> {
+    if end <= at {
+        return None;
+    }
+    Some(
+        end.saturating_sub(Duration::from_millis(1))
+            .max(at.saturating_add(minimum_step)),
+    )
 }
 
 /// Shrink a frame to `max_width`, keeping its physical pixels and aspect ratio
@@ -235,6 +247,22 @@ fn box_downscale(frame: &RgbaImage, target_width: u32, target_height: u32) -> Rg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_frame_honors_the_encoder_timebase() {
+        let at = Duration::from_secs(1);
+        for step in [Duration::from_micros(1), Duration::from_millis(2)] {
+            assert_eq!(closing_timestamp(at, at, step), None);
+            assert_eq!(
+                closing_timestamp(at, at + Duration::from_nanos(1), step),
+                Some(at + step)
+            );
+            assert_eq!(
+                closing_timestamp(at, at + Duration::from_secs(1), step),
+                Some(at + Duration::from_millis(999))
+            );
+        }
+    }
 
     fn frame(width: u32, height: u32) -> RgbaImage {
         RgbaImage::new(width, height)
