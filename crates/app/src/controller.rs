@@ -533,7 +533,46 @@ impl Controller {
         }
     }
 
-    fn next_copy_serial(&mut self) -> u64 {
+    pub(crate) fn finish_history_copy(
+        &mut self,
+        serial: u64,
+        image: anyhow::Result<clipboard::ClipboardImage>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.copy_is_current(serial) {
+            return;
+        }
+        match image.and_then(|image| image.write(cx)) {
+            Ok(()) => {
+                self.release_clipboard_file(serial);
+                self.inform(t!("history.copied").to_string(), cx);
+            }
+            Err(err) => {
+                log::error!("history copy failed: {err:#}");
+                self.inform(t!("history.copy_failed", error = err).to_string(), cx);
+            }
+        }
+    }
+
+    fn release_clipboard_file(&mut self, serial: u64) {
+        if let Some(path) = self.clear_clipboard_file(serial) {
+            clipboard::remove_clipboard_file(&path);
+        }
+    }
+
+    pub(crate) fn copy_history_file(
+        &mut self,
+        path: &Path,
+        cx: &App,
+    ) -> anyhow::Result<clipboard::FileCopy> {
+        let serial = self.next_copy_serial();
+        let kind = clipboard::copy_file_reference(path, cx)?;
+        self.release_clipboard_file(serial);
+        Ok(kind)
+    }
+
+    /// One ordering across all capture, pin, editor and history windows.
+    pub(crate) fn next_copy_serial(&mut self) -> u64 {
         self.copy_serial = self.copy_serial.wrapping_add(1);
         self.copy_serial
     }
@@ -973,36 +1012,16 @@ impl Controller {
         }
     }
 
-    pub fn commit_scroll_annotation(&mut self, cx: &mut Context<Self>) {
+    pub fn scroll_text_key(&mut self, key: annotate::input::TextKey<'_>, cx: &mut Context<Self>) {
+        use annotate::input::TextKey;
         let Some(active) = self.scroll.as_mut() else {
             return;
         };
-        active.annotations.commit();
-        Self::resume_scroll_annotation_auto(active);
-        cx.notify();
-    }
-
-    pub fn cancel_scroll_annotation_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(active) = self.scroll.as_mut() else {
-            return;
-        };
-        active.annotations.cancel_draft();
-        Self::resume_scroll_annotation_auto(active);
-        cx.notify();
-    }
-
-    pub fn insert_scroll_annotation_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if let Some(active) = self.scroll.as_mut() {
-            active.annotations.insert_text(text);
-            cx.notify();
+        annotate::input::apply_text_key(&mut active.annotations, key);
+        if matches!(key, TextKey::Commit | TextKey::Cancel) {
+            Self::resume_scroll_annotation_auto(active);
         }
-    }
-
-    pub fn backspace_scroll_annotation(&mut self, cx: &mut Context<Self>) {
-        if let Some(active) = self.scroll.as_mut() {
-            active.annotations.backspace();
-            cx.notify();
-        }
+        cx.notify();
     }
 
     pub fn replace_scroll_annotation_text(
@@ -2194,9 +2213,7 @@ impl Controller {
                     if let Ok(ClipboardPayload::ManagedFile(path)) = payload {
                         clipboard::remove_clipboard_file(&path);
                     }
-                    if this.finish_busy(busy) {
-                        this.retire_log_operation();
-                    }
+                    this.finish_image_copy(busy,cx);
                     return;
                 }
                 let writing = Instant::now();
@@ -2232,21 +2249,23 @@ impl Controller {
                         cx,
                     ),
                 }
-                // The overlay was hidden at command time; destroy it only now
-                // that the clipboard holds the image, so the ~37 ms teardown is
-                // no longer on the critical path to a paste.
-                if this.finish_busy(busy) {
-                    this.retire_log_operation();
-                }
-                this.finish_pending_close(cx);
-                if this.busy.is_none() {
-                    this.resume_queued_capture(cx);
-                }
+                this.finish_image_copy(busy,cx);
             })
             .ok();
             log::debug!(target: "timing", "copy command handled in {:.1} ms", ms(started.elapsed()));
         })
         .detach();
+    }
+
+    // Superseded copies still own deferred overlay teardown and their busy token.
+    fn finish_image_copy(&mut self, busy: u64, cx: &mut Context<Self>) {
+        if self.finish_busy(busy) {
+            self.retire_log_operation();
+        }
+        self.finish_pending_close(cx);
+        if self.busy.is_none() {
+            self.resume_queued_capture(cx);
+        }
     }
 
     pub(crate) fn save_image(&mut self, captured: Captured, cx: &mut Context<Self>) {

@@ -65,7 +65,6 @@ pub struct HistoryView {
     filter: HistoryFilter,
     cached_generation: Option<u64>,
     cached_entries: Arc<Vec<HistoryEntry>>,
-    copy_serial: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -82,7 +81,6 @@ impl HistoryView {
             filter: HistoryFilter::default(),
             cached_generation: None,
             cached_entries: Arc::new(Vec::new()),
-            copy_serial: 0,
         }
     }
 
@@ -207,30 +205,14 @@ impl HistoryView {
     }
 
     fn copy_image(&mut self, path: PathBuf, kind: EntryKind, cx: &mut Context<Self>) {
-        self.copy_serial = self.copy_serial.wrapping_add(1);
-        let serial = self.copy_serial;
-        let view = cx.entity();
+        let controller = Controller::global(cx);
+        let serial = controller.update(cx, |controller, _| controller.next_copy_serial());
         cx.spawn(async move |_, cx| {
             let result = cx
-                .background_spawn({
-                    let path = path.clone();
-                    async move { clipboard::read_image_file(&path, kind) }
-                })
+                .background_spawn(async move { clipboard::read_image_file(&path, kind) })
                 .await;
-            view.update(cx, |this, cx| {
-                if this.copy_serial != serial {
-                    return;
-                }
-                match result.and_then(|image| image.write(cx)) {
-                    Ok(()) => {
-                        Controller::global(cx).update(cx, |controller, cx| {
-                            controller.inform(t!("history.copied").to_string(), cx)
-                        });
-                    }
-                    Err(err) => Controller::global(cx).update(cx, |controller, cx| {
-                        controller.inform(t!("history.copy_failed", error = err).to_string(), cx)
-                    }),
-                }
+            controller.update(cx, |controller, cx| {
+                controller.finish_history_copy(serial, result, cx)
             });
         })
         .detach();
@@ -461,7 +443,9 @@ fn open_with_system(path: &Path) {
 }
 
 fn copy_file_to_clipboard(path: &Path, window: &mut Window, cx: &mut App) {
-    let message = match clipboard::copy_file_reference(path, cx) {
+    let result =
+        Controller::global(cx).update(cx, |controller, cx| controller.copy_history_file(path, cx));
+    let message = match result {
         Ok(clipboard::FileCopy::File) => t!("history.copied_file").to_string(),
         Ok(clipboard::FileCopy::PathText) => t!("history.copied_path").to_string(),
         Err(err) => {

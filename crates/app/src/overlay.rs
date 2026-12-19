@@ -19,7 +19,10 @@ use gpui_kit::{
     img, point, prelude::FluentBuilder as _, px, rgb, size,
 };
 
-use crate::annotate::{self, Layer, Tool};
+use crate::annotate::{
+    self, Layer, Tool,
+    input::{self, TextKey},
+};
 use crate::annotation_style::{StyleControls, StyleEvent, ToolSet, wheel_changes_size};
 use crate::capture_toolbar;
 use crate::controller::Controller;
@@ -565,10 +568,16 @@ impl OverlayView {
         ])
     }
 
+    fn annotation_layer<'a>(&self, cx: &'a App) -> Option<&'a Layer> {
+        if self.scroll_annotation.is_some() {
+            self.scroll_controller()?.read(cx).scroll_annotations()
+        } else {
+            Some(self.session.read(cx).annotations())
+        }
+    }
+
     fn typing(&self, cx: &App) -> bool {
-        self.scroll_layer(cx)
-            .map(|layer| layer.is_typing())
-            .unwrap_or_else(|| self.session.read(cx).annotations().is_typing())
+        self.annotation_layer(cx).is_some_and(Layer::is_typing)
     }
 
     /// A committed region ends the pre-selection helpers: the color loupe and
@@ -1027,114 +1036,36 @@ impl OverlayView {
     }
 
     fn on_annotation_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.scroll_annotation.is_some() {
-            let Some(controller) = self.scroll_controller() else {
-                return;
-            };
-            let typing = controller
-                .read(cx)
-                .scroll_annotations()
-                .is_some_and(Layer::is_typing);
-            let stroke = &event.keystroke;
-            if stroke.modifiers.control || stroke.modifiers.platform {
-                if stroke.key.as_str() == "z" {
-                    controller.update(cx, |controller, cx| controller.undo_scroll_annotation(cx));
-                    cx.stop_propagation();
-                }
-                return;
-            }
-            if !typing {
-                if !stroke.modifiers.function
-                    && !stroke.modifiers.alt
-                    && !stroke.modifiers.shift
-                    && matches!(stroke.key.as_str(), "backspace" | "delete")
-                {
-                    controller.update(cx, |controller, cx| controller.delete_scroll_annotation(cx));
-                    cx.stop_propagation();
-                }
-                return;
-            }
-            let handled = match stroke.key.as_str() {
-                "backspace" | "delete" => {
-                    controller.update(cx, |controller, cx| {
-                        controller.backspace_scroll_annotation(cx)
-                    });
-                    true
-                }
-                "enter" => {
-                    controller.update(cx, |controller, cx| controller.commit_scroll_annotation(cx));
-                    true
-                }
-                "escape" => {
-                    controller.update(cx, |controller, cx| {
-                        controller.cancel_scroll_annotation_draft(cx)
-                    });
-                    true
-                }
-                _ => {
-                    if let Some(text) = stroke.key_char.as_deref()
-                        && !text.is_empty()
-                        && text.chars().all(|ch| !ch.is_control())
-                    {
-                        controller.update(cx, |controller, cx| {
-                            controller.insert_scroll_annotation_text(text, cx)
-                        });
-                        true
-                    } else {
-                        false
-                    }
-                }
-            };
-            if handled {
-                cx.stop_propagation();
-            }
-            return;
-        }
         let stroke = &event.keystroke;
-        let plain = !stroke.modifiers.control
-            && !stroke.modifiers.platform
-            && !stroke.modifiers.function
-            && !stroke.modifiers.alt
-            && !stroke.modifiers.shift;
-        if !self.typing(cx) {
-            // Delete removes the picked annotation; typing keeps backspace.
-            if plain
-                && matches!(stroke.key.as_str(), "backspace" | "delete")
-                && self.session.read(cx).annotations().selected().is_some()
-            {
+        let scroll = self.scroll_controller();
+        let Some(layer) = self.annotation_layer(cx) else {
+            return;
+        };
+        // Undo, Enter and Escape already have overlay actions. Keep the action
+        // responsible for deciding whether to finish a draft or the selection.
+        if layer.is_typing() {
+            let Some(key @ (TextKey::Backspace | TextKey::Insert(_))) = input::text_key(stroke)
+            else {
+                return;
+            };
+            if let Some(controller) = scroll {
+                controller.update(cx, |controller, cx| controller.scroll_text_key(key, cx));
+            } else {
+                self.session
+                    .update(cx, |session, cx| session.annotation_text_key(key, cx));
+            }
+        } else if input::is_delete_key(stroke) && layer.selected().is_some() {
+            if let Some(controller) = scroll {
+                controller.update(cx, |controller, cx| controller.delete_scroll_annotation(cx));
+            } else {
                 self.style_open = false;
                 self.session
                     .update(cx, |session, cx| session.delete_selected_annotation(cx));
-                cx.stop_propagation();
             }
+        } else {
             return;
         }
-        if stroke.modifiers.control || stroke.modifiers.platform || stroke.modifiers.function {
-            return;
-        }
-        let handled = match stroke.key.as_str() {
-            "backspace" | "delete" => {
-                self.session
-                    .update(cx, |session, cx| session.annotation_backspace(cx));
-                true
-            }
-            "enter" | "escape" => false,
-            _ => {
-                if let Some(text) = stroke.key_char.as_deref()
-                    && !text.is_empty()
-                    && text.chars().all(|c| !c.is_control())
-                {
-                    self.session
-                        .update(cx, |session, cx| session.annotation_insert(text, cx));
-                    true
-                } else {
-                    false
-                }
-            }
-        };
-        if handled {
-            cx.stop_propagation();
-        }
+        cx.stop_propagation();
     }
 
     /// Pixel loupe beside the cursor: the physical pixels under the pointer
@@ -1897,21 +1828,7 @@ impl EntityInputHandler for OverlayView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
-        if let Some(controller) = self.scroll_controller() {
-            let (text, range) = controller
-                .read(cx)
-                .scroll_annotations()?
-                .text_for_range(range_utf16)?;
-            *actual_range = Some(range);
-            return Some(text);
-        }
-        let (text, range) = self
-            .session
-            .read(cx)
-            .annotations()
-            .text_for_range(range_utf16)?;
-        *actual_range = Some(range);
-        Some(text)
+        input::ime_text_for_range(self.annotation_layer(cx)?, range_utf16, actual_range)
     }
 
     fn selected_text_range(
@@ -1920,31 +1837,11 @@ impl EntityInputHandler for OverlayView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        if let Some(controller) = self.scroll_controller() {
-            let end = controller
-                .read(cx)
-                .scroll_annotations()?
-                .text_length_utf16()?;
-            return Some(UTF16Selection {
-                range: end..end,
-                reversed: false,
-            });
-        }
-        let end = self.session.read(cx).annotations().text_length_utf16()?;
-        Some(UTF16Selection {
-            range: end..end,
-            reversed: false,
-        })
+        input::ime_selection(self.annotation_layer(cx)?)
     }
 
     fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>> {
-        if let Some(controller) = self.scroll_controller() {
-            return controller
-                .read(cx)
-                .scroll_annotations()?
-                .marked_text_range();
-        }
-        self.session.read(cx).annotations().marked_text_range()
+        self.annotation_layer(cx)?.marked_text_range()
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2008,25 +1905,12 @@ impl EntityInputHandler for OverlayView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        let mut origin = element_bounds.origin;
         if let Some(controller) = self.scroll_controller() {
             let (origin_y, scale, _, _) = controller.read(cx).scroll_annotation_state()?;
-            let annotations = controller.read(cx).scroll_annotations()?;
-            let at = annotations.draft_origin()?;
-            let font_size = annotations.draft_style().map_or(16.0, |style| style.size);
-            let origin = point(
-                element_bounds.origin.x + px(at[0]),
-                element_bounds.origin.y + px(at[1] - origin_y as f32 / scale),
-            );
-            return Some(Bounds::new(origin, size(px(1.), px(font_size))));
+            origin.y -= px(origin_y as f32 / scale);
         }
-        let annotations = self.session.read(cx).annotations();
-        let at = annotations.draft_origin()?;
-        let font_size = annotations.draft_style().map_or(16.0, |style| style.size);
-        let origin = point(
-            element_bounds.origin.x + px(at[0]),
-            element_bounds.origin.y + px(at[1]),
-        );
-        Some(Bounds::new(origin, size(px(1.), px(font_size))))
+        input::ime_caret_bounds(self.annotation_layer(cx)?, origin, 1.0)
     }
 
     fn character_index_for_point(
@@ -2288,7 +2172,7 @@ impl OverlayView {
                     .is_some_and(Layer::is_typing)
                 {
                     controller.update(cx, |controller, cx| {
-                        controller.cancel_scroll_annotation_draft(cx)
+                        controller.scroll_text_key(TextKey::Cancel, cx)
                     });
                 } else {
                     controller.update(cx, |controller, cx| controller.finish_scroll_annotation(cx));
@@ -2303,7 +2187,9 @@ impl OverlayView {
                     .scroll_annotations()
                     .is_some_and(Layer::is_typing)
                 {
-                    controller.update(cx, |controller, cx| controller.commit_scroll_annotation(cx));
+                    controller.update(cx, |controller, cx| {
+                        controller.scroll_text_key(TextKey::Commit, cx)
+                    });
                 } else {
                     controller.update(cx, |controller, cx| controller.finish_scroll_annotation(cx));
                 }
