@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+snapit-core.workspace = true
 anyhow.workspace = true
 image.workspace = true
 log.workspace = true

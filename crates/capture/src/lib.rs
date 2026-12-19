@@ -20,7 +20,6 @@ use image::{ImageEncoder as _, imageops};
 use xcap::Monitor;
 pub use xcap::{DynamicRange, FrameBufferPool, HdrImage, OutputSize};
 
-mod atomic;
 mod disk_image;
 mod elements;
 #[cfg(target_os = "macos")]
@@ -30,11 +29,11 @@ mod image_source;
 mod watermark;
 mod windows;
 
-pub use atomic::atomic_write;
 pub use disk_image::{DiskImage, cleanup_stale_disk_images};
 pub use elements::{ElementHit, ElementRole, accessibility_available, request_accessibility};
-pub use hdr_decode::decode_hdr_png_preview;
+pub use hdr_decode::{decode_hdr_png_preview, is_hdr_png};
 pub use image_source::ImageSource;
+pub use snapit_core::atomic_write;
 pub use watermark::{
     ComposedStamp, ElementBounds, ImageWatermark, PixelRect, RasterLayer, RasterTile,
     TextWatermark, WatermarkElement, WatermarkElementKind, WatermarkPlacement, WatermarkSpec,
@@ -963,6 +962,10 @@ mod tests {
         // 1.0 scRGB == 203 nits == SDR white -> 255; black -> 0.
         let hdr = hdr_pixels(&[[0.0; 3], [1.0; 3], [4.0; 3]], 203.0);
         let encoded = encode_png_hdr(&hdr).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.png");
+        std::fs::write(&path, &encoded).unwrap();
+        assert!(is_hdr_png(&path).unwrap());
         let preview = decode_hdr_png_preview(&encoded).unwrap().unwrap();
         assert_eq!(preview.dimensions(), (3, 1));
         let white_channel = preview.get_pixel(1, 0)[0];
@@ -984,6 +987,8 @@ mod tests {
         image::DynamicImage::ImageRgba8(sdr)
             .write_to(&mut std::io::Cursor::new(&mut buf), ImageFormat::Png)
             .unwrap();
+        std::fs::write(&path, &buf).unwrap();
+        assert!(!is_hdr_png(&path).unwrap());
         assert!(decode_hdr_png_preview(&buf).unwrap().is_none());
     }
 

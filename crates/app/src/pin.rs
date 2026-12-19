@@ -155,14 +155,10 @@ fn display_id_size(display_id: Option<DisplayId>, cx: &App) -> Size<Pixels> {
 /// Pin an image file, e.g. from history. The history index carries the HDR bit,
 /// while callers that only have a path retain the old metadata-based detection.
 pub fn open_file(path: PathBuf, scale: f32, cx: &mut App) {
-    open_file_inner(path, scale, false, cx);
+    open_file_with_hdr(path, scale, false, cx);
 }
 
 pub(crate) fn open_file_with_hdr(path: PathBuf, scale: f32, hdr: bool, cx: &mut App) {
-    open_file_inner(path, scale, hdr, cx);
-}
-
-fn open_file_inner(path: PathBuf, scale: f32, hdr: bool, cx: &mut App) {
     let load = cx.background_spawn(async move {
         let context = || t!("pin.read_failed", path = path.display()).to_string();
         let loaded = HistoryImage::load(&path, hdr).with_context(context)?;

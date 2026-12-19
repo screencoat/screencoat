@@ -7,11 +7,9 @@ use std::{
 use anyhow::{Result, ensure};
 use snapit_capture::{
     HdrImage, ImageSource, ImageWatermark, RgbaImage, TextWatermark, WatermarkElement,
-    WatermarkElementKind, WatermarkPlacement, WatermarkSpec, load_watermark_image,
+    WatermarkElementKind, WatermarkSpec, load_watermark_image,
 };
-use snapit_store::{
-    WatermarkKind as ConfigKind, WatermarkPlacement as ConfigPlacement, WatermarkPreset,
-};
+use snapit_store::{WatermarkKind as ConfigKind, WatermarkPreset};
 
 use crate::annotate::{Shape, bake, bake_hdr};
 
@@ -84,17 +82,7 @@ pub fn watermark_spec(config: &WatermarkPreset, image_dir: &Path) -> Result<Wate
     }
     Ok(WatermarkSpec {
         elements,
-        placement: match config.placement {
-            ConfigPlacement::TopLeft => WatermarkPlacement::TopLeft,
-            ConfigPlacement::TopCenter => WatermarkPlacement::TopCenter,
-            ConfigPlacement::TopRight => WatermarkPlacement::TopRight,
-            ConfigPlacement::MiddleLeft => WatermarkPlacement::MiddleLeft,
-            ConfigPlacement::Center => WatermarkPlacement::Center,
-            ConfigPlacement::MiddleRight => WatermarkPlacement::MiddleRight,
-            ConfigPlacement::BottomLeft => WatermarkPlacement::BottomLeft,
-            ConfigPlacement::BottomCenter => WatermarkPlacement::BottomCenter,
-            ConfigPlacement::BottomRight => WatermarkPlacement::BottomRight,
-        },
+        placement: config.placement,
         margin_x: config.margin_x,
         margin_y: config.margin_y,
         rotation_degrees: config.rotation_degrees,

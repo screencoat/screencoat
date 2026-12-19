@@ -18,19 +18,8 @@ const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_SIDE: u32 = 8192;
 const MAX_TILES: usize = 4096;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WatermarkPlacement {
-    #[default]
-    TopLeft,
-    TopCenter,
-    TopRight,
-    MiddleLeft,
-    Center,
-    MiddleRight,
-    BottomLeft,
-    BottomCenter,
-    BottomRight,
-}
+pub use snapit_core::watermark::WatermarkPlacement;
+use snapit_core::watermark::{DEFAULT_MARGIN, DEFAULT_TILE_SPACING_X, DEFAULT_TILE_SPACING_Y};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextWatermark {
@@ -103,13 +92,13 @@ impl Default for WatermarkSpec {
         Self {
             elements: Vec::new(),
             placement: WatermarkPlacement::TopLeft,
-            margin_x: 24.0,
-            margin_y: 24.0,
+            margin_x: DEFAULT_MARGIN,
+            margin_y: DEFAULT_MARGIN,
             rotation_degrees: 0.0,
             scale: 1.0,
             tiled: false,
-            tile_spacing_x: 160.0,
-            tile_spacing_y: 96.0,
+            tile_spacing_x: DEFAULT_TILE_SPACING_X,
+            tile_spacing_y: DEFAULT_TILE_SPACING_Y,
         }
     }
 }

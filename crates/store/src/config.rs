@@ -549,54 +549,8 @@ impl WatermarkKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WatermarkPlacement {
-    #[default]
-    TopLeft,
-    TopCenter,
-    TopRight,
-    MiddleLeft,
-    Center,
-    MiddleRight,
-    BottomLeft,
-    BottomCenter,
-    BottomRight,
-}
-
-impl WatermarkPlacement {
-    pub const ALL: [Self; 9] = [
-        Self::TopLeft,
-        Self::TopCenter,
-        Self::TopRight,
-        Self::MiddleLeft,
-        Self::Center,
-        Self::MiddleRight,
-        Self::BottomLeft,
-        Self::BottomCenter,
-        Self::BottomRight,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::TopLeft => "top-left",
-            Self::TopCenter => "top-center",
-            Self::TopRight => "top-right",
-            Self::MiddleLeft => "middle-left",
-            Self::Center => "center",
-            Self::MiddleRight => "middle-right",
-            Self::BottomLeft => "bottom-left",
-            Self::BottomCenter => "bottom-center",
-            Self::BottomRight => "bottom-right",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|placement| placement.as_str() == value.trim().to_ascii_lowercase())
-    }
-}
+pub use snapit_core::watermark::WatermarkPlacement;
+use snapit_core::watermark::{DEFAULT_MARGIN, DEFAULT_TILE_SPACING_X, DEFAULT_TILE_SPACING_Y};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -793,13 +747,13 @@ impl Default for WatermarkPreset {
         Self {
             elements: vec![WatermarkElement::default()],
             placement: WatermarkPlacement::BottomRight,
-            margin_x: 24.0,
-            margin_y: 24.0,
+            margin_x: DEFAULT_MARGIN,
+            margin_y: DEFAULT_MARGIN,
             rotation_degrees: 0.0,
             scale: 1.0,
             tiled: false,
-            tile_spacing_x: 160.0,
-            tile_spacing_y: 96.0,
+            tile_spacing_x: DEFAULT_TILE_SPACING_X,
+            tile_spacing_y: DEFAULT_TILE_SPACING_Y,
         }
     }
 }
@@ -1403,8 +1357,7 @@ mod tests {
         let before = store.config().clone();
         let disk_before = std::fs::read_to_string(&path).unwrap();
 
-        // `write_atomic` uses config.tmp for config.toml.
-        std::fs::create_dir(path.with_extension("tmp")).unwrap();
+        let _blocked = crate::fs::block_writes(&path);
         let result = store.update(|config| {
             config.general.theme = ThemePreference::Dark;
             config.history.enabled = false;

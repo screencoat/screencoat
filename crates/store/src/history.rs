@@ -1314,9 +1314,7 @@ mod tests {
             })
             .collect();
 
-        // Atomic writes use index.tmp; a directory there makes every save fail
-        // without disturbing the existing index or capture files.
-        std::fs::create_dir(dir.path().join("index.tmp")).unwrap();
+        let _blocked = crate::fs::block_writes(&dir.path().join(INDEX_FILE));
         assert!(history.insert(pending, Limits::new(1, 1)).is_err());
         assert_eq!(history.entries().cloned().collect::<Vec<_>>(), before);
         assert!(history.prune(Limits::new(1, 1)).is_err());
@@ -1345,7 +1343,6 @@ mod tests {
         assert!(!dir.path().join(format!("{pending_id}.thumb.png")).exists());
     }
 
-    #[cfg_attr(windows, allow(clippy::permissions_set_readonly_false))]
     #[test]
     fn permission_failure_cleans_the_candidate_and_preserves_indexed_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -1362,54 +1359,23 @@ mod tests {
         let old_file_bytes = std::fs::read(&old_file).unwrap();
         let old_thumbnail_bytes = std::fs::read(&old_thumbnail).unwrap();
 
-        // Block only the index temporary file. The history directory remains
-        // writable so the failed candidate can actually be cleaned up.
-        let index_tmp = dir.path().join("index.tmp");
-        std::fs::write(&index_tmp, b"blocked").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&index_tmp, std::fs::Permissions::from_mode(0o444)).unwrap();
-        }
+        // A read-only destination prevents replacement on Windows. POSIX
+        // controls replacement at the directory level, so inject the error
+        // there to keep the directory writable for candidate cleanup.
+        let index = dir.path().join(INDEX_FILE);
+        #[cfg(windows)]
+        let original = std::fs::metadata(&index).unwrap().permissions();
         #[cfg(windows)]
         {
-            let mut permissions = std::fs::metadata(&index_tmp).unwrap().permissions();
+            let mut permissions = original.clone();
             permissions.set_readonly(true);
-            std::fs::set_permissions(&index_tmp, permissions).unwrap();
+            std::fs::set_permissions(&index, permissions).unwrap();
         }
-        let writable = std::fs::OpenOptions::new().write(true).open(&index_tmp);
-        if let Ok(probe) = writable {
-            // Privileged test users bypass mode bits; do not report a
-            // permission failure that the OS cannot produce for them.
-            drop(probe);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&index_tmp, std::fs::Permissions::from_mode(0o644))
-                    .unwrap();
-            }
-            #[cfg(windows)]
-            {
-                let mut permissions = std::fs::metadata(&index_tmp).unwrap().permissions();
-                permissions.set_readonly(false);
-                std::fs::set_permissions(&index_tmp, permissions).unwrap();
-            }
-            std::fs::remove_file(&index_tmp).unwrap();
-            history.delete_files(&candidate);
-            return;
-        }
+        #[cfg(not(windows))]
+        let _blocked = crate::fs::block_writes(&index);
         let result = history.insert(pending, Limits::new(1, 1));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&index_tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
         #[cfg(windows)]
-        {
-            let mut permissions = std::fs::metadata(&index_tmp).unwrap().permissions();
-            permissions.set_readonly(false);
-            std::fs::set_permissions(&index_tmp, permissions).unwrap();
-        }
+        std::fs::set_permissions(&index, original).unwrap();
 
         assert!(result.is_err());
         assert_eq!(history.entries().cloned().collect::<Vec<_>>(), before);
