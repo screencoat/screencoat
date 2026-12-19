@@ -153,7 +153,11 @@ After selecting a region, you can use the following annotation tools.
 </p>
 <p align="center"><sub>Rectangle, arrow, pen, mosaic, text and step annotations, with color and line width</sub></p>
 
-Every tool except mosaic takes a color. Every tool has a size: the line width, the font size, the step circle size or the mosaic block size. The annotation you just drew (or the one you click) stays selected: changing the color or size restyles it, and the next annotation of that tool uses the same style. The mouse wheel changes the size while you annotate (up is bigger); during scroll annotation, use `Alt` + wheel, which works in every annotation view, Draw on Screen included. Undo and clear buttons sit on the same toolbar, which stays where you drop it. Annotations live on the frozen screenshot: copy, save and pin bake them into the image, while OCR and recording use the unannotated selection. Watermarks sit above annotations, and Copy, Save, Pin and the history original share one frozen composed result.
+The toolbar shows six color swatches, a size slider and the current size as soon as you can draw. On narrower displays, these controls wrap to a second row on captured images. Screenshots and scrolling captures also have a custom color picker. Mosaic only uses the size control.
+
+Annotations stay aligned with the frozen screen as you resize the selection. Shrinking the selection clips the marks outside it. Expand it again before export to reveal them.
+
+Each tool has its own size setting for line width, font size, step circle size or mosaic block size. The annotation you just drew (or the one you click) stays selected: changing the color or size restyles it, and the next annotation of that tool uses the same style. The mouse wheel changes the size while you annotate (up is bigger); during scroll annotation, use `Alt` + wheel, which works in every annotation view, Draw on Screen included. Undo and clear buttons sit on the same toolbar, which stays where you drop it. Annotations live on the frozen screenshot: copy, save and pin bake them into the image, while OCR and recording use the unannotated selection. Watermarks sit above annotations, and Copy, Save, Pin and the history original share one frozen composed result.
 
 ### Watermarks
 

@@ -616,6 +616,37 @@ impl Selection {
         self.resize.is_some()
     }
 
+    // Never clamp a new press onto a clipped shape. The border and the
+    // outer half of the resize band must remain available for resizing.
+    fn annotation_point(&self, frame_ix: usize, position: Point<Pixels>) -> Option<[f32; 2]> {
+        let bounds = self.bounds();
+        let delta = position - bounds.origin;
+        (frame_ix == self.frame_ix
+            && delta.x > px(0.)
+            && delta.y > px(0.)
+            && delta.x < bounds.size.width
+            && delta.y < bounds.size.height)
+            .then(|| [delta.x.as_f32(), delta.y.as_f32()])
+    }
+
+    /// A shape's screen point is the selection origin plus its local point.
+    /// Offset by the inverse origin delta, including undo snapshots. Keep
+    /// negative coordinates so expanding the selection restores clipped marks.
+    fn resize_with_annotations(
+        &mut self,
+        handle: ResizeHandle,
+        position: Point<Pixels>,
+        limit: Size<Pixels>,
+        annotations: &mut Layer,
+    ) {
+        let previous = self.bounds();
+        let bounds = resized_bounds(previous, handle, position, limit);
+        self.anchor = bounds.origin;
+        self.head = bounds.origin + point(bounds.size.width, bounds.size.height);
+        let delta = previous.origin - bounds.origin;
+        annotations.translate(delta.x.as_f32(), delta.y.as_f32());
+    }
+
     /// Window-local bounds in logical px.
     pub fn bounds(&self) -> Bounds<Pixels> {
         let origin = point(
@@ -1346,8 +1377,7 @@ impl CaptureSession {
         true
     }
 
-    /// Move the dragged edge or corner, clamped to the display. Annotations
-    /// shift with the top-left corner so they stay on the same screen content.
+    /// Move the dragged edge or corner while keeping strokes on the frozen pixels.
     pub fn resize_to(
         &mut self,
         frame_ix: usize,
@@ -1366,16 +1396,11 @@ impl CaptureSession {
         let Some(frame) = self.frames.get(frame_ix).and_then(Option::as_ref) else {
             return false;
         };
-        let previous = selection.bounds();
-        let bounds = resized_bounds(previous, handle, position, frame.display_bounds().size);
-        selection.anchor = bounds.origin;
-        selection.head = point(
-            bounds.origin.x + bounds.size.width,
-            bounds.origin.y + bounds.size.height,
-        );
-        self.annotations.translate(
-            (bounds.origin.x - previous.origin.x).as_f32(),
-            (bounds.origin.y - previous.origin.y).as_f32(),
+        selection.resize_with_annotations(
+            handle,
+            position,
+            frame.display_bounds().size,
+            &mut self.annotations,
         );
         cx.notify();
         true
@@ -1769,22 +1794,27 @@ impl CaptureSession {
         crate::annotation_style::persist_tool_defaults(self.annotations.config(), tools, cx);
     }
 
+    fn annotation_target(&self, frame_ix: usize, position: Point<Pixels>) -> Option<[f32; 2]> {
+        if self.collecting() || self.multi_selection() {
+            return None;
+        }
+        self.committed_selection()?
+            .annotation_point(frame_ix, position)
+    }
+
     /// Pick an annotation, grab one of its handles, or reopen a text
     /// annotation for editing (see [`annotate::input::pick`]). Any press inside
     /// the region tries this before drawing.
     pub fn pick_annotation_at(
         &mut self,
+        frame_ix: usize,
         position: Point<Pixels>,
         double_click: bool,
         cx: &mut Context<Self>,
     ) -> AnnotationPick {
-        let Some(bounds) = self
-            .committed_selection()
-            .map(|selection| selection.bounds())
-        else {
+        let Some(local) = self.annotation_target(frame_ix, position) else {
             return AnnotationPick::None;
         };
-        let local = local_point(bounds, position);
         let pick = annotate::input::pick(&mut self.annotations, local, double_click);
         cx.notify();
         pick
@@ -1792,14 +1822,10 @@ impl CaptureSession {
 
     /// Whether an annotation sits under `position`. Read-only: used for the
     /// idle cursor, which turns into a hand over anything that can be grabbed.
-    pub fn annotation_under(&self, position: Point<Pixels>) -> bool {
-        let Some(bounds) = self
-            .committed_selection()
-            .map(|selection| selection.bounds())
-        else {
+    pub fn annotation_under(&self, frame_ix: usize, position: Point<Pixels>) -> bool {
+        let Some(local) = self.annotation_target(frame_ix, position) else {
             return false;
         };
-        let local = local_point(bounds, position);
         self.annotations.hits_at(local[0], local[1])
     }
 
@@ -2437,6 +2463,86 @@ mod tests {
         );
         assert_eq!(ResizeHandle::at(bounds(), point(px(60.), px(60.))), None);
         assert_eq!(ResizeHandle::at(bounds(), point(px(200.), px(60.))), None);
+    }
+
+    #[test]
+    fn clipped_annotations_leave_the_resize_border_accessible() {
+        let selection = Selection {
+            frame_ix: 0,
+            anchor: point(px(10.), px(20.)),
+            head: point(px(110.), px(100.)),
+            dragging: false,
+            click_bounds: None,
+            resize: None,
+        };
+        for x in [9., 10.] {
+            let at = point(px(x), px(60.));
+            assert_eq!(
+                ResizeHandle::at(selection.bounds(), at),
+                Some(ResizeHandle::West)
+            );
+            assert_eq!(selection.annotation_point(0, at), None);
+        }
+        let inside = point(px(11.), px(60.));
+        assert_eq!(selection.annotation_point(0, inside), Some([1., 40.]));
+        assert_eq!(selection.annotation_point(1, inside), None);
+    }
+
+    #[test]
+    fn resize_anchors_annotations_and_undo_to_frozen_pixels() {
+        use crate::annotate::{Layer, Shape};
+        let mut selection = Selection {
+            frame_ix: 0,
+            anchor: point(px(100.), px(80.)),
+            head: point(px(400.), px(280.)),
+            dragging: false,
+            click_bounds: None,
+            resize: None,
+        };
+        let mut layer = Layer::default();
+        for x in [20., 100.] {
+            layer.pointer_down(x, 30.);
+            layer.pointer_move(x + 40., 70.);
+            layer.pointer_up();
+        }
+        let limit = size(px(800.), px(600.));
+        let check = |selection: Selection, layer: &Layer| {
+            let origin = selection.bounds().origin;
+            for (index, shape) in layer.committed().iter().enumerate() {
+                let Shape::Rect { from, to, .. } = shape else {
+                    panic!("expected rectangle")
+                };
+                let x = 120. + 80. * index as f32;
+                assert_eq!(
+                    origin + point(px(from[0]), px(from[1])),
+                    point(px(x), px(110.))
+                );
+                assert_eq!(
+                    origin + point(px(to[0]), px(to[1])),
+                    point(px(x + 40.), px(150.))
+                );
+            }
+        };
+        for (handle, x, y) in [
+            (ResizeHandle::West, 55.5, 0.),
+            (ResizeHandle::North, 0., 25.25),
+            (ResizeHandle::SouthEast, 460., 310.),
+            (ResizeHandle::NorthWest, 180., 170.),
+        ] {
+            selection.resize_with_annotations(handle, point(px(x), px(y)), limit, &mut layer);
+            assert_eq!(layer.committed().len(), 2);
+            check(selection, &layer);
+        }
+        layer.undo();
+        assert_eq!(layer.committed().len(), 1);
+        check(selection, &layer);
+        selection.resize_with_annotations(
+            ResizeHandle::NorthWest,
+            point(px(100.), px(80.)),
+            limit,
+            &mut layer,
+        );
+        check(selection, &layer);
     }
 
     #[test]

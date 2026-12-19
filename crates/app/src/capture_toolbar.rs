@@ -1,12 +1,9 @@
 //! Shared floating toolbar building blocks for capture, scrolling-capture
 //! annotation, scroll control bar and live drawing.
 //!
-//! Every annotation host builds its toolbar row from the same pieces: the tool
-//! group ([`annotation_toolbar`]) and the style section
-//! ([`render_style_section`]), shown either inline in that row (live drawing)
-//! or in an on-demand [`style_card`] next to it (overlay, scroll annotation).
+//! Every annotation host shows the same swatches and size slider. Image
+//! overlays can also host the custom colour popover and delete a picked shape.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as LucideIcon;
@@ -19,10 +16,9 @@ use gpui_kit::component::{
     toolbar::Toolbar,
 };
 use gpui_kit::{
-    App, Bounds, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, canvas, div, prelude::FluentBuilder as _,
-    px, rgb,
+    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, MouseButton,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px, rgb,
 };
 
 use crate::annotate::{self, Surface, Tool};
@@ -105,6 +101,7 @@ const GAP: f32 = 3.;
 const GRIP: f32 = 22.;
 const PADDING: f32 = 6.;
 const DIVIDER: f32 = 5.;
+pub const IMAGE_STYLE_WIDTH: f32 = 360.;
 
 /// Width budget shared by the renderer and the native windows. Count the
 /// dividers and grip separately so narrow screens shrink only the buttons.
@@ -130,6 +127,16 @@ impl Row {
 
     pub const fn width(self) -> f32 {
         self.fixed + self.buttons as f32 * (BUTTON + GAP)
+    }
+
+    /// Only wrap the style section if it would shrink the primary actions.
+    pub fn image_layout(self, available: Pixels) -> (Pixels, bool) {
+        let expanded = px(self.width() + DIVIDER + 2. * GAP + IMAGE_STYLE_WIDTH);
+        if expanded <= available {
+            (expanded, true)
+        } else {
+            (px(self.width()).min(available), false)
+        }
     }
 
     fn button(self, available: Pixels) -> Pixels {
@@ -189,7 +196,7 @@ pub enum Host {
         status: Hsla,
     },
     Live {
-        controls: Box<(Button, Div)>,
+        pointer: Box<Button>,
     },
 }
 
@@ -214,6 +221,7 @@ fn grip(theme: &Theme, drag: DragHandler) -> Div {
 #[allow(clippy::too_many_arguments)]
 pub fn annotation_toolbar(
     host: Host,
+    inline_style: Option<Div>,
     available: Pixels,
     id_prefix: &'static str,
     current: Option<Tool>,
@@ -237,7 +245,7 @@ pub fn annotation_toolbar(
         .h(px(HEIGHT - 2.))
         .px(px(PADDING));
 
-    let (surface, inline_style) = match host {
+    let surface = match host {
         Host::Selection { drag, multiple } => {
             toolbar = toolbar.content(grip(theme, drag));
             if let Some(count) = multiple {
@@ -250,23 +258,22 @@ pub fn annotation_toolbar(
                     )
                     .content(toolbar_divider(theme));
             }
-            (Surface::Image, None)
+            Surface::Image
         }
         Host::Scroll { drag, status } => {
             toolbar = toolbar
                 .content(grip(theme, drag))
                 .content(div().size(px(8.)).flex_none().rounded_full().bg(status));
-            (Surface::Image, None)
+            Surface::Image
         }
-        Host::Live { controls } => {
-            let (pointer, style) = *controls;
+        Host::Live { pointer } => {
             toolbar = toolbar
                 .content(grip(
                     theme,
                     Box::new(|_, window, _| crate::native_window::begin_drag(window)),
                 ))
-                .child(pointer);
-            (Surface::Live, Some(style))
+                .child(*pointer);
+            Surface::Live
         }
     };
     let on_select = Rc::new(on_select);
@@ -308,9 +315,7 @@ pub fn annotation_toolbar(
             .on_click(on_clear),
         )
         .when_some(inline_style, |toolbar, style| {
-            toolbar
-                .content(toolbar_divider(theme))
-                .content(style.px_1())
+            toolbar.content(toolbar_divider(theme)).content(style)
         })
 }
 
@@ -380,16 +385,13 @@ pub fn append_export_actions(
         )
 }
 
-/// The annotation palette as round swatches, the current colour ringed. Used
-/// where a colour picker popover would not fit, e.g. the live drawing toolbar
-/// whose window is exactly the size of its card.
+/// The same six shortcuts in every annotation surface.
 fn render_swatch_row(
     id_prefix: &'static str,
     current: u32,
     theme: &Theme,
-    on_pick: impl Fn(u32, &ClickEvent, &mut Window, &mut App) + 'static,
+    on_pick: ColorPickHandler,
 ) -> Div {
-    let on_pick = Rc::new(on_pick);
     h_flex()
         .gap_1p5()
         .items_center()
@@ -418,54 +420,58 @@ fn render_swatch_row(
 pub type DeleteHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub type ColorPickHandler = Rc<dyn Fn(u32, &ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// How a style section offers colours.
-pub enum ColorControl<'a> {
-    /// The palette chip; its popover needs room around the toolbar, so hosts
-    /// that draw inside a large window use it (overlay, scroll annotation).
-    Picker(&'a Entity<ColorPickerState>),
-    /// The palette as inline swatches, for a toolbar whose window is exactly
-    /// the size of its card (live drawing): a popover would be clipped there.
-    Swatches {
-        current: u32,
-        on_pick: ColorPickHandler,
+/// The native live toolbar cannot display a picker popover outside its
+/// client area. On an image the overlay spans the display and has room.
+pub enum StyleHost<'a> {
+    Live,
+    Image {
+        picker: &'a Entity<ColorPickerState>,
+        delete: Option<DeleteHandler>,
     },
 }
 
-/// The one style section every annotation host shows for its active tool:
-/// colour (unless the tool has none), the 88 px size slider and the size
-/// value, which keeps a fixed width so the row does not shift while dragging.
+#[allow(clippy::too_many_arguments)]
 pub fn render_style_section(
     id_prefix: &'static str,
     active_tool: Tool,
     size_value: f32,
-    color: ColorControl<'_>,
+    color: u32,
+    on_pick: ColorPickHandler,
     size_slider: &Entity<SliderState>,
+    host: StyleHost<'_>,
     theme: &Theme,
 ) -> Div {
-    let color = active_tool.uses_color().then(|| match color {
-        ColorControl::Picker(state) => ColorPicker::new(state)
-            .with_size(px(20.))
-            .accessibility_label(t!("overlay.style").to_string())
-            .featured_colors(
-                annotate::COLORS
-                    .into_iter()
-                    .map(|color| Hsla::from(rgb(color)))
-                    .collect(),
-            )
-            .into_any_element(),
-        ColorControl::Swatches { current, on_pick } => render_swatch_row(
-            id_prefix,
-            current,
-            theme,
-            move |color, event, window, cx| on_pick(color, event, window, cx),
-        )
-        .into_any_element(),
-    });
+    let image = matches!(host, StyleHost::Image { .. });
+    let (picker, delete) = match host {
+        StyleHost::Live => (None, None),
+        StyleHost::Image { picker, delete } => (Some(picker), delete),
+    };
+    let uses_color = active_tool.uses_color();
     let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
+    let delete_label = t!("overlay.delete").to_string();
     h_flex()
-        .gap_2()
+        .gap(px(8.))
         .items_center()
-        .when_some(color, |this, color| this.child(color))
+        .flex_none()
+        .px(px(4.))
+        .when(image, |row| row.w(px(IMAGE_STYLE_WIDTH)))
+        .when(!uses_color, |row| row.justify_center())
+        .when(uses_color, |row| {
+            row.child(render_swatch_row(id_prefix, color, theme, on_pick))
+        })
+        .when_some(picker.filter(|_| uses_color), |row, picker| {
+            row.child(
+                ColorPicker::new(picker)
+                    .with_size(px(20.))
+                    .accessibility_label(t!("overlay.style").to_string())
+                    .featured_colors(
+                        annotate::COLORS
+                            .into_iter()
+                            .map(|color| Hsla::from(rgb(color)))
+                            .collect(),
+                    ),
+            )
+        })
         .child(div().w(px(88.)).flex_none().child(Slider::new(size_slider)))
         .child(
             div()
@@ -474,36 +480,7 @@ pub fn render_style_section(
                 .text_color(theme.popover_foreground)
                 .child(value_label),
         )
-}
-
-/// The on-demand style card's content: the style section with the colour
-/// picker, plus Delete while a shape is picked.
-pub fn render_annotation_style_bar(
-    id_prefix: &'static str,
-    active_tool: Tool,
-    size_value: f32,
-    color_picker: &Entity<ColorPickerState>,
-    size_slider: &Entity<SliderState>,
-    on_delete: Option<DeleteHandler>,
-    theme: &Theme,
-) -> Div {
-    let delete_label = t!("overlay.delete").to_string();
-    h_flex()
-        .h_full()
-        .justify_center()
-        .px_2()
-        .py_1()
-        .gap_2()
-        .items_center()
-        .child(render_style_section(
-            id_prefix,
-            active_tool,
-            size_value,
-            ColorControl::Picker(color_picker),
-            size_slider,
-            theme,
-        ))
-        .when_some(on_delete, |this, on_delete| {
+        .when_some(delete, |this, on_delete| {
             this.child(
                 Button::new(SharedString::from(format!("{id_prefix}-delete")))
                     .small()
@@ -516,37 +493,32 @@ pub fn render_annotation_style_bar(
         })
 }
 
-/// The card that holds an on-demand style section next to a toolbar. It keeps
-/// clicks from reaching the surface below (a selection or scrolling canvas) and,
-/// when `measured` is given, records its bounds so the host can place it.
-pub fn style_card(
-    theme: &Theme,
-    measured: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
-    content: Div,
-) -> Div {
+/// Keep input on the wrapped style row from reaching the canvas.
+pub fn style_card(theme: &Theme, content: Div) -> Div {
     toolbar_card(theme)
         .occlude()
         .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .when_some(measured, |card, measured| {
-            card.child(
-                canvas(
-                    move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, _, _, _| (),
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
-        })
         .child(content)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_controls_wrap_only_when_the_full_row_would_overflow() {
+        for row in [Row::SELECTION, Row::SCROLL] {
+            let (wide, inline) = row.image_layout(px(1200.));
+            assert!(inline && wide <= px(1200.));
+            assert!(row.image_layout(wide).1);
+            let (narrow, inline) = row.image_layout(wide - px(1.));
+            assert!(!inline);
+            assert_eq!(narrow, px(row.width()));
+        }
+    }
 
     #[test]
     fn rows_fit_narrow_displays_and_keep_the_same_button_size_on_desktop() {

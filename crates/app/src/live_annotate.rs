@@ -1534,18 +1534,21 @@ impl Render for LiveToolbar {
         let select_session = self.session.clone();
         let undo_session = self.session.clone();
         let clear_session = self.session.clone();
-        let style = StyleControls::render_inline(
+        let style = StyleControls::render(
             &self.style_controls,
             "live-style",
             tool,
             style.size,
+            crate::annotate::Surface::Live,
+            None,
             &theme,
             cx,
         );
         let toolbar = capture_toolbar::annotation_toolbar(
             capture_toolbar::Host::Live {
-                controls: Box::new((pointer, style)),
+                pointer: Box::new(pointer),
             },
+            Some(style),
             window
                 .display(cx)
                 .map_or(px(LIVE_TOOLBAR_SIZE.0), |d| d.visible_bounds().size.width),

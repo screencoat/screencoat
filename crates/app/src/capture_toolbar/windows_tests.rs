@@ -1,4 +1,6 @@
 use super::*;
+use gpui_kit::{Bounds, canvas};
+use std::cell::Cell;
 
 #[test]
 #[ignore = "requires a Windows desktop and the GPUI renderer"]
@@ -9,8 +11,10 @@ fn only_the_grip_starts_a_toolbar_drag() {
         WindowOptions, point,
     };
 
-    #[derive(Default)]
     struct Probe {
+        color: Rc<Cell<Option<u32>>>,
+        picker: Entity<ColorPickerState>,
+        slider: Entity<SliderState>,
         drags: Rc<Cell<usize>>,
         selected: Rc<Cell<Option<Tool>>>,
         bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -20,11 +24,26 @@ fn only_the_grip_starts_a_toolbar_drag() {
             let drags = self.drags.clone();
             let selected = self.selected.clone();
             let bounds = self.bounds.clone();
+            let color = self.color.clone();
+            let style = render_style_section(
+                "probe",
+                Tool::Rect,
+                4.,
+                annotate::COLORS[1],
+                Rc::new(move |value, _, _, _| color.set(Some(value))),
+                &self.slider,
+                StyleHost::Image {
+                    picker: &self.picker,
+                    delete: None,
+                },
+                cx.theme(),
+            );
             let row = annotation_toolbar(
                 Host::Selection {
                     drag: Box::new(move |_, _, _| drags.set(drags.get() + 1)),
                     multiple: None,
                 },
+                Some(style),
                 px(1200.),
                 "probe",
                 None,
@@ -55,8 +74,17 @@ fn only_the_grip_starts_a_toolbar_drag() {
                 focus: false,
                 ..Default::default()
             };
-            let (handle, probe) =
-                gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Probe::default())).unwrap();
+            let (handle, probe) = gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Probe {
+                    drags: Default::default(),
+                    selected: Default::default(),
+                    bounds: Default::default(),
+                    color: Default::default(),
+                    picker: cx.new(|cx| ColorPickerState::new(window, cx)),
+                    slider: cx.new(|_| SliderState::new().min(1.).max(20.).default_value(4.)),
+                })
+            })
+            .unwrap();
             // Windows defers the initial client size until a hidden window
             // receives a resize. Dispatch input only after GPUI processes it.
             handle
@@ -84,7 +112,10 @@ fn only_the_grip_starts_a_toolbar_drag() {
                             assert_eq!(bounds.size.height, px(HEIGHT - 2.));
                             assert_eq!(
                                 bounds.size.width,
-                                px(Row::new(Surface::Image, 0, 1, 0.).width() - 2.)
+                                px(
+                                    Row::new(Surface::Image, 0, 2, IMAGE_STYLE_WIDTH + GAP).width()
+                                        - 2.
+                                )
                             );
                             let click = |x: f32, window: &mut Window, cx: &mut App| {
                                 let position =
@@ -109,6 +140,14 @@ fn only_the_grip_starts_a_toolbar_drag() {
                                     cx,
                                 );
                             };
+                            // The controls must work before the first tool click.
+                            let start = bounds.size.width.as_f32() - PADDING - IMAGE_STYLE_WIDTH;
+                            click(start + 13., window, cx);
+                            assert_eq!(probe.read(cx).color.get(), Some(annotate::COLORS[0]));
+                            let slider = &probe.read(cx).slider.clone();
+                            let initial = slider.read(cx).value();
+                            click(start + 240., window, cx);
+                            assert_ne!(slider.read(cx).value(), initial);
                             click(PADDING + GRIP + GAP + BUTTON / 2., window, cx);
                             assert_eq!(probe.read(cx).selected.get(), Some(Tool::Rect));
                             assert_eq!(probe.read(cx).drags.get(), 0);

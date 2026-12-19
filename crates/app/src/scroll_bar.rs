@@ -244,6 +244,7 @@ pub(crate) fn render_scroll_bar_card(
     id_prefix: &'static str,
     on_select_tool: impl Fn(Tool, &ClickEvent, &mut Window, &mut App) + 'static,
     width: Pixels,
+    inline_style: Option<Div>,
     on_drag: capture_toolbar::DragHandler,
     extra_bottom_row: Option<AnyElement>,
     theme: &Theme,
@@ -281,6 +282,7 @@ pub(crate) fn render_scroll_bar_card(
                 drag: on_drag,
                 status: dot_color,
             },
+            inline_style,
             width,
             id_prefix,
             active_tool,
@@ -525,6 +527,7 @@ impl Render for ScrollBar {
                         });
                     },
                     window.viewport_size().width,
+                    None,
                     Box::new(|_, window, _| crate::native_window::begin_drag(window)),
                     warning_row,
                     &theme,
