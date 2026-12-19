@@ -104,7 +104,7 @@ Only one SnapIt process runs per data directory, so the tray icon and global hot
 1. Press the capture shortcut, or choose Screenshot in the tray. Every display freezes immediately and an overlay opens on each monitor.
 2. Drag to select a region; after releasing, drag the edges or handles to resize.
 3. Press `Enter` or double-click inside the selection to copy, or use a toolbar button. `Esc` or right-click cancels; with a selection active, right-click clears the selection first.
-4. `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves. SnapIt copies a PNG. On Windows it also provides a standard bitmap for apps that need it and for [Win+V clipboard history](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) (4 MB per item). Disk-backed captures are copied as PNG file references.
+4. `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves. SnapIt copies a PNG. On Windows it also provides a standard bitmap for apps that need it and for [Win+V clipboard history](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) (4 MB per item). Disk-backed captures are copied as PNG file references. If you start another copy from a capture, pin, editor or history window, the latest request takes precedence.
 5. `F` selects the whole current display; `C` copies the color under the cursor (`#RRGGBB`, also shown in the magnifier).
 6. Hold `Shift` to enter multi-select: click windows / elements or drag to add regions, click a selected region to remove it. Releasing `Shift` combines same-display regions into one selection that can be annotated, copied, saved and pinned: each region keeps its original on-screen position and the rest is transparent in PNG. A combined selection cannot be resized and does not support recording; hold `Shift` again to restore the separate regions for further edits. Regions on different displays are stitched top to bottom and stay separate (no annotations or recording).
 
@@ -385,6 +385,7 @@ cargo run -p snapit-recorder --example record_video -- /tmp/out.mp4 3 1280
 
 ```
 crates/
+├── core      # snapit-core: atomic writes and shared watermark settings
 ├── capture   # snapit-capture: xcap multi-monitor capture, scale conversion, crop, SDR/HDR encoding, windows/elements, watermark compositing, disk-backed images
 ├── recorder  # snapit-recorder: xcap capture + gif / APNG / system H.264 / HEVC Main10 encoding, duplicate-frame dedupe, duration cap
 ├── scroll    # snapit-scroll: bidirectional live stitcher, sticky-bar & scrollbar detection, auto-scroll injection, bounded visible preview
@@ -393,7 +394,7 @@ crates/
 └── app       # snapit: gpui-kit UI, tray, global shortcuts, selection overlays, annotations, crop & edit window, watermark designer, pins, control bars
 ```
 
-Main modules in `crates/app`: `controller.rs` (the global workflow), `session.rs` (frozen frames and selection), `overlay.rs` (selection UI and toolbar), `annotate.rs` (annotation model and baking), `export.rs` (the composed image that Copy, Save, Pin and history share), `scroll_bar.rs` (scrolling control bar and live preview), `image_editor.rs` (image crop and annotation editor), `watermark_editor.rs` (watermark designer), `live_annotate.rs` (drawing on screen), `native_window.rs` (platform window flags), `pin.rs`, `recording_bar.rs`, `tray.rs`, `settings*`, `history*`, `hotkey.rs`, `permissions*`, `appearance.rs` and `autostart.rs`.
+Main modules in `crates/app`: `controller.rs` (the global workflow), `session.rs` (frozen frames and selection), `overlay.rs` (selection UI and toolbar), `annotate.rs` (annotation model and baking), `export.rs` (the composed image that Copy, Save, Pin and history share), `scroll_bar.rs` (scrolling control bar and live preview), `image_editor.rs` (image crop and annotation editor), `watermark_editor.rs` (watermark designer), `live_annotate.rs` (drawing on screen), `native_window.rs` (platform window flags), `pin.rs`, `tiles.rs` (shared tile loading and cache), `recording_bar.rs`, `tray.rs`, `settings*`, `history*`, `hotkey.rs`, `permissions*`, `appearance.rs` and `autostart.rs`.
 
 ## macOS app bundle
 

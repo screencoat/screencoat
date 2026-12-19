@@ -361,7 +361,7 @@ pub struct Controller {
     ocr_engine: Option<Arc<dyn OcrEngine>>,
     last_capture: Option<Captured>,
     clipboard_file: Option<PathBuf>,
-    /// Only the newest disk-backed copy may publish, replace the managed file,
+    /// Only the newest screenshot or history copy may publish, replace the managed file,
     /// or announce completion. Older workers clean up only their own output.
     copy_serial: u64,
     /// Screen the user last captured/recorded on. Panel windows (and their
@@ -2192,7 +2192,10 @@ impl Controller {
                                 log::info!("copy: clipboard composed SDR PNG");
                             }
                             captured.composition.png().map(|png| {
-                                ClipboardPayload::Image(clipboard::ClipboardImage::screenshot(png, &captured.composition))
+                                ClipboardPayload::Image(clipboard::ClipboardImage::screenshot(
+                                    png,
+                                    &captured.composition,
+                                ))
                             })
                         };
                         log::info!(
@@ -2213,7 +2216,7 @@ impl Controller {
                     if let Ok(ClipboardPayload::ManagedFile(path)) = payload {
                         clipboard::remove_clipboard_file(&path);
                     }
-                    this.finish_image_copy(busy,cx);
+                    this.finish_image_copy(busy, cx);
                     return;
                 }
                 let writing = Instant::now();
@@ -2249,7 +2252,7 @@ impl Controller {
                         cx,
                     ),
                 }
-                this.finish_image_copy(busy,cx);
+                this.finish_image_copy(busy, cx);
             })
             .ok();
             log::debug!(target: "timing", "copy command handled in {:.1} ms", ms(started.elapsed()));
