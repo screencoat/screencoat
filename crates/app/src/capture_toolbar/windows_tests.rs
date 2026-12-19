@@ -25,16 +25,19 @@ fn only_the_grip_starts_a_toolbar_drag() {
             let selected = self.selected.clone();
             let bounds = self.bounds.clone();
             let color = self.color.clone();
+            let tool = selected.get().unwrap_or(Tool::Rect);
             let style = render_style_section(
                 "probe",
-                Tool::Rect,
+                tool,
                 4.,
                 annotate::COLORS[1],
                 Rc::new(move |value, _, _, _| color.set(Some(value))),
                 &self.slider,
                 StyleHost::Image {
                     picker: &self.picker,
-                    delete: None,
+                    delete: selected.get().map(|_| {
+                        Box::new(|_: &ClickEvent, _: &mut Window, _: &mut App| {}) as DeleteHandler
+                    }),
                 },
                 cx.theme(),
             );
@@ -46,7 +49,7 @@ fn only_the_grip_starts_a_toolbar_drag() {
                 Some(style),
                 px(1200.),
                 "probe",
-                None,
+                Some(tool),
                 true,
                 false,
                 cx.theme(),
@@ -142,11 +145,14 @@ fn only_the_grip_starts_a_toolbar_drag() {
                             };
                             // The controls must work before the first tool click.
                             let start = bounds.size.width.as_f32() - PADDING - IMAGE_STYLE_WIDTH;
-                            click(start + 13., window, cx);
+                            click(start + STYLE_GAP + SWATCH / 2., window, cx);
                             assert_eq!(probe.read(cx).color.get(), Some(annotate::COLORS[0]));
-                            let slider = &probe.read(cx).slider.clone();
+                            let slider = probe.read(cx).slider.clone();
                             let initial = slider.read(cx).value();
-                            click(start + 240., window, cx);
+                            let track = start + COLOR_SLOT + STYLE_GAP * 2.;
+                            let target = track + SLIDER_WIDTH * 0.75;
+                            click(target, window, cx);
+                            let expected = slider.read(cx).value();
                             assert_ne!(slider.read(cx).value(), initial);
                             click(PADDING + GRIP + GAP + BUTTON / 2., window, cx);
                             assert_eq!(probe.read(cx).selected.get(), Some(Tool::Rect));
@@ -154,6 +160,20 @@ fn only_the_grip_starts_a_toolbar_drag() {
                             click(PADDING + GRIP / 2., window, cx);
                             assert_eq!(probe.read(cx).drags.get(), 1);
                             assert_eq!(probe.read(cx).selected.get(), Some(Tool::Rect));
+                            // Picking a shape enables Delete. Mosaic also replaces
+                            // the palette. Neither may move the row or its slider.
+                            for tool in [Tool::Rect, Tool::Mosaic] {
+                                probe.update(cx, |probe, cx| {
+                                    probe.selected.set(Some(tool));
+                                    cx.notify();
+                                });
+                                window.draw(cx).clear(cx);
+                                assert_eq!(probe.read(cx).bounds.get(), Some(bounds));
+                                click(track + SLIDER_WIDTH * 0.25, window, cx);
+                                assert_ne!(slider.read(cx).value(), expected);
+                                click(target, window, cx);
+                                assert_eq!(slider.read(cx).value(), expected);
+                            }
                         })
                         .unwrap();
                     cx.quit();

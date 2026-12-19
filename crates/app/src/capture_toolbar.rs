@@ -95,13 +95,23 @@ pub fn color_to_rgb(color: Hsla) -> u32 {
     (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
 }
 
-pub const HEIGHT: f32 = 46.;
-const BUTTON: f32 = 32.;
-const GAP: f32 = 3.;
-const GRIP: f32 = 22.;
-const PADDING: f32 = 6.;
+pub const HEIGHT: f32 = 40.;
+const BUTTON: f32 = 28.;
+const GAP: f32 = 2.;
+const GRIP: f32 = 20.;
+const PADDING: f32 = 5.;
 const DIVIDER: f32 = 5.;
-pub const IMAGE_STYLE_WIDTH: f32 = 360.;
+const SWATCH: f32 = 18.;
+const SWATCH_GAP: f32 = 2.;
+const SWATCHES: f32 = (SWATCH + SWATCH_GAP) * annotate::COLORS.len() as f32 - SWATCH_GAP;
+const COLOR_SLOT: f32 = SWATCHES + STYLE_GAP + PICKER;
+const STYLE_GAP: f32 = 6.;
+const SLIDER_WIDTH: f32 = 76.;
+const VALUE_WIDTH: f32 = 36.;
+const PICKER: f32 = 20.;
+const DELETE: f32 = 24.;
+const LIVE_STYLE_WIDTH: f32 = SWATCHES + SLIDER_WIDTH + VALUE_WIDTH + 4. * STYLE_GAP;
+pub const IMAGE_STYLE_WIDTH: f32 = LIVE_STYLE_WIDTH + PICKER + DELETE + 2. * STYLE_GAP;
 
 /// Width budget shared by the renderer and the native windows. Count the
 /// dividers and grip separately so narrow screens shrink only the buttons.
@@ -116,7 +126,7 @@ impl Row {
     // workflow commands and the leading pointer vary between surfaces.
     pub const SELECTION: Self = Self::new(Surface::Image, 3 + 5, 3, 0.);
     pub const SCROLL: Self = Self::new(Surface::Image, 4 + 5, 3, 8. + GAP);
-    pub const LIVE: Self = Self::new(Surface::Live, 2, 3, 300. + GAP);
+    pub const LIVE: Self = Self::new(Surface::Live, 2, 3, LIVE_STYLE_WIDTH + GAP);
 
     const fn new(surface: Surface, actions: usize, dividers: usize, extra: f32) -> Self {
         Self {
@@ -179,6 +189,7 @@ pub fn toolbar_button(
         .tooltip(label.clone())
         .accessibility_label(label)
         .selected(selected)
+        .when(selected, |button| button.bg(gpui_kit::rgba(0x428cff55)))
         .disabled(disabled)
 }
 
@@ -393,7 +404,7 @@ fn render_swatch_row(
     on_pick: ColorPickHandler,
 ) -> Div {
     h_flex()
-        .gap_1p5()
+        .gap(px(SWATCH_GAP))
         .items_center()
         .children(annotate::COLORS.map(|color| {
             let on_pick = on_pick.clone();
@@ -402,7 +413,7 @@ fn render_swatch_row(
                 .id(SharedString::from(format!(
                     "{id_prefix}-swatch-{color:06x}"
                 )))
-                .size(px(18.))
+                .size(px(SWATCH))
                 .rounded_full()
                 .border_2()
                 .border_color(if selected {
@@ -410,9 +421,16 @@ fn render_swatch_row(
                 } else {
                     theme.transparent
                 })
-                .p(px(2.))
+                .p(px(1.))
                 .cursor_pointer()
-                .child(div().size_full().rounded_full().bg(rgb(color)))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded_full()
+                        .bg(rgb(color))
+                        .border_1()
+                        .border_color(theme.popover_foreground.opacity(0.20)),
+                )
                 .on_click(move |event, window, cx| on_pick(color, event, window, cx))
         }))
 }
@@ -449,46 +467,73 @@ pub fn render_style_section(
     let uses_color = active_tool.uses_color();
     let value_label = t!("overlay.size_value", value = size_value.round() as u32).to_string();
     let delete_label = t!("overlay.delete").to_string();
-    h_flex()
-        .gap(px(8.))
-        .items_center()
+    // Each slot keeps its position when a tool changes or a shape is picked.
+    let colors_width = if image { COLOR_SLOT } else { SWATCHES };
+    let colors = h_flex()
+        .w(px(colors_width))
         .flex_none()
-        .px(px(4.))
-        .when(image, |row| row.w(px(IMAGE_STYLE_WIDTH)))
-        .when(!uses_color, |row| row.justify_center())
+        .gap(px(STYLE_GAP))
         .when(uses_color, |row| {
             row.child(render_swatch_row(id_prefix, color, theme, on_pick))
+                .when_some(picker, |row, picker| {
+                    row.child(
+                        ColorPicker::new(picker)
+                            .with_size(px(PICKER))
+                            .accessibility_label(t!("overlay.style").to_string())
+                            .featured_colors(
+                                annotate::COLORS
+                                    .into_iter()
+                                    .map(|color| Hsla::from(rgb(color)))
+                                    .collect(),
+                            ),
+                    )
+                })
         })
-        .when_some(picker.filter(|_| uses_color), |row, picker| {
-            row.child(
-                ColorPicker::new(picker)
-                    .with_size(px(20.))
-                    .accessibility_label(t!("overlay.style").to_string())
-                    .featured_colors(
-                        annotate::COLORS
-                            .into_iter()
-                            .map(|color| Hsla::from(rgb(color)))
-                            .collect(),
-                    ),
-            )
-        })
-        .child(div().w(px(88.)).flex_none().child(Slider::new(size_slider)))
+        .when(!uses_color, |row| {
+            row.justify_center()
+                .text_sm()
+                .child(t!("overlay.block_size").to_string())
+        });
+    h_flex()
+        .h(px(30.))
+        .rounded(px(7.))
+        .bg(theme.popover_foreground.opacity(0.07))
+        .gap(px(STYLE_GAP))
+        .items_center()
+        .flex_none()
+        .px(px(STYLE_GAP))
+        .child(colors)
+        .child(
+            div().w(px(SLIDER_WIDTH)).flex_none().child(
+                Slider::new(size_slider)
+                    .text_color(if theme.is_dark() {
+                        rgb(0xb3d6ff)
+                    } else {
+                        rgb(0x235fba)
+                    })
+                    .accessibility_label(t!("overlay.size").to_string()),
+            ),
+        )
         .child(
             div()
-                .min_w(px(36.))
+                .w(px(VALUE_WIDTH))
+                .flex_none()
                 .text_xs()
                 .text_color(theme.popover_foreground)
                 .child(value_label),
         )
-        .when_some(delete, |this, on_delete| {
-            this.child(
+        .when(image, |row| {
+            row.child(
                 Button::new(SharedString::from(format!("{id_prefix}-delete")))
-                    .small()
+                    .with_size(px(DELETE))
                     .ghost()
                     .icon(LucideIcon::Trash)
                     .tooltip(delete_label.clone())
                     .accessibility_label(delete_label)
-                    .on_click(move |event, window, cx| on_delete(event, window, cx)),
+                    .disabled(delete.is_none())
+                    .when_some(delete, |button, on_delete| {
+                        button.on_click(move |event, window, cx| on_delete(event, window, cx))
+                    }),
             )
         })
 }

@@ -153,7 +153,7 @@ After selecting a region, you can use the following annotation tools.
 </p>
 <p align="center"><sub>Rectangle, arrow, pen, mosaic, text and step annotations, with color and line width</sub></p>
 
-The toolbar shows six color swatches, a size slider and the current size as soon as you can draw. On narrower displays, these controls wrap to a second row on captured images. Screenshots and scrolling captures also have a custom color picker. Mosaic only uses the size control.
+The toolbar shows six color swatches, a size slider and the current size as soon as you can draw. On narrower displays, these controls wrap to a second row on captured images. Screenshots and scrolling captures also have a custom color picker. The size slider stays in place when you switch tools or select a shape. Mosaic replaces the colors with the Block size label. On captured images, the trash button activates when you select an annotation.
 
 Annotations stay aligned with the frozen screen as you resize the selection. Shrinking the selection clips the marks outside it. Expand it again before export to reveal them.
 
