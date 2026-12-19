@@ -962,10 +962,7 @@ impl Controller {
         };
         active.saved_bar_bounds = Some(Bounds::new(
             active.display_bounds.origin + local,
-            gpui_kit::size(
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
-            ),
+            crate::scroll_bar::bar_size(active.display_bounds.size.width),
         ));
     }
 

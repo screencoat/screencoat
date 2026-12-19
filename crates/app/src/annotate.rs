@@ -95,32 +95,60 @@ pub enum Tool {
     Laser,
 }
 
+/// Availability depends on what the canvas can render, independently of
+/// whether it lives in an overlay, the scrolling bar or the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Image,
+    Live,
+}
+
 impl Tool {
-    /// Tools of the screenshot annotation hosts (capture overlay, scroll
-    /// annotation, image editor), in toolbar order.
-    pub const CAPTURE: [Tool; 8] = [
-        Tool::Rect,
-        Tool::Arrow,
-        Tool::Line,
-        Tool::Pen,
-        Tool::Highlighter,
-        Tool::Mosaic,
-        Tool::Text,
-        Tool::Step,
+    // Shared controls keep their position. Surface-specific tools go last.
+    const ALL: [Tool; 9] = [
+        Self::Rect,
+        Self::Arrow,
+        Self::Line,
+        Self::Pen,
+        Self::Highlighter,
+        Self::Text,
+        Self::Step,
+        Self::Mosaic,
+        Self::Laser,
     ];
 
-    /// Tools of live screen drawing, in toolbar order. Mosaic needs captured
-    /// pixels, so it is absent.
-    pub const LIVE: [Tool; 8] = [
-        Tool::Pen,
-        Tool::Highlighter,
-        Tool::Arrow,
-        Tool::Line,
-        Tool::Rect,
-        Tool::Text,
-        Tool::Step,
-        Tool::Laser,
-    ];
+    pub const fn available_on(self, surface: Surface) -> bool {
+        match self {
+            Self::Mosaic => matches!(surface, Surface::Image),
+            Self::Laser => matches!(surface, Surface::Live),
+            Self::Rect
+            | Self::Arrow
+            | Self::Line
+            | Self::Pen
+            | Self::Highlighter
+            | Self::Text
+            | Self::Step => true,
+        }
+    }
+
+    /// The native window needs its initial dimensions before the first render.
+    pub const fn count_on(surface: Surface) -> usize {
+        let mut count = 0;
+        let mut i = 0;
+        while i < Self::ALL.len() {
+            if Self::ALL[i].available_on(surface) {
+                count += 1;
+            }
+            i += 1;
+        }
+        count
+    }
+
+    pub fn for_surface(surface: Surface) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(move |tool| tool.available_on(surface))
+    }
 
     pub fn key(self) -> AnnotationTool {
         match self {
@@ -3740,7 +3768,8 @@ mod tests {
             bake(&mut image, std::slice::from_ref(shape), 1.0);
             assert!(image != before, "{:?} left no mark", shape.tool());
         }
-        let toolbar_tools = Tool::CAPTURE.into_iter().chain(Tool::LIVE);
+        let toolbar_tools =
+            Tool::for_surface(Surface::Image).chain(Tool::for_surface(Surface::Live));
         assert_eq!(
             distinct(layer.committed().iter().map(Shape::tool)),
             distinct(toolbar_tools.filter(|tool| !tool.is_ephemeral())),
@@ -3956,21 +3985,16 @@ mod tests {
 
     #[test]
     fn tool_lists_fit_their_hosts() {
-        assert!(!Tool::LIVE.contains(&Tool::Mosaic), "needs captured pixels");
-        assert!(
-            !Tool::CAPTURE.contains(&Tool::Laser),
-            "nothing to fade on a still"
-        );
-        assert!(Tool::CAPTURE.contains(&Tool::Highlighter));
-        assert!(Tool::LIVE.contains(&Tool::Highlighter));
+        let image: Vec<_> = Tool::for_surface(Surface::Image).collect();
+        let live: Vec<_> = Tool::for_surface(Surface::Live).collect();
+        assert_eq!(image.last(), Some(&Tool::Mosaic));
+        assert_eq!(live.last(), Some(&Tool::Laser));
+        assert!(!live.contains(&Tool::Mosaic));
+        assert!(!image.contains(&Tool::Laser));
+        assert_eq!(image[..image.len() - 1], live[..live.len() - 1]);
         for key in AnnotationTool::ALL {
-            assert!(
-                Tool::CAPTURE
-                    .iter()
-                    .chain(&Tool::LIVE)
-                    .any(|tool| tool.key() == key),
-                "{key:?} is on no toolbar"
-            );
+            assert_eq!(Tool::ALL.iter().filter(|tool| tool.key() == key).count(), 1);
+            assert!(image.iter().chain(&live).any(|tool| tool.key() == key));
         }
     }
 

@@ -19,7 +19,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::{ScrollableElement as _, ScrollbarAxis},
-    toolbar::Toolbar,
     v_flex,
 };
 use gpui_kit::{
@@ -34,7 +33,7 @@ use gpui_kit::{
 use snapit_capture::{HdrImage, ImageSource};
 
 use crate::annotate::input::{self, Pick, Press};
-use crate::annotate::{self, Layer, Shape, Tool};
+use crate::annotate::{self, Layer, Shape};
 use crate::annotation_style::{
     StyleControls, StyleEvent, persist_tool_defaults, wheel_changes_size,
 };
@@ -1201,10 +1200,10 @@ impl Render for ImageEditorView {
                                 let select_view = view_entity.clone();
                                 let undo_view = view_entity.clone();
                                 let clear_view = view_entity.clone();
-                                capture_toolbar::append_annotation_tools(
-                                    Toolbar::new("image-editor-tools").min_h_0().p_0(),
+                                capture_toolbar::annotation_toolbar(
+                                    capture_toolbar::Host::Editor,
+                                    window.viewport_size().width,
                                     "ed",
-                                    &Tool::CAPTURE,
                                     if self.crop_mode || self.pan_mode {
                                         None
                                     } else {
@@ -1212,7 +1211,6 @@ impl Render for ImageEditorView {
                                     },
                                     can_undo,
                                     false,
-                                    None,
                                     &theme,
                                     move |tool, _, _, cx| {
                                         select_view.update(cx, |this, cx| {

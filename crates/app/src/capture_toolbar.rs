@@ -2,7 +2,7 @@
 //! annotation, scroll control bar, long-image editor and live drawing.
 //!
 //! Every annotation host builds its toolbar row from the same pieces: the tool
-//! group ([`append_annotation_tools`]) and the style section
+//! group ([`annotation_toolbar`]) and the style section
 //! ([`render_style_section`]), shown either inline in that row (live drawing)
 //! or in an on-demand [`style_card`] next to it (overlay, image editor).
 
@@ -25,7 +25,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::annotate::{self, Tool};
+use crate::annotate::{self, Surface, Tool};
 
 /// How a tool appears on a toolbar: element-id slug, icon and label key.
 #[derive(Clone, Copy, Debug)]
@@ -99,23 +99,67 @@ pub fn color_to_rgb(color: Hsla) -> u32 {
     (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
 }
 
-/// Standard floating toolbar card shell styled from theme popover tokens.
+pub const HEIGHT: f32 = 46.;
+const BUTTON: f32 = 32.;
+const GAP: f32 = 3.;
+const GRIP: f32 = 22.;
+const PADDING: f32 = 6.;
+const DIVIDER: f32 = 5.;
+
+/// Width budget shared by the renderer and the native windows. Count the
+/// dividers and grip separately so narrow screens shrink only the buttons.
+#[derive(Clone, Copy)]
+pub struct Row {
+    buttons: usize,
+    fixed: f32,
+}
+
+impl Row {
+    // The shared tools, Undo and Clear are counted once. Only the trailing
+    // workflow commands and the leading pointer vary between surfaces.
+    pub const SELECTION: Self = Self::new(Surface::Image, 4 + 5, 3, 0.);
+    pub const SCROLL: Self = Self::new(Surface::Image, 5 + 5, 3, 8. + GAP);
+    pub const LIVE: Self = Self::new(Surface::Live, 2, 3, 300. + GAP);
+    const EDITOR: Self = Self::new(Surface::Image, 3, 2, 280.);
+
+    const fn new(surface: Surface, actions: usize, dividers: usize, extra: f32) -> Self {
+        Self {
+            buttons: Tool::count_on(surface) + 2 + actions,
+            fixed: 2. + PADDING * 2. + GRIP + dividers as f32 * (DIVIDER + GAP) + extra,
+        }
+    }
+
+    pub const fn width(self) -> f32 {
+        self.fixed + self.buttons as f32 * (BUTTON + GAP)
+    }
+
+    fn button(self, available: Pixels) -> Pixels {
+        let fit = (available.as_f32() - self.fixed) / self.buttons as f32 - GAP;
+        px(fit.floor().clamp(16., BUTTON))
+    }
+}
+
+/// Opaque slate stays legible against both bright documents and dark desktops.
 pub fn toolbar_card(theme: &Theme) -> Div {
     div()
-        .bg(theme.popover)
+        .bg(rgb(if theme.is_dark() { 0x293950 } else { 0xe7effb }))
         .text_color(theme.popover_foreground)
         .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius)
+        .border_color(theme.popover_foreground.opacity(0.32))
+        .rounded(px(10.))
         .shadow_md()
 }
 
 /// Consistent vertical separator used between toolbar command groups.
 pub fn toolbar_divider(theme: &Theme) -> Div {
-    div().w(px(1.)).h(px(16.)).bg(theme.border).mx_0p5()
+    div()
+        .w(px(1.))
+        .h(px(22.))
+        .bg(theme.popover_foreground.opacity(0.25))
+        .mx(px((DIVIDER - 1.) / 2.))
 }
 
-/// Consistent `.small().ghost()` icon button used across capture toolbars.
+/// Button dimensions come from the parent toolbar.
 pub fn toolbar_button(
     id: impl Into<ElementId>,
     icon: impl Into<Icon>,
@@ -124,7 +168,6 @@ pub fn toolbar_button(
     disabled: bool,
 ) -> Button {
     Button::new(id)
-        .small()
         .ghost()
         .icon(icon.into())
         .tooltip(label.clone())
@@ -133,25 +176,106 @@ pub fn toolbar_button(
         .disabled(disabled)
 }
 
-/// Appends `tools` (e.g. [`Tool::CAPTURE`]) plus Undo and Clear onto `toolbar`,
-/// then the style section when the host shows it inline in the same row
-/// (`inline_style`, from [`render_style_section`]).
+pub type DragHandler = Box<dyn Fn(&gpui_kit::MouseDownEvent, &mut Window, &mut App)>;
+
+/// Only the grip initiates movement. The host knows whether that means
+/// moving a native window or repositioning a row inside a frozen overlay.
+pub enum Host {
+    Selection {
+        drag: DragHandler,
+        multiple: Option<usize>,
+    },
+    Scroll {
+        drag: DragHandler,
+        status: Hsla,
+    },
+    Live {
+        controls: Box<(Button, Div)>,
+    },
+    Editor,
+}
+
+fn grip(theme: &Theme, drag: DragHandler) -> Div {
+    div()
+        .w(px(GRIP))
+        .h(px(HEIGHT - 2.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(theme.popover_foreground.opacity(0.8))
+        .cursor(gpui_kit::CursorStyle::OpenHand)
+        .child(Icon::new(LucideIcon::GripVertical).size_5())
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            cx.stop_propagation();
+            drag(event, window, cx);
+        })
+}
+
+/// One ordered annotation row. Each host adds its own workflow commands after it.
 #[allow(clippy::too_many_arguments)]
-pub fn append_annotation_tools(
-    mut toolbar: Toolbar,
+pub fn annotation_toolbar(
+    host: Host,
+    available: Pixels,
     id_prefix: &'static str,
-    tools: &[Tool],
     current: Option<Tool>,
     can_undo: bool,
     disabled: bool,
-    inline_style: Option<Div>,
     theme: &Theme,
     on_select: impl Fn(Tool, &ClickEvent, &mut Window, &mut App) + 'static,
     on_undo: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Toolbar {
+    let button = match &host {
+        Host::Selection { .. } => Row::SELECTION.button(available),
+        Host::Scroll { .. } => Row::SCROLL.button(available),
+        Host::Live { .. } => Row::LIVE.button(available),
+        // Leave room for export buttons and native title bar controls.
+        Host::Editor => Row::EDITOR.button(available),
+    };
+    let mut toolbar = Toolbar::new(SharedString::from(format!("{id_prefix}-tools")))
+        .with_size(button)
+        .min_h_0()
+        .p_0()
+        .gap(px(GAP));
+    if !matches!(host, Host::Editor) {
+        toolbar = toolbar.h(px(HEIGHT - 2.)).px(px(PADDING));
+    }
+    let (surface, inline_style) = match host {
+        Host::Selection { drag, multiple } => {
+            toolbar = toolbar.content(grip(theme, drag));
+            if let Some(count) = multiple {
+                return toolbar
+                    .content(
+                        div()
+                            .px_2()
+                            .text_sm()
+                            .child(t!("overlay.multi_selected", count = count).to_string()),
+                    )
+                    .content(toolbar_divider(theme));
+            }
+            (Surface::Image, None)
+        }
+        Host::Scroll { drag, status } => {
+            toolbar = toolbar
+                .content(grip(theme, drag))
+                .content(div().size(px(8.)).flex_none().rounded_full().bg(status));
+            (Surface::Image, None)
+        }
+        Host::Live { controls } => {
+            let (pointer, style) = *controls;
+            toolbar = toolbar
+                .content(grip(
+                    theme,
+                    Box::new(|_, window, _| crate::native_window::begin_drag(window)),
+                ))
+                .child(pointer);
+            (Surface::Live, Some(style))
+        }
+        Host::Editor => (Surface::Image, None),
+    };
     let on_select = Rc::new(on_select);
-    for &tool in tools {
+    for tool in Tool::for_surface(surface) {
         let on_select = on_select.clone();
         let spec = descriptor(tool);
         let label = t!(spec.label_key).to_string();
@@ -252,7 +376,6 @@ pub fn append_export_actions(
         )
         .child(
             Button::new(SharedString::from(format!("{id_prefix}-copy")))
-                .small()
                 .primary()
                 .icon(IconName::Copy)
                 .tooltip(labels.copy.clone())
@@ -326,7 +449,7 @@ pub fn render_style_section(
 ) -> Div {
     let color = active_tool.uses_color().then(|| match color {
         ColorControl::Picker(state) => ColorPicker::new(state)
-            .with_size(px(14.))
+            .with_size(px(20.))
             .accessibility_label(t!("overlay.style").to_string())
             .featured_colors(
                 annotate::COLORS
@@ -353,7 +476,7 @@ pub fn render_style_section(
             div()
                 .min_w(px(36.))
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(theme.popover_foreground)
                 .child(value_label),
         )
 }
@@ -425,3 +548,22 @@ pub fn style_card(
         })
         .child(content)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_fit_narrow_displays_and_keep_the_same_button_size_on_desktop() {
+        for row in [Row::SELECTION, Row::SCROLL, Row::LIVE] {
+            assert_eq!(row.button(px(1280.)), px(BUTTON));
+            for width in [600., 640., 720., 768., 800.] {
+                let button = row.button(px(width)).as_f32();
+                assert!(row.fixed + row.buttons as f32 * (button + GAP) <= width);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests;

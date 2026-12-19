@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::{ActiveTheme as _, IconName, toolbar::Toolbar};
+use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, CursorStyle, DisplayId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Global,
@@ -48,7 +48,8 @@ use crate::settings::AppSettings;
 
 /// The toolbar card's size in logical px, a first guess: the toolbar measures
 /// its row and fits the window to it (see `LiveToolbar::fit_window`).
-pub const LIVE_TOOLBAR_SIZE: (f32, f32) = (686., 34.);
+pub const LIVE_TOOLBAR_SIZE: (f32, f32) =
+    (capture_toolbar::Row::LIVE.width(), capture_toolbar::HEIGHT);
 /// Transparent room around the card inside the toolbar window: its shadow on
 /// the sides and above, and below it the tooltips, which GPUI draws inside
 /// the window. Only the card and its shadow take the mouse, unless the pointer
@@ -379,7 +380,7 @@ impl LiveSession {
     }
 
     pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
-        if !Tool::LIVE.contains(&tool) {
+        if !tool.available_on(crate::annotate::Surface::Live) {
             return;
         }
         self.tool = tool;
@@ -874,8 +875,11 @@ fn toolbar_window_size(card: Size<Pixels>) -> Size<Pixels> {
 /// The toolbar window with its card at the top centre of the display under
 /// the pointer, or where the user left it.
 fn toolbar_bounds(display: &dyn gpui_kit::PlatformDisplay, cx: &App) -> Bounds<Pixels> {
-    let card = size(px(LIVE_TOOLBAR_SIZE.0), px(LIVE_TOOLBAR_SIZE.1));
     let visible = display.visible_bounds();
+    let card = size(
+        px(LIVE_TOOLBAR_SIZE.0).min(visible.size.width),
+        px(LIVE_TOOLBAR_SIZE.1),
+    );
     let remembered = cx
         .try_global::<ToolbarPlacements>()
         .and_then(|placements| placements.0.get(&display_key(display)).copied())
@@ -1513,54 +1517,42 @@ impl Render for LiveToolbar {
         });
         let theme = cx.theme().clone();
 
-        let grip = div()
-            .id("live-move")
-            .h(px(24.))
-            .w(px(14.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(theme.muted_foreground)
-            .cursor(CursorStyle::OpenHand)
-            .child(gpui_kit::component::Icon::new(LucideIcon::GripVertical).size_3p5())
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                cx.stop_propagation();
-                native_window::begin_drag(window);
-            });
         // The pointer is a tool like the drawing ones, first in their group:
         // it is click-through, and its highlight is the only mode indicator.
-        let toolbar = Toolbar::new("live-tools").content(grip).child(
-            capture_toolbar::toolbar_button(
-                "live-pointer",
-                LucideIcon::MousePointer2,
-                with_shortcut(t!("live.tool.pointer"), cx),
-                !mode.is_drawing(),
-                false,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.session.update(cx, |session, cx| {
-                    session.set_mode(LiveMode::PassThrough, cx)
-                });
-            })),
-        );
+        let pointer = capture_toolbar::toolbar_button(
+            "live-pointer",
+            LucideIcon::MousePointer2,
+            with_shortcut(t!("live.tool.pointer"), cx),
+            !mode.is_drawing(),
+            false,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.session.update(cx, |session, cx| {
+                session.set_mode(LiveMode::PassThrough, cx)
+            });
+        }));
         let select_session = self.session.clone();
         let undo_session = self.session.clone();
         let clear_session = self.session.clone();
-        let toolbar = capture_toolbar::append_annotation_tools(
-            toolbar,
+        let style = StyleControls::render_inline(
+            &self.style_controls,
+            "live-style",
+            tool,
+            style.size,
+            &theme,
+            cx,
+        );
+        let toolbar = capture_toolbar::annotation_toolbar(
+            capture_toolbar::Host::Live {
+                controls: Box::new((pointer, style)),
+            },
+            window
+                .display(cx)
+                .map_or(px(LIVE_TOOLBAR_SIZE.0), |d| d.visible_bounds().size.width),
             "live",
-            &Tool::LIVE,
             mode.is_drawing().then_some(tool),
             can_undo,
             false,
-            Some(StyleControls::render_inline(
-                &self.style_controls,
-                "live-style",
-                tool,
-                style.size,
-                &theme,
-                cx,
-            )),
             &theme,
             move |tool, _, _, cx| {
                 select_session.update(cx, |session, cx| session.set_tool(tool, cx));

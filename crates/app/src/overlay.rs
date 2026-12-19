@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::component::{ActiveTheme as _, toolbar::Toolbar};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, AsyncApp, Bounds, BoxShadow, Context, CursorStyle,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Hsla, InteractiveElement as _,
@@ -164,15 +164,12 @@ pub struct OverlayView {
     _style_subscription: Subscription,
 }
 
-const TOOLBAR_HEIGHT: f32 = 36.;
+const TOOLBAR_HEIGHT: f32 = capture_toolbar::HEIGHT;
 const STYLE_ROW_HEIGHT: f32 = TOOLBAR_HEIGHT;
 const STYLE_ROW_GAP: f32 = 4.;
 const STYLE_ROW_WIDTH: f32 = 220.;
-/// Estimate of the one-row toolbar (the `Tool::CAPTURE` annotation tools,
-/// scroll capture, two record buttons, crop/edit popup and the capture
-/// actions), used to right-align it and keep it inside the viewport. Each
-/// toolbar button adds 32 px.
-const TOOLBAR_WIDTH: f32 = 573.;
+/// First-frame width before GPUI measures the current selection toolbar.
+const TOOLBAR_WIDTH: f32 = capture_toolbar::Row::SELECTION.width();
 const TOOLBAR_GAP: f32 = 8.;
 
 /// The frozen region's pixels and the block colours sampled from them, kept
@@ -203,8 +200,7 @@ fn replace_watermark_preview(
 struct ToolbarDrag {
     /// Pointer position minus the toolbar origin when the press began.
     grab: Point<Pixels>,
-    /// Press position, for the movement threshold that separates a drag from a
-    /// button click.
+    /// Ignore small pointer jitter on the grip.
     press: Point<Pixels>,
     /// The pointer moved far enough to start moving the toolbar.
     active: bool,
@@ -214,8 +210,9 @@ struct ToolbarDrag {
 fn toolbar_origin(
     selection: Bounds<Pixels>,
     viewport: Bounds<Pixels>,
-    toolbar_height: f32,
+    toolbar_size: Size<Pixels>,
 ) -> Point<Pixels> {
+    let toolbar_height = toolbar_size.height.as_f32();
     let bottom = selection.origin.y + selection.size.height;
     let right = selection.origin.x + selection.size.width;
     let top = if bottom + px(toolbar_height + TOOLBAR_GAP) <= viewport.size.height {
@@ -225,12 +222,12 @@ fn toolbar_origin(
     } else {
         (bottom - px(toolbar_height + TOOLBAR_GAP)).max(px(0.))
     };
-    let left = if right >= px(TOOLBAR_WIDTH) {
-        right - px(TOOLBAR_WIDTH)
+    let left = if right >= toolbar_size.width {
+        right - toolbar_size.width
     } else {
         selection.origin.x
     };
-    point(left, top)
+    clamp_toolbar_origin_with_size(point(left, top), viewport.size, toolbar_size)
 }
 
 /// Place the style row independently so opening it never moves the primary toolbar.
@@ -797,6 +794,73 @@ impl OverlayView {
         }
     }
 
+    fn toolbar_events(card: gpui_kit::Div, cx: &Context<Self>) -> gpui_kit::Div {
+        card.occlude()
+            .cursor_default()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.handle_toolbar_drag_move(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.toolbar_drag.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    }
+
+    fn toolbar_drag_shield(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.toolbar_drag.filter(|drag| drag.active).map(|_| {
+            div()
+                .id("toolbar-drag-shield")
+                .absolute()
+                .inset_0()
+                .size_full()
+                .cursor_grabbing()
+                .on_mouse_move(cx.listener(|this, event, window, cx| {
+                    this.handle_toolbar_drag_move(event, window, cx);
+                    cx.stop_propagation();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.toolbar_drag = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                    }),
+                )
+        })
+    }
+
+    fn toolbar_grip(
+        &self,
+        origin: Point<Pixels>,
+        cx: &Context<Self>,
+    ) -> capture_toolbar::DragHandler {
+        let view = cx.entity();
+        Box::new(move |event, _, cx| {
+            view.update(cx, |this, _| {
+                let origin = if this.scroll_annotation.is_some() {
+                    origin
+                } else {
+                    this.toolbar_bounds
+                        .get()
+                        .map_or(origin, |bounds| bounds.origin)
+                };
+                this.toolbar_drag = Some(ToolbarDrag {
+                    grab: event.position - origin,
+                    press: event.position,
+                    active: false,
+                });
+            });
+        })
+    }
+
     fn handle_toolbar_drag_move(
         &mut self,
         event: &MouseMoveEvent,
@@ -812,7 +876,6 @@ impl OverlayView {
             return true;
         }
         if !drag.active {
-            // A press without movement stays a button click.
             let dx = (event.position.x - drag.press.x).as_f32().abs();
             let dy = (event.position.y - drag.press.y).as_f32().abs();
             if dx < 2.0 && dy < 2.0 {
@@ -822,10 +885,7 @@ impl OverlayView {
             self.style_open = false;
         }
         let bar_size = if self.scroll_annotation.is_some() {
-            size(
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
-                px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
-            )
+            crate::scroll_bar::bar_size(window.viewport_size().width)
         } else {
             let width = self
                 .toolbar_bounds
@@ -1219,7 +1279,7 @@ impl OverlayView {
     ) -> Point<Pixels> {
         self.toolbar_position
             .map(|pos| clamp_toolbar_origin_with_size(pos, viewport.size, toolbar_size))
-            .unwrap_or_else(|| toolbar_origin(selection, viewport, toolbar_size.height.as_f32()))
+            .unwrap_or_else(|| toolbar_origin(selection, viewport, toolbar_size))
     }
 
     fn render_toolbar(
@@ -1255,10 +1315,13 @@ impl OverlayView {
         let style_origin = show_style
             .then(|| style_row_origin(origin, viewport.size, toolbar_size, style_row_size));
         let right = selection.origin.x + selection.size.width;
-        let anchored_right = right >= px(TOOLBAR_WIDTH);
+        let anchored_right = right >= toolbar_width;
         let moved = self.toolbar_position.is_some();
         let theme = cx.theme().clone();
         let overlay = cx.entity();
+        let select_overlay = overlay.clone();
+        let undo_overlay = overlay.clone();
+        let clear_overlay = overlay.clone();
         let toolbar_bounds = self.toolbar_bounds.clone();
         let style_bounds = self.style_bounds.clone();
 
@@ -1274,43 +1337,13 @@ impl OverlayView {
                 } else if anchored_right {
                     this.top(origin.y).right(viewport.size.width - right)
                 } else {
-                    this.top(origin.y).left(selection.origin.x)
+                    this.top(origin.y).left(origin.x)
                 }
             })
             .child(
                 capture_toolbar::toolbar_card(&theme)
                     .relative()
-                    .occlude()
-                    .cursor_default()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            let actual_origin = this
-                                .toolbar_bounds
-                                .get()
-                                .map_or(origin, |bounds| bounds.origin);
-                            this.toolbar_drag = Some(ToolbarDrag {
-                                grab: event.position - actual_origin,
-                                press: event.position,
-                                active: false,
-                            });
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                        if this.handle_toolbar_drag_move(event, window, cx) {
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            if this.toolbar_drag.take().is_some() {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .map(|card| Self::toolbar_events(card, cx))
                     .child(
                         canvas(
                             move |bounds, _, _| toolbar_bounds.set(Some(bounds)),
@@ -1321,77 +1354,55 @@ impl OverlayView {
                         .size_full(),
                     )
                     .child(
-                        Toolbar::new("selection-actions")
-                            .when(multi, |this| {
-                                this.content(
-                                    div()
-                                        .px_2()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(
-                                            t!("overlay.multi_selected", count = count).to_string(),
-                                        ),
-                                )
-                                .content(capture_toolbar::toolbar_divider(&theme))
-                            })
-                            .when(!multi, |this| {
-                                let select_overlay = overlay.clone();
-                                let undo_overlay = overlay.clone();
-                                let clear_overlay = overlay.clone();
-                                let this = capture_toolbar::append_annotation_tools(
-                                    this,
-                                    "sel",
-                                    &Tool::CAPTURE,
-                                    Some(current),
-                                    can_undo,
-                                    false,
-                                    None,
-                                    &theme,
-                                    move |tool, _, _, cx| {
-                                        select_overlay.update(cx, |this, cx| {
-                                            let same = this.session.read(cx).annotations().tool()
-                                                == tool
-                                                && this
-                                                    .session
-                                                    .read(cx)
-                                                    .annotations()
-                                                    .selected()
-                                                    .is_none();
-                                            this.session.update(cx, |session, cx| {
-                                                session.deselect_annotation(cx);
-                                                session.set_annotation_tool(tool, cx);
-                                            });
-                                            this.style_open =
-                                                if same { !this.style_open } else { true };
-                                            cx.notify();
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        undo_overlay.update(cx, |this, cx| {
-                                            this.style_open = false;
-                                            this.session.update(cx, |session, cx| {
-                                                session.undo_annotations(cx)
-                                            });
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        clear_overlay.update(cx, |this, cx| {
-                                            this.style_open = false;
-                                            this.session.update(cx, |session, cx| {
-                                                session.clear_annotations(cx)
-                                            });
-                                        });
-                                    },
-                                );
-                                this.content(capture_toolbar::toolbar_divider(&theme))
-                            })
-                            .child(
+                        capture_toolbar::annotation_toolbar(
+                            capture_toolbar::Host::Selection {
+                                drag: self.toolbar_grip(origin, cx),
+                                multiple: multi.then_some(count),
+                            },
+                            viewport.size.width,
+                            "sel",
+                            Some(current),
+                            can_undo,
+                            false,
+                            &theme,
+                            move |tool, _, _, cx| {
+                                select_overlay.update(cx, |this, cx| {
+                                    let same = this.session.read(cx).annotations().tool() == tool
+                                        && this.session.read(cx).annotations().selected().is_none();
+                                    this.session.update(cx, |session, cx| {
+                                        session.deselect_annotation(cx);
+                                        session.set_annotation_tool(tool, cx);
+                                    });
+                                    this.style_open = if same { !this.style_open } else { true };
+                                    cx.notify();
+                                });
+                            },
+                            move |_, _, cx| {
+                                undo_overlay.update(cx, |this, cx| {
+                                    this.style_open = false;
+                                    this.session
+                                        .update(cx, |session, cx| session.undo_annotations(cx));
+                                });
+                            },
+                            move |_, _, cx| {
+                                clear_overlay.update(cx, |this, cx| {
+                                    this.style_open = false;
+                                    this.session
+                                        .update(cx, |session, cx| session.clear_annotations(cx));
+                                });
+                            },
+                        )
+                        .when(!multi, |row| {
+                            row.content(capture_toolbar::toolbar_divider(&theme))
+                        })
+                        .when(!multi && !composed, |row| {
+                            row.child(
                                 capture_toolbar::toolbar_button(
                                     "scroll-capture",
                                     LucideIcon::ScrollText,
                                     t!("overlay.scroll").to_string(),
                                     false,
-                                    multi || composed,
+                                    false,
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| this.request(SessionCommand::Scroll, cx),
@@ -1409,7 +1420,7 @@ impl OverlayView {
                                     LucideIcon::Film,
                                     label,
                                     false,
-                                    multi || composed,
+                                    false,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -1423,7 +1434,7 @@ impl OverlayView {
                                     LucideIcon::Video,
                                     t!("overlay.record.video").to_string(),
                                     false,
-                                    multi || composed,
+                                    false,
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -1431,58 +1442,61 @@ impl OverlayView {
                                     },
                                 )),
                             )
-                            .child(
-                                capture_toolbar::toolbar_button(
-                                    "edit-selection",
-                                    LucideIcon::Crop,
-                                    t!("overlay.edit").to_string(),
-                                    false,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.request(SessionCommand::Edit, cx),
-                                )),
+                        })
+                        .child(
+                            capture_toolbar::toolbar_button(
+                                "edit-selection",
+                                LucideIcon::Crop,
+                                t!("overlay.edit").to_string(),
+                                false,
+                                false,
                             )
-                            .content(capture_toolbar::toolbar_divider(&theme))
-                            .map(|toolbar| {
-                                let ocr_overlay = overlay.clone();
-                                let pin_overlay = overlay.clone();
-                                let save_overlay = overlay.clone();
-                                let cancel_overlay = overlay.clone();
-                                let copy_overlay = overlay.clone();
-                                capture_toolbar::append_export_actions(
-                                    toolbar,
-                                    "sel",
-                                    capture_toolbar::ExportActionLabels::overlay(),
-                                    false,
-                                    false,
-                                    move |_, _, cx| {
-                                        ocr_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Recognize, cx)
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        pin_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Pin, cx)
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        save_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Save, cx)
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        cancel_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Cancel, cx)
-                                        });
-                                    },
-                                    move |_, _, cx| {
-                                        copy_overlay.update(cx, |this, cx| {
-                                            this.request(SessionCommand::Copy, cx)
-                                        });
-                                    },
-                                )
-                            }),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.request(SessionCommand::Edit, cx)
+                                }),
+                            ),
+                        )
+                        .content(capture_toolbar::toolbar_divider(&theme))
+                        .map(|toolbar| {
+                            let ocr_overlay = overlay.clone();
+                            let pin_overlay = overlay.clone();
+                            let save_overlay = overlay.clone();
+                            let cancel_overlay = overlay.clone();
+                            let copy_overlay = overlay.clone();
+                            capture_toolbar::append_export_actions(
+                                toolbar,
+                                "sel",
+                                capture_toolbar::ExportActionLabels::overlay(),
+                                false,
+                                false,
+                                move |_, _, cx| {
+                                    ocr_overlay.update(cx, |this, cx| {
+                                        this.request(SessionCommand::Recognize, cx)
+                                    });
+                                },
+                                move |_, _, cx| {
+                                    pin_overlay.update(cx, |this, cx| {
+                                        this.request(SessionCommand::Pin, cx)
+                                    });
+                                },
+                                move |_, _, cx| {
+                                    save_overlay.update(cx, |this, cx| {
+                                        this.request(SessionCommand::Save, cx)
+                                    });
+                                },
+                                move |_, _, cx| {
+                                    cancel_overlay.update(cx, |this, cx| {
+                                        this.request(SessionCommand::Cancel, cx)
+                                    });
+                                },
+                                move |_, _, cx| {
+                                    copy_overlay.update(cx, |this, cx| {
+                                        this.request(SessionCommand::Copy, cx)
+                                    });
+                                },
+                            )
+                        }),
                     ),
             )
             .when_some(style_origin, |this, style_origin| {
@@ -2037,14 +2051,11 @@ impl OverlayView {
         let style = layer.style();
         let active = layer.active_tool();
         let picked = layer.selected().is_some();
-        let bar_size = size(
-            px(crate::scroll_bar::SCROLL_BAR_SIZE.0),
-            px(crate::scroll_bar::SCROLL_BAR_SIZE.1),
-        );
+        let bar_size = crate::scroll_bar::bar_size(viewport.size.width);
         let fallback_origin = controller
             .read(cx)
             .scroll_bar_local_origin()
-            .unwrap_or_else(|| toolbar_origin(selection, viewport, bar_size.height.as_f32()));
+            .unwrap_or_else(|| toolbar_origin(selection, viewport, bar_size));
         let bar_origin = clamp_toolbar_origin_with_size(
             self.toolbar_position.unwrap_or(fallback_origin),
             viewport.size,
@@ -2074,7 +2085,6 @@ impl OverlayView {
         let height = paused.height() as f32 / scale;
 
         let select_controller = controller.clone();
-        let drag_overlay = overlay.clone();
         let on_delete = picked.then(|| -> capture_toolbar::DeleteHandler {
             let controller = controller.clone();
             Box::new(move |_, _, cx| {
@@ -2118,36 +2128,12 @@ impl OverlayView {
                     }
                 });
             },
-            move |event, _, cx| {
-                drag_overlay.update(cx, |this, _| {
-                    this.toolbar_drag = Some(ToolbarDrag {
-                        grab: event.position - bar_origin,
-                        press: event.position,
-                        active: false,
-                    });
-                });
-                cx.stop_propagation();
-            },
+            bar_size.width,
+            self.toolbar_grip(bar_origin, cx),
             None,
             &theme,
         )
-        .shadow_md()
-        .occlude()
-        .cursor_default()
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-            if this.handle_toolbar_drag_move(event, window, cx) {
-                cx.stop_propagation();
-            }
-        }))
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| {
-                if this.toolbar_drag.take().is_some() {
-                    cx.notify();
-                }
-            }),
-        );
+        .map(|card| Self::toolbar_events(card, cx));
         let annotation_bar = div()
             .id("scroll-annotation-bar")
             .absolute()
@@ -2277,28 +2263,7 @@ impl OverlayView {
                     ),
             )
             .child(annotation_bar)
-            .when(self.toolbar_drag.is_some_and(|drag| drag.active), |this| {
-                this.child(
-                    div()
-                        .id("toolbar-drag-shield")
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .cursor_grabbing()
-                        .on_mouse_move(cx.listener(|this, event, window, cx| {
-                            this.handle_toolbar_drag_move(event, window, cx);
-                            cx.stop_propagation();
-                        }))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.toolbar_drag = None;
-                                cx.notify();
-                                cx.stop_propagation();
-                            }),
-                        ),
-                )
-            })
+            .children(self.toolbar_drag_shield(cx))
             .into_any_element()
     }
 }
@@ -2755,28 +2720,7 @@ impl Render for OverlayView {
                         ),
                 )
             })
-            .when(self.toolbar_drag.is_some_and(|drag| drag.active), |this| {
-                this.child(
-                    div()
-                        .id("toolbar-drag-shield")
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .cursor_grabbing()
-                        .on_mouse_move(cx.listener(|this, event, window, cx| {
-                            this.handle_toolbar_drag_move(event, window, cx);
-                            cx.stop_propagation();
-                        }))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.toolbar_drag = None;
-                                cx.notify();
-                                cx.stop_propagation();
-                            }),
-                        ),
-                )
-            })
+            .children(self.toolbar_drag_shield(cx))
             .into_any_element()
     }
 }
@@ -2887,9 +2831,22 @@ mod tests {
         let viewport = bounds(0., 0., 1200., 800.);
         let selection = bounds(200., 100., 600., 300.);
         assert_eq!(
-            toolbar_origin(selection, viewport, TOOLBAR_HEIGHT),
+            toolbar_origin(
+                selection,
+                viewport,
+                size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT))
+            ),
             point(px(800. - TOOLBAR_WIDTH), px(400. + TOOLBAR_GAP))
         );
+    }
+
+    #[test]
+    fn selection_left_alignment_keeps_the_last_button_on_screen() {
+        let viewport = bounds(0., 0., 800., 600.);
+        let selection = bounds(500., 120., 40., 100.);
+        let bar = size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT));
+        let origin = toolbar_origin(selection, viewport, bar);
+        assert_eq!(origin.x + bar.width, viewport.size.width);
     }
 
     #[test]
@@ -2936,7 +2893,11 @@ mod tests {
     fn style_row_flips_above_when_the_bottom_is_blocked() {
         let viewport = bounds(0., 0., 1200., 800.);
         let selection = bounds(200., 440., 600., 300.);
-        let toolbar_origin = toolbar_origin(selection, viewport, TOOLBAR_HEIGHT);
+        let toolbar_origin = toolbar_origin(
+            selection,
+            viewport,
+            size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT)),
+        );
         let toolbar_size = size(px(TOOLBAR_WIDTH), px(TOOLBAR_HEIGHT));
         let style_size = size(px(STYLE_ROW_WIDTH), px(STYLE_ROW_HEIGHT));
         assert_eq!(toolbar_origin.y, px(740. + TOOLBAR_GAP));
@@ -2961,7 +2922,7 @@ mod tests {
             style_size,
         );
         assert_eq!(clamped.x, px(800. - STYLE_ROW_WIDTH));
-        assert_eq!(clamped.y, px(550.));
+        assert_eq!(clamped.y, px(590. - STYLE_ROW_HEIGHT - STYLE_ROW_GAP));
 
         let negative = style_row_origin(
             point(px(-20.), px(-10.)),
@@ -2969,7 +2930,10 @@ mod tests {
             toolbar_size,
             style_size,
         );
-        assert_eq!(negative, point(px(0.), px(30.)));
+        assert_eq!(
+            negative,
+            point(px(0.), px(TOOLBAR_HEIGHT + STYLE_ROW_GAP - 10.))
+        );
 
         let cramped = style_row_origin(
             point(px(-20.), px(-10.)),
@@ -2977,7 +2941,7 @@ mod tests {
             toolbar_size,
             style_size,
         );
-        assert_eq!(cramped, point(px(0.), px(24.)));
+        assert_eq!(cramped, point(px(0.), px(60. - STYLE_ROW_HEIGHT)));
     }
 
     #[test]
