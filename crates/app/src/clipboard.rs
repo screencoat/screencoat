@@ -396,8 +396,16 @@ mod tests {
     #[test]
     fn age_cleanup_keeps_the_newest_file_even_when_it_is_expired() {
         let dir = test_dir();
-        let expired = file_with_age(&dir, "screencoat-copy-1.png", Duration::from_secs(30 * 86400));
-        let newest = file_with_age(&dir, "screencoat-copy-2.png", Duration::from_secs(10 * 86400));
+        let expired = file_with_age(
+            &dir,
+            "screencoat-copy-1.png",
+            Duration::from_secs(30 * 86400),
+        );
+        let newest = file_with_age(
+            &dir,
+            "screencoat-copy-2.png",
+            Duration::from_secs(10 * 86400),
+        );
 
         cleanup_clipboard_files_at(&dir, test_now());
 

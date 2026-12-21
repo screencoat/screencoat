@@ -11,9 +11,11 @@ pub struct AppDirs {
 }
 
 impl AppDirs {
-    pub fn discover() -> Result<Self> {
+    /// The directories of this user, and whether this launch took them over
+    /// from SnapIt.
+    pub fn discover() -> Result<(Self, bool)> {
         if let Some(home) = std::env::var_os("SCREENCOAT_HOME") {
-            return Ok(Self::at(home));
+            return Ok((Self::at(home), false));
         }
         let find = |name| {
             ProjectDirs::from("dev", name, name)
@@ -24,11 +26,6 @@ impl AppDirs {
                 .ok_or_else(|| anyhow!("no home directory found"))
         };
         crate::legacy::adopt(find("SnapIt")?, find("Screencoat")?)
-    }
-
-    /// Whether `SCREENCOAT_HOME` isolates this run from the user's real data.
-    pub fn is_isolated() -> bool {
-        std::env::var_os("SCREENCOAT_HOME").is_some()
     }
 
     /// Keep everything under one root.

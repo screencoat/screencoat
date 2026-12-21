@@ -267,7 +267,11 @@ pub fn models_dir() -> PathBuf {
             // Models installed for SnapIt, the app's previous name, still work.
             let old = home.join(".snapit").join("models");
             let new = home.join(".screencoat").join("models");
-            if old.is_dir() && !new.is_dir() { old } else { new }
+            if old.is_dir() && !new.is_dir() {
+                old
+            } else {
+                new
+            }
         })
         .unwrap_or_default()
 }

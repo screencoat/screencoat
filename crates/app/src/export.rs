@@ -269,9 +269,11 @@ impl ExportComposition {
         let has_shapes = !self.shapes.is_empty();
         let has_watermark = self.watermark.is_enabled();
         let image = if self.clean_sdr.is_disk() && (has_shapes || has_watermark) {
-            let output =
-                screencoat_capture::DiskImage::create(self.clean_sdr.width(), self.clean_sdr.height())
-                    .map_err(|error| format!("{error:#}"))?;
+            let output = screencoat_capture::DiskImage::create(
+                self.clean_sdr.width(),
+                self.clean_sdr.height(),
+            )
+            .map_err(|error| format!("{error:#}"))?;
             let rows_per_batch = (8 * 1024 * 1024 / (self.clean_sdr.width() as usize * 4).max(1))
                 .clamp(1, 2048) as u32;
             for start in (0..self.clean_sdr.height()).step_by(rows_per_batch as usize) {

@@ -669,8 +669,8 @@ pub(crate) mod win {
             DwmSetWindowAttribute,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WS_CAPTION,
+            GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, SetWindowPos, WS_CAPTION,
         };
 
         let Some(hwnd) = hwnd(window) else {

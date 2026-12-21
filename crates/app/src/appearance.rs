@@ -11,8 +11,8 @@ use screencoat_store::ThemePreference;
 
 use crate::settings::AppSettings;
 
-/// The orange of the app icon, for marks painted over a screenshot. Everything
-/// else reads the accent from the theme (`primary`).
+/// The orange of the app icon, for the tray icon and marks painted over a
+/// screenshot. Everything else reads the accent from the theme (`primary`).
 pub const ACCENT: u32 = 0xE89A2E;
 
 /// How much of a panel's own colour covers the blurred desktop. Low enough to
@@ -32,8 +32,9 @@ fn branded(base: &ThemeConfig, dark: bool) -> ThemeConfig {
     let mut config = base.clone();
     let colors = &mut config.colors;
     // The light accent is deeper: it has to stand out on white.
+    let brand = format!("#{ACCENT:06X}");
     let (accent, hover, active) = if dark {
-        ("#E89A2E", "#F0AB4A", "#D4861C")
+        (brand.as_str(), "#F0AB4A", "#D4861C")
     } else {
         ("#DB7F12", "#C97310", "#B5670D")
     };

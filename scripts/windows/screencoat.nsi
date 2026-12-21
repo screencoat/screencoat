@@ -54,7 +54,6 @@ VIAddVersionKey "LegalCopyright" "Apache-2.0"
 
 LangString DESC_Main ${LANG_ENGLISH} "Screencoat application (required)."
 LangString DESC_Desktop ${LANG_ENGLISH} "Create a desktop shortcut."
-LangString MSG_RUNNING ${LANG_ENGLISH} "Screencoat is running. Setup must close it to continue. Close it and continue?"
 
 ; `tasklist /FO CSV` prints one quoted record per match. The "no tasks" notice is a
 ; localized INFO line that never starts with a quote, so check the first character.
@@ -64,7 +63,7 @@ LangString MSG_RUNNING ${LANG_ENGLISH} "Screencoat is running. Setup must close 
   Pop $1
   StrCpy $2 $1 1
   ${If} $2 == '"'
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(MSG_RUNNING)" /SD IDOK IDOK +2
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "${IMAGE} is running. Setup must close it to continue. Close it and continue?" /SD IDOK IDOK +2
     Abort
     nsExec::Exec '"$SYSDIR\taskkill.exe" /IM ${IMAGE} /F'
     Pop $0
@@ -92,6 +91,28 @@ Section "Screencoat" SecMain
   SectionIn RO
   SetShellVarContext all
   SetRegView 64
+
+  ; Replace an installed SnapIt, the previous name of the app. This comes before
+  ; any file is copied: both apps have an uninstall.exe, and the user can pick
+  ; the old directory. Settings and history are per user; Screencoat moves them
+  ; on its first launch.
+  StrCpy $4 ""
+  StrCpy $5 ""
+  ReadRegStr $3 HKLM "Software\SnapIt" "InstallDir"
+  ${If} $3 != ""
+  ${AndIf} ${FileExists} "$3\uninstall.exe"
+    ${If} ${FileExists} "$DESKTOP\SnapIt.lnk"
+      StrCpy $4 "desktop"
+    ${EndIf}
+    ; `_?=` makes the uninstaller run in place, so ExecWait really waits. It
+    ; then cannot delete itself.
+    ExecWait '"$3\uninstall.exe" /S _?=$3' $5
+    ${If} $5 == 0
+      Delete "$3\uninstall.exe"
+      RMDir "$3"
+    ${EndIf}
+  ${EndIf}
+
   SetOutPath "$INSTDIR"
   File "/oname=Screencoat.exe" "${BIN}"
   File "/oname=Screencoat.ico" "${ICON}"
@@ -115,29 +136,14 @@ Section "Screencoat" SecMain
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKLM "${UNINSTALL_KEY}" "EstimatedSize" $0
 
-  ; Replace an installed SnapIt, the previous name of the app. Its settings and
-  ; history are per user; Screencoat moves them on its first launch.
-  ReadRegStr $3 HKLM "Software\SnapIt" "InstallDir"
-  ${If} $3 != ""
-  ${AndIf} ${FileExists} "$3\uninstall.exe"
-    StrCpy $4 0
-    ${If} ${FileExists} "$DESKTOP\SnapIt.lnk"
-      StrCpy $4 1
+  ${If} $5 == 0
+    ${If} $4 == "desktop"
+      CreateShortcut "$DESKTOP\Screencoat.lnk" "$INSTDIR\Screencoat.exe" "" "$INSTDIR\Screencoat.exe" 0
     ${EndIf}
-    ; `_?=` makes the uninstaller run in place, so ExecWait really waits. It
-    ; then cannot delete itself.
-    ExecWait '"$3\uninstall.exe" /S _?=$3' $5
-    ${If} $5 == 0
-      Delete "$3\uninstall.exe"
-      RMDir "$3"
-      ${If} $4 == 1
-        CreateShortcut "$DESKTOP\Screencoat.lnk" "$INSTDIR\Screencoat.exe" "" "$INSTDIR\Screencoat.exe" 0
-      ${EndIf}
-      ; A silent run is the in-app update of SnapIt, which then restarts the
-      ; SnapIt.exe that is gone. Explorer starts Screencoat without elevation.
-      ${If} ${Silent}
-        Exec '"$WINDIR\explorer.exe" "$INSTDIR\Screencoat.exe"'
-      ${EndIf}
+    ; A silent run is the in-app update of SnapIt, which then restarts the
+    ; SnapIt.exe that is gone. Explorer starts Screencoat without elevation.
+    ${If} ${Silent}
+      Exec '"$WINDIR\explorer.exe" "$INSTDIR\Screencoat.exe"'
     ${EndIf}
   ${EndIf}
 SectionEnd

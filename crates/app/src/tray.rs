@@ -267,11 +267,12 @@ fn with_platform_icon(builder: TrayIconBuilder, icon: Icon) -> TrayIconBuilder {
 fn tray_icon_rgba() -> (Vec<u8>, u32, u32) {
     // macOS only reads the alpha channel of a template icon; Windows draws the
     // pixels as-is, where white disappears on a light taskbar.
-    let ink: [u8; 4] = if cfg!(target_os = "macos") {
-        [255, 255, 255, 255]
+    let ink: u32 = if cfg!(target_os = "macos") {
+        0xFFFFFF
     } else {
-        [238, 155, 44, 255]
+        crate::appearance::ACCENT
     };
+    let [_, r, g, b] = ink.to_be_bytes();
     // `assets/screencoat-tray-template.svg` on the 32 px grid: a pane over the
     // outline of a screen, with a clear gap between the two.
     let screen = |x, y| rounded_coverage(x, y, [3., 5., 22., 20.], 4.5);
@@ -284,8 +285,7 @@ fn tray_icon_rgba() -> (Vec<u8>, u32, u32) {
             let (x, y) = (column as f32 + 0.5, row as f32 + 0.5);
             let outline = (screen(x, y) - inside(x, y)).max(0.) * (1. - gap(x, y));
             let alpha = pane(x, y).max(outline);
-            rgba.extend_from_slice(&ink[..3]);
-            rgba.push((alpha * 255.).round() as u8);
+            rgba.extend_from_slice(&[r, g, b, (alpha * 255.).round() as u8]);
         }
     }
     (rgba, ICON_SIZE, ICON_SIZE)

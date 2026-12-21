@@ -2288,10 +2288,16 @@ screenshot = \"Alt+Shift+Q\"
         let first_dup = watermark.next_duplicate_name("Screencoat");
         assert_eq!(first_dup, "Screencoat 2");
         let id2 = watermark.save_template(None, first_dup, WatermarkPreset::default());
-        assert_eq!(watermark.next_duplicate_name("Screencoat 2"), "Screencoat 3");
+        assert_eq!(
+            watermark.next_duplicate_name("Screencoat 2"),
+            "Screencoat 3"
+        );
         // Unsaved draft with an existing stem also increments cleanly instead of appending "2".
         watermark.delete_template(&id2);
-        assert_eq!(watermark.next_duplicate_name("Screencoat 2"), "Screencoat 3");
+        assert_eq!(
+            watermark.next_duplicate_name("Screencoat 2"),
+            "Screencoat 3"
+        );
         // Unsaved draft without an existing stem still avoids colliding with itself.
         assert_eq!(watermark.next_duplicate_name("Draft"), "Draft 2");
         // Trailing year numbers remain part of the base when no matching stem exists.

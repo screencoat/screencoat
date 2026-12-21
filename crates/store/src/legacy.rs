@@ -27,8 +27,9 @@ impl std::error::Error for LegacyRunning {}
 
 /// Move the old directories to the new place on the first launch. A directory
 /// that cannot move is used where it is, and the next launch tries again:
-/// starting empty would hide the user's history for good.
-pub(crate) fn adopt(old: AppDirs, new: AppDirs) -> Result<AppDirs> {
+/// starting empty would hide the user's history for good. The second value tells
+/// whether this call moved anything.
+pub(crate) fn adopt(old: AppDirs, new: AppDirs) -> Result<(AppDirs, bool)> {
     let pending = [
         (&old.config_dir, &new.config_dir),
         (&old.data_dir, &new.data_dir),
@@ -36,7 +37,7 @@ pub(crate) fn adopt(old: AppDirs, new: AppDirs) -> Result<AppDirs> {
     .iter()
     .any(|(old, new)| old.is_dir() && !new.exists());
     if !pending {
-        return Ok(new);
+        return Ok((new, false));
     }
     if is_locked(&old.data_dir.join(LOCK_FILE)) {
         return Err(LegacyRunning.into());
@@ -47,10 +48,12 @@ pub(crate) fn adopt(old: AppDirs, new: AppDirs) -> Result<AppDirs> {
     for name in LEFTOVERS {
         let _ = fs::remove_file(data_dir.join(name));
     }
-    Ok(AppDirs {
+    let moved = config_dir != old.config_dir || data_dir != old.data_dir;
+    let dirs = AppDirs {
         config_dir,
         data_dir,
-    })
+    };
+    Ok((dirs, moved))
 }
 
 fn is_locked(path: &Path) -> bool {
@@ -111,12 +114,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (old, new) = (dirs(root.path(), "SnapIt"), dirs(root.path(), "Screencoat"));
         fill(&old);
-        let found = adopt(old, new.clone()).unwrap();
+        let (found, moved) = adopt(old.clone(), new.clone()).unwrap();
+        assert!(moved);
         assert_eq!(found.config_dir, new.config_dir);
         assert_eq!(fs::read_to_string(found.config_file()).unwrap(), "old");
         assert!(found.history_dir().join("index.json").is_file());
         assert!(!found.data_dir.join(LOCK_FILE).exists());
         assert!(!root.path().join("SnapIt").exists());
+
+        // A SnapIt installed again later keeps its own files.
+        fill(&old);
+        let (_, moved) = adopt(old.clone(), new).unwrap();
+        assert!(!moved && old.config_file().is_file());
     }
 
     #[test]
@@ -125,7 +134,8 @@ mod tests {
         let old = AppDirs::at(root.path().join("dev.SnapIt.SnapIt"));
         let new = AppDirs::at(root.path().join("dev.Screencoat.Screencoat"));
         fill(&old);
-        let found = adopt(old, new.clone()).unwrap();
+        let (found, moved) = adopt(old, new.clone()).unwrap();
+        assert!(moved);
         assert_eq!(found.data_dir, new.data_dir);
         assert_eq!(fs::read_to_string(new.config_file()).unwrap(), "old");
         assert!(new.history_dir().is_dir());
@@ -141,7 +151,8 @@ mod tests {
         fs::create_dir_all(&new.config_dir).unwrap();
         fs::create_dir_all(&new.data_dir).unwrap();
         fs::write(new.config_file(), "new").unwrap();
-        let found = adopt(old.clone(), new).unwrap();
+        let (found, moved) = adopt(old.clone(), new).unwrap();
+        assert!(!moved);
         assert_eq!(fs::read_to_string(found.config_file()).unwrap(), "new");
         assert!(old.config_file().is_file());
     }

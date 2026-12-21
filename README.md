@@ -57,6 +57,13 @@ Download the file for your platform from [GitHub Releases](https://github.com/sc
 
 Each release also includes `SHA256SUMS.txt` with the checksums of all files and an update manifest, `latest.json`. Screencoat checks it after launch (pre-releases included) and on demand from the tray menu or the app menu. Settings → General → Updates turns the check after launch off. A manual first install on macOS still needs the Gatekeeper step described below.
 
+### Upgrading from SnapIt
+
+Releases up to 0.0.12 were called SnapIt. The first launch of Screencoat moves the settings and history of SnapIt; quit SnapIt before you open it.
+
+- **Windows**: the setup and the in-app update remove SnapIt.
+- **macOS**: delete `SnapIt.app` from Applications, then grant Screencoat the permissions described below. macOS treats it as a new app.
+
 ### macOS
 
 - Requires macOS 13 or later.

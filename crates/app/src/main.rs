@@ -144,10 +144,10 @@ fn main() {
         startup_notice(&t!("startup.legacy_running"));
         return;
     }
-    let dirs = discovered.unwrap_or_else(|err| {
+    let (dirs, took_over_legacy) = discovered.unwrap_or_else(|err| {
         // Logger may not be up yet; this line is best-effort.
         eprintln!("{err:#}; keeping data in the temp directory");
-        AppDirs::at(std::env::temp_dir().join("screencoat"))
+        (AppDirs::at(std::env::temp_dir().join("screencoat")), false)
     });
     // Persistent, correlation-tagged logging: stderr + rotating file. Must come
     // after `dirs` so the log lands in the same root as config/history.
@@ -242,6 +242,9 @@ fn main() {
         updater::init(cx);
         hotkey::init(cx, !background);
         tray::init(cx);
+        if took_over_legacy {
+            autostart::remove_legacy_entry(cx);
+        }
         autostart::sync_on_launch(cx);
         instance::poll_requests(instance::request_path(&dirs), events, cx);
         controller.update(cx, |controller, cx| match launch_request {

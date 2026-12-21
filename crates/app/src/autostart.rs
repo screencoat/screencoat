@@ -4,7 +4,6 @@
 use anyhow::{Context as _, Result, anyhow};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder, MacOSLaunchMode, WindowsEnableMode};
 use gpui_kit::{App, Global};
-use screencoat_store::AppDirs;
 
 use crate::{controller::Controller, settings::AppSettings};
 
@@ -215,18 +214,22 @@ pub fn apply(enabled: bool, cx: &mut App) {
     .detach();
 }
 
-/// Restore a missing registration when the setting is on, and drop the one of
-/// SnapIt, which would start an app that is no longer there.
+/// Drop the login entry of SnapIt, which would start an app that is no longer
+/// there. Call it only on the launch that takes over the SnapIt data: a later
+/// entry belongs to a SnapIt that the user installed on purpose.
+pub fn remove_legacy_entry(cx: &App) {
+    cx.background_executor()
+        .spawn(async {
+            match launcher(LEGACY_NAME).and_then(|old| Ok(old.disable()?)) {
+                Ok(()) => log::info!("removed the SnapIt login entry"),
+                Err(err) => log::warn!("cannot remove the SnapIt login entry: {err:#}"),
+            }
+        })
+        .detach();
+}
+
+/// Restore a missing registration when the setting is on.
 pub fn sync_on_launch(cx: &mut App) {
-    if !AppDirs::is_isolated() {
-        cx.background_executor()
-            .spawn(async {
-                if let Err(err) = launcher(LEGACY_NAME).and_then(|old| Ok(old.disable()?)) {
-                    log::warn!("cannot remove the SnapIt login entry: {err:#}");
-                }
-            })
-            .detach();
-    }
     if AppSettings::get(cx).general.launch_at_login {
         apply(true, cx);
     }

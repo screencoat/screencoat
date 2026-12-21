@@ -24,9 +24,9 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 use anyhow::Context as _;
 use anyhow::Result;
-use gpui_kit::{App, Global};
 #[cfg(target_os = "macos")]
 use gpui_kit::PathPromptOptions;
+use gpui_kit::{App, Global};
 use rust_i18n::t;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -1416,7 +1416,8 @@ fn work_dir_pid(path: &Path) -> Option<u32> {
     let _nonce = parts.next()?.parse::<u64>().ok()?;
     let pid = parts.next()?.parse::<u32>().ok()?;
     let prefix = parts.next()?;
-    (prefix.starts_with("screencoat-update-") && prefix.len() > "screencoat-update-".len()).then_some(pid)
+    (prefix.starts_with("screencoat-update-") && prefix.len() > "screencoat-update-".len())
+        .then_some(pid)
 }
 
 #[cfg(unix)]
@@ -2605,7 +2606,10 @@ mod tests {
         ));
         fs::create_dir_all(&base).unwrap();
         let ours = create_work_dir_in(&base, "1.0.0", std::process::id(), 100).unwrap();
-        let live = base.join(format!("screencoat-update-1.0.0-{}-101", std::process::id()));
+        let live = base.join(format!(
+            "screencoat-update-1.0.0-{}-101",
+            std::process::id()
+        ));
         let dead = base.join(format!("screencoat-update-1.0.0-{}-102", u32::MAX));
         for dir in [&live, &dead] {
             fs::create_dir(dir).unwrap();
@@ -2684,8 +2688,10 @@ mod tests {
             server_release.wait();
             let _ = stream.write_all(&[0; 1021]);
         });
-        let dir =
-            std::env::temp_dir().join(format!("screencoat-updater-cancel-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "screencoat-updater-cancel-test-{}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let staging = dir.join("update.dmg");
         let asset = Asset {
@@ -2766,7 +2772,8 @@ mod tests {
             with_suffix(Path::new("/a/b.exe"), ".old"),
             PathBuf::from("/a/b.exe.old")
         );
-        let dir = std::env::temp_dir().join(format!("screencoat-updater-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("screencoat-updater-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let (exe, new) = (dir.join("app"), dir.join("new-app"));

@@ -97,7 +97,8 @@ impl Controller {
         let (output, dest) = recording_paths(cx, format);
         // Keep the per-display gate used by still capture; this runs on the main
         // thread because macOS HDR capability comes from NSScreen.
-        let hdr_requested = recording.hdr && screencoat_capture::hdr_candidates().contains(&monitor_id);
+        let hdr_requested =
+            recording.hdr && screencoat_capture::hdr_candidates().contains(&monitor_id);
         let options = RecordOptions::default()
             .with_fps(fps)
             .with_max_duration(Duration::from_secs(recording.max_duration_secs.into()))

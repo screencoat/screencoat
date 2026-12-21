@@ -1,6 +1,6 @@
 # Screencoat — notes for coding agents
 
-The repository is `screencoat/screencoat`. The app was called SnapIt until December 2026. `crates/store/src/legacy.rs` moves the old data directories on the first launch, `autostart.rs` drops the old login entry, and the Windows setup removes an installed SnapIt. Release builds check this repository for updates (`SCREENCOAT_UPDATE_REPO` from the release workflow, otherwise `repository` in `Cargo.toml`).
+The repository is `screencoat/screencoat`. The app was called SnapIt until December 2026. `crates/store/src/legacy.rs` moves the old data directories on the first launch, and only that launch drops the old login entry (`autostart::remove_legacy_entry`). The Windows setup removes an installed SnapIt before it copies any file, because the user can pick the same directory. Release builds check this repository for updates (`SCREENCOAT_UPDATE_REPO` from the release workflow, otherwise `repository` in `Cargo.toml`).
 
 Screenshot app for macOS and Windows. UI is [gpui-kit](https://github.com/longbridge/gpui-kit) on Zed GPUI. Capture freezes every monitor, opens one borderless overlay per display, then copy / save / OCR / GIF / APNG / MP4 / pin.
 
