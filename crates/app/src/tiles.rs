@@ -2,7 +2,7 @@
 use crate::session;
 use anyhow::{Context as _, Result, ensure};
 use gpui_kit::{AsyncApp, Context, RenderImage, Task, WeakEntity};
-use snapit_capture::ImageSource;
+use screencoat_capture::ImageSource;
 use std::{collections::HashMap, ops::Range, sync::Arc, time::Instant};
 
 pub(crate) const TILE_OVERSCAN: usize = 1;

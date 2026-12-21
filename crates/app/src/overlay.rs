@@ -32,13 +32,13 @@ use crate::session::{
 };
 use crate::settings::AppSettings;
 use gpui_kit::assets::IconName as LucideIcon;
-use snapit_capture::RgbaImage;
-use snapit_recorder::RecordFormat;
-use snapit_store::{WatermarkPreset, WatermarkTarget};
+use screencoat_capture::RgbaImage;
+use screencoat_recorder::RecordFormat;
+use screencoat_store::{WatermarkPreset, WatermarkTarget};
 
-const CONTEXT: &str = "SnapItOverlay";
+const CONTEXT: &str = "ScreencoatOverlay";
 
-// Window plumbing shared by every SnapIt window lives in `native_window`; the
+// Window plumbing shared by every Screencoat window lives in `native_window`; the
 // overlay re-exports the helpers its callers have always used from here.
 pub(crate) use crate::native_window::after_presented_frame;
 #[cfg(target_os = "macos")]
@@ -56,7 +56,7 @@ const MAGNIFIER_GAP: f32 = 14.0;
 const TOAST_DURATION: Duration = Duration::from_millis(1400);
 
 actions!(
-    snapit_overlay,
+    screencoat_overlay,
     [
         Cancel,
         ConfirmSelection,

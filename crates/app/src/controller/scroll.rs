@@ -507,7 +507,7 @@ impl Controller {
         &mut self,
         (monitor_id, region, display_id, display_bounds, selection): (
             u32,
-            snapit_capture::Region,
+            screencoat_capture::Region,
             Option<gpui_kit::DisplayId>,
             Bounds<Pixels>,
             Bounds<Pixels>,
@@ -597,7 +597,7 @@ impl Controller {
     fn spawn_scroll(
         &mut self,
         scroll_id: OperationToken,
-        (monitor_id, region): (u32, snapit_capture::Region),
+        (monitor_id, region): (u32, screencoat_capture::Region),
         options: ScrollOptions,
         start: ScrollStart,
         cx: &mut Context<Self>,
@@ -1077,7 +1077,7 @@ impl Controller {
 
         cx.spawn(async move |this, cx| {
             let handle = std::thread::Builder::new()
-                .name("snapit-scroll-finish".into())
+                .name("screencoat-scroll-finish".into())
                 .spawn(move || {
                     session.finish().map(|result| {
                         result.map(|(image, content_shift)| {

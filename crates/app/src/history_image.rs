@@ -1,6 +1,6 @@
 //! Preserve original HDR bytes for pins and stream SDR history files to disk.
 use anyhow::Result;
-use snapit_capture::{DiskImage, ImageSource, RgbaImage};
+use screencoat_capture::{DiskImage, ImageSource, RgbaImage};
 use std::{path::Path, sync::Arc};
 
 pub(crate) enum HistoryImage {
@@ -15,9 +15,9 @@ impl HistoryImage {
     pub(crate) fn load(path: &Path, hdr_hint: bool) -> Result<Self> {
         // Older history entries can lack the HDR flag. Verify metadata before
         // allocating an entire file, even for an explicitly false flag.
-        if hdr_hint || snapit_capture::is_hdr_png(path)? {
+        if hdr_hint || screencoat_capture::is_hdr_png(path)? {
             let png = std::fs::read(path)?;
-            if let Some(preview) = snapit_capture::decode_hdr_png_preview(&png)? {
+            if let Some(preview) = screencoat_capture::decode_hdr_png_preview(&png)? {
                 log::info!(
                     "history: HDR PNG -> SDR preview {}x{}",
                     preview.width(),

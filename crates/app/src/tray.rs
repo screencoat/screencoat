@@ -2,8 +2,8 @@
 
 use anyhow::{Context as _, Result};
 use gpui_kit::{App, Global};
-use snapit_recorder::RecordFormat;
-use snapit_store::Hotkeys;
+use screencoat_recorder::RecordFormat;
+use screencoat_store::Hotkeys;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -246,10 +246,10 @@ fn attach(hotkeys: &Hotkeys) -> Result<BuiltTray> {
     let (rgba, width, height) = tray_icon_rgba();
     let icon = Icon::from_rgba(rgba, width, height).context("invalid tray icon")?;
     let builder = TrayIconBuilder::new()
-        .with_tooltip("SnapIt")
+        .with_tooltip("Screencoat")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(true)
-        .with_autosave_name("dev.snapit.tray");
+        .with_autosave_name("dev.screencoat.tray");
     let icon = with_platform_icon(builder, icon)
         .build()
         .context("failed to create tray icon")?;
@@ -272,29 +272,32 @@ fn tray_icon_rgba() -> (Vec<u8>, u32, u32) {
     } else {
         [238, 155, 44, 255]
     };
-    let mut rgba = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
-    let paint = |rgba: &mut [u8], x: u32, y: u32, w: u32, h: u32| {
-        for yy in y..(y + h).min(ICON_SIZE) {
-            for xx in x..(x + w).min(ICON_SIZE) {
-                let i = ((yy * ICON_SIZE + xx) * 4) as usize;
-                rgba[i..i + 4].copy_from_slice(&ink);
-            }
+    // `assets/screencoat-tray-template.svg` on the 32 px grid: a pane over the
+    // outline of a screen, with a clear gap between the two.
+    let screen = |x, y| rounded_coverage(x, y, [3., 5., 22., 20.], 4.5);
+    let inside = |x, y| rounded_coverage(x, y, [6., 8., 19., 17.], 1.5);
+    let gap = |x, y| rounded_coverage(x, y, [10., 10., 31., 29.], 5.5);
+    let pane = |x, y| rounded_coverage(x, y, [12., 12., 29., 27.], 3.5);
+    let mut rgba = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
+    for row in 0..ICON_SIZE {
+        for column in 0..ICON_SIZE {
+            let (x, y) = (column as f32 + 0.5, row as f32 + 0.5);
+            let outline = (screen(x, y) - inside(x, y)).max(0.) * (1. - gap(x, y));
+            let alpha = pane(x, y).max(outline);
+            rgba.extend_from_slice(&ink[..3]);
+            rgba.push((alpha * 255.).round() as u8);
         }
-    };
-    const T: u32 = 4;
-    const ARM: u32 = 10;
-    const INSET: u32 = 3;
-    let far = ICON_SIZE - INSET - T;
-    let far_arm = ICON_SIZE - INSET - ARM;
-    paint(&mut rgba, INSET, INSET, ARM, T);
-    paint(&mut rgba, INSET, INSET, T, ARM);
-    paint(&mut rgba, far_arm, INSET, ARM, T);
-    paint(&mut rgba, far, INSET, T, ARM);
-    paint(&mut rgba, INSET, far, ARM, T);
-    paint(&mut rgba, INSET, far_arm, T, ARM);
-    paint(&mut rgba, far_arm, far, ARM, T);
-    paint(&mut rgba, far, far_arm, T, ARM);
+    }
     (rgba, ICON_SIZE, ICON_SIZE)
+}
+
+/// How much of the pixel at (`x`, `y`) a rounded rectangle covers, from its
+/// signed distance.
+fn rounded_coverage(x: f32, y: f32, [left, top, right, bottom]: [f32; 4], radius: f32) -> f32 {
+    let dx = (left + radius - x).max(x - right + radius);
+    let dy = (top + radius - y).max(y - bottom + radius);
+    let outside = dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.);
+    (0.5 - (outside - radius)).clamp(0., 1.)
 }
 
 #[cfg(test)]
@@ -306,7 +309,11 @@ mod tests {
         let (rgba, width, height) = tray_icon_rgba();
         assert_eq!(width, height);
         assert_eq!(rgba.len(), (width * height * 4) as usize);
-        assert!(rgba.chunks(4).any(|px| px[3] > 0));
+        let alpha = |x: u32, y: u32| rgba[((y * width + x) * 4 + 3) as usize];
+        assert_eq!(alpha(20, 20), 255, "pane");
+        assert_eq!(alpha(10, 6), 255, "screen outline");
+        assert_eq!(alpha(8, 12), 0, "inside of the screen");
+        assert_eq!(alpha(0, 0), 0, "corner");
         assert!(Icon::from_rgba(rgba, width, height).is_ok());
     }
 

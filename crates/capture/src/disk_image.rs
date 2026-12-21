@@ -35,7 +35,7 @@ impl DiskImage {
             .unwrap_or_default()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "snapit-long-{}-{nonce}-{seq}.rgba",
+            "screencoat-long-{}-{nonce}-{seq}.rgba",
             std::process::id()
         ));
         let file = OpenOptions::new()
@@ -423,7 +423,7 @@ fn cleanup_stale_in(dir: &Path, max_age: Duration) {
         if !path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("snapit-long-") && name.ends_with(".rgba"))
+            .is_some_and(|name| name.starts_with("screencoat-long-") && name.ends_with(".rgba"))
             || !entry.file_type().is_ok_and(|kind| kind.is_file())
         {
             continue;
@@ -624,8 +624,8 @@ mod tests {
         use std::fs::FileTimes;
 
         let dir = tempfile::tempdir().unwrap();
-        let stale = dir.path().join("snapit-long-1-1.rgba");
-        let recent = dir.path().join("snapit-long-2-2.rgba");
+        let stale = dir.path().join("screencoat-long-1-1.rgba");
+        let recent = dir.path().join("screencoat-long-2-2.rgba");
         let unmanaged = dir.path().join("other.rgba");
         std::fs::write(&stale, b"stale").unwrap();
         std::fs::write(&recent, b"recent").unwrap();

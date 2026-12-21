@@ -7,7 +7,7 @@ use gpui_kit::{
     ActivationPolicy, AnyWindowHandle, App, Entity, Hsla, Render, Styled as _, Subscription,
     Window, WindowAppearance, WindowBackgroundAppearance, WindowOptions,
 };
-use snapit_store::ThemePreference;
+use screencoat_store::ThemePreference;
 
 use crate::settings::AppSettings;
 
@@ -111,7 +111,7 @@ pub fn clear_root_background(window: &mut Window, cx: &mut App) {
 }
 
 /// GPUI colours a Windows title bar from the system theme only, so a light
-/// SnapIt on a dark Windows kept a dark one. macOS follows
+/// Screencoat on a dark Windows kept a dark one. macOS follows
 /// `set_window_appearance`.
 fn sync_title_bar(window: &Window, cx: &App) {
     #[cfg(target_os = "windows")]

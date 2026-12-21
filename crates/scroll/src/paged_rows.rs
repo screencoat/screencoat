@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, sync::Arc};
 
 use anyhow::{Context as _, Result, ensure};
-use snapit_capture::DiskImage;
+use screencoat_capture::DiskImage;
 
 const SEGMENT_ROWS: u32 = 512;
 const HOT_MEMORY_BYTES: usize = 32 * 1024 * 1024;
@@ -472,7 +472,7 @@ impl PagedRows {
         Ok(())
     }
 
-    pub fn assemble(&mut self) -> Result<Option<snapit_capture::DiskImage>> {
+    pub fn assemble(&mut self) -> Result<Option<screencoat_capture::DiskImage>> {
         if self.is_empty() {
             return Ok(None);
         }

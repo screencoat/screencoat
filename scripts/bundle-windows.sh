@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Stage dist/windows/SnapIt/SnapIt.exe and build the all-users NSIS installer
-# dist/SnapIt-<version>-windows-<arch>-setup.exe.
+# Stage dist/windows/Screencoat/Screencoat.exe and build the all-users NSIS installer
+# dist/Screencoat-<version>-windows-<arch>-setup.exe.
 # Does not change application behavior or install cross compilers.
 set -euo pipefail
 
@@ -8,16 +8,16 @@ usage() {
   cat <<'EOF'
 Usage: scripts/bundle-windows.sh [--bin PATH] [--out DIR] [--setup-out DIR] [--release] [--target TRIPLE] [--version]
 
-  --bin PATH      Use this Windows snapit.exe instead of building.
-  --out DIR       Staging directory for SnapIt/ (default: dist/windows).
+  --bin PATH      Use this Windows screencoat.exe instead of building.
+  --out DIR       Staging directory for Screencoat/ (default: dist/windows).
   --setup-out DIR Directory for the setup executable (default: dist).
   --release       Build release (default).
   --debug         Use/build the debug profile instead.
   --target TRIPLE Host triple on Windows; x86_64-pc-windows-msvc elsewhere.
   --version       Print the workspace package version from cargo metadata.
 
-Setup: dist/SnapIt-<version>-windows-x86_64-setup.exe or ...-windows-aarch64-setup.exe.
-Installs to %ProgramFiles%\SnapIt for all users. Needs makensis (NSIS);
+Setup: dist/Screencoat-<version>-windows-x86_64-setup.exe or ...-windows-aarch64-setup.exe.
+Installs to %ProgramFiles%\Screencoat for all users. Needs makensis (NSIS);
 set MAKENSIS or put it on PATH. Without NSIS the script stages the exe and
 prints a skip message.
 Cross-compiling from a non-Windows host requires that Rust target and a
@@ -85,12 +85,12 @@ workspace_version() {
   cargo metadata --format-version 1 --no-deps | python3 -c '
 import json, re, sys
 metadata = json.load(sys.stdin)
-packages = [p for p in metadata["packages"] if p["name"] == "snapit"]
+packages = [p for p in metadata["packages"] if p["name"] == "screencoat"]
 if len(packages) != 1:
-    raise SystemExit("cargo metadata did not return exactly one snapit package")
+    raise SystemExit("cargo metadata did not return exactly one screencoat package")
 version = packages[0]["version"]
 if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
-    raise SystemExit(f"invalid snapit package version: {version!r}")
+    raise SystemExit(f"invalid screencoat package version: {version!r}")
 print(version)
 '
 }
@@ -225,9 +225,9 @@ default_bin_path() {
   local target_dir
   target_dir="$(cargo_target_dir)"
   if is_host_target; then
-    echo "$target_dir/$(profile_dir)/snapit.exe"
+    echo "$target_dir/$(profile_dir)/screencoat.exe"
   else
-    echo "$target_dir/$TARGET/$(profile_dir)/snapit.exe"
+    echo "$target_dir/$TARGET/$(profile_dir)/screencoat.exe"
   fi
 }
 
@@ -279,7 +279,7 @@ native_path() {
   # -a is required because cygpath -w keeps a relative path relative, and NSIS
   # resolves File/OutFile paths against the .nsi's directory (scripts/windows),
   # not the caller's cwd. With --out dist/windows that staged exe was looked up
-  # at scripts/windows/dist/windows/SnapIt/SnapIt.exe and the build failed.
+  # at scripts/windows/dist/windows/Screencoat/Screencoat.exe and the build failed.
   if command -v cygpath >/dev/null 2>&1; then
     cygpath -aw "$1"
   else
@@ -318,9 +318,9 @@ if [[ -z "$BIN" ]]; then
       extra+=(--release)
     fi
     if command -v cargo-xwin >/dev/null 2>&1 && ! is_windows_host; then
-      cargo xwin build --locked -p snapit "${extra[@]}"
+      cargo xwin build --locked -p screencoat "${extra[@]}"
     else
-      cargo build --locked -p snapit "${extra[@]}"
+      cargo build --locked -p screencoat "${extra[@]}"
     fi
     BIN="$(default_bin_path)"
   else
@@ -341,9 +341,9 @@ BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
 KEY="$(windows_key)"
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
-STAGE="$OUT_DIR/SnapIt"
-STAGE_WORK="$(mktemp -d "$OUT_DIR/.SnapIt-stage.XXXXXX")"
-TEMP_STAGE="$STAGE_WORK/SnapIt"
+STAGE="$OUT_DIR/Screencoat"
+STAGE_WORK="$(mktemp -d "$OUT_DIR/.Screencoat-stage.XXXXXX")"
+TEMP_STAGE="$STAGE_WORK/Screencoat"
 PREVIOUS_STAGE=""
 SETUP_WORK=""
 
@@ -367,12 +367,12 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$TEMP_STAGE"
-cp "$BIN" "$TEMP_STAGE/SnapIt.exe"
+cp "$BIN" "$TEMP_STAGE/Screencoat.exe"
 
 # Publish the staged tree only after the copy succeeds, retaining the old tree
 # until the rename so a failed copy cannot destroy a previous bundle.
 if [[ -e "$STAGE" || -L "$STAGE" ]]; then
-  PREVIOUS_STAGE="$STAGE_WORK/SnapIt.previous"
+  PREVIOUS_STAGE="$STAGE_WORK/Screencoat.previous"
   mv "$STAGE" "$PREVIOUS_STAGE"
 fi
 if mv "$TEMP_STAGE" "$STAGE"; then
@@ -383,7 +383,7 @@ else
   fi
   exit 1
 fi
-echo "bundled $STAGE/SnapIt.exe"
+echo "bundled $STAGE/Screencoat.exe"
 
 MAKENSIS_BIN="$(find_makensis || true)"
 if [[ -z "$MAKENSIS_BIN" ]]; then
@@ -394,8 +394,8 @@ fi
 
 mkdir -p "$SETUP_OUT"
 SETUP_OUT="$(cd "$SETUP_OUT" && pwd)"
-SETUP="$SETUP_OUT/SnapIt-${VERSION}-${KEY}-setup.exe"
-SETUP_WORK="$(mktemp -d "$SETUP_OUT/.SnapIt-nsis.XXXXXX")"
+SETUP="$SETUP_OUT/Screencoat-${VERSION}-${KEY}-setup.exe"
+SETUP_WORK="$(mktemp -d "$SETUP_OUT/.Screencoat-nsis.XXXXXX")"
 TEMP_SETUP="$SETUP_WORK/$(basename "$SETUP")"
 if is_windows_host; then
   export MSYS_NO_PATHCONV=1
@@ -403,10 +403,10 @@ fi
 "$MAKENSIS_BIN" "$(makensis_flag V2)" \
   "$(makensis_flag "DVERSION=$VERSION")" \
   "$(makensis_flag "DVERSIONQUAD=$(version_quad "$VERSION")")" \
-  "$(makensis_flag "DBIN=$(native_path "$STAGE/SnapIt.exe")")" \
-  "$(makensis_flag "DICON=$(native_path "$ROOT/assets/snapit.ico")")" \
+  "$(makensis_flag "DBIN=$(native_path "$STAGE/Screencoat.exe")")" \
+  "$(makensis_flag "DICON=$(native_path "$ROOT/assets/screencoat.ico")")" \
   "$(makensis_flag "DOUT=$(native_path "$TEMP_SETUP")")" \
-  "$(native_path "$ROOT/scripts/windows/snapit.nsi")"
+  "$(native_path "$ROOT/scripts/windows/screencoat.nsi")"
 
 if [[ ! -s "$TEMP_SETUP" ]]; then
   echo "NSIS did not produce a non-empty installer: $TEMP_SETUP" >&2

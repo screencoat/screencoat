@@ -952,7 +952,7 @@ mod tests {
         let history_dir = root.path().join("history");
         let source_dir = root.path().join("save");
         std::fs::create_dir_all(&source_dir).unwrap();
-        let source = source_dir.join("SnapIt 2026-11-24 10.30.00.123-42-1.mp4");
+        let source = source_dir.join("Screencoat 2026-11-24 10.30.00.123-42-1.mp4");
         std::fs::write(&source, b"recorded video").unwrap();
         let history = History::open(&history_dir).unwrap();
 

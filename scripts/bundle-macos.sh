@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Assemble an ad-hoc signed SnapIt.app so Screen Recording and notifications
-# attach to the bundle (dev.SnapIt.SnapIt) instead of Terminal / Cursor / `snapit`.
-# Does not change `cargo run -p snapit`.
+# Assemble an ad-hoc signed Screencoat.app so Screen Recording and notifications
+# attach to the bundle (dev.Screencoat.Screencoat) instead of Terminal / Cursor / `screencoat`.
+# Does not change `cargo run -p screencoat`.
 #
 # Usage: scripts/bundle-macos.sh [--bin PATH] [--out DIR] [--release] [--target TRIPLE] [--version]
 #   --target  Rust target triple, e.g. aarch64-apple-darwin or x86_64-apple-darwin
@@ -14,10 +14,10 @@ usage() {
   cat <<'EOF'
 Usage: scripts/bundle-macos.sh [--bin PATH] [--out DIR] [--release] [--target TRIPLE] [--version]
 
-  --bin PATH      Use this snapit binary (default: target/debug/snapit if present,
-                  else target/release/snapit, else cargo build -p snapit).
-  --out DIR       Directory that will contain SnapIt.app (default: target/macos).
-  --release       Prefer/build target/release/snapit instead of debug.
+  --bin PATH      Use this screencoat binary (default: target/debug/screencoat if present,
+                  else target/release/screencoat, else cargo build -p screencoat).
+  --out DIR       Directory that will contain Screencoat.app (default: target/macos).
+  --release       Prefer/build target/release/screencoat instead of debug.
   --target TRIPLE Rust target, e.g. aarch64-apple-darwin or x86_64-apple-darwin.
                   Builds `cargo build --release --locked --target` (CI).
   --version       Print the workspace package version from cargo metadata.
@@ -86,34 +86,32 @@ resolve_bin() {
   local target_dir
   target_dir="$(cargo_target_dir)"
   if [[ -n "$TARGET" ]]; then
-    cargo build --release --locked --target "$TARGET" -p snapit
-    BIN="$target_dir/$TARGET/release/snapit"
+    cargo build --release --locked --target "$TARGET" -p screencoat
+    BIN="$target_dir/$TARGET/release/screencoat"
     return
   fi
   if [[ "$BUILD_RELEASE" -eq 1 ]]; then
-    if [[ ! -x "$target_dir/release/snapit" ]]; then
-      cargo build -p snapit --release --locked
+    if [[ ! -x "$target_dir/release/screencoat" ]]; then
+      cargo build -p screencoat --release --locked
     fi
-    BIN="$target_dir/release/snapit"
+    BIN="$target_dir/release/screencoat"
     return
   fi
-  if [[ -x "$target_dir/debug/snapit" ]]; then
-    BIN="$target_dir/debug/snapit"
-  elif [[ -x "$target_dir/release/snapit" ]]; then
-    BIN="$target_dir/release/snapit"
+  if [[ -x "$target_dir/debug/screencoat" ]]; then
+    BIN="$target_dir/debug/screencoat"
+  elif [[ -x "$target_dir/release/screencoat" ]]; then
+    BIN="$target_dir/release/screencoat"
   else
-    cargo build -p snapit --locked
-    BIN="$target_dir/debug/snapit"
+    cargo build -p screencoat --locked
+    BIN="$target_dir/debug/screencoat"
   fi
 }
 
 ensure_icon() {
   local icns="$ROOT/assets/AppIcon.icns"
   if [[ ! -f "$icns" ]]; then
-    icns="$ROOT/macos/AppIcon.icns"
-  fi
-  if [[ ! -f "$icns" ]]; then
-    python3 "$ROOT/scripts/generate-macos-icon.py" "$icns" >/dev/null
+    echo "error: missing $icns" >&2
+    return 1
   fi
   echo "$icns"
 }
@@ -122,12 +120,12 @@ workspace_version() {
   cargo metadata --format-version 1 --no-deps | python3 -c '
 import json, re, sys
 metadata = json.load(sys.stdin)
-packages = [p for p in metadata["packages"] if p["name"] == "snapit"]
+packages = [p for p in metadata["packages"] if p["name"] == "screencoat"]
 if len(packages) != 1:
-    raise SystemExit("cargo metadata did not return exactly one snapit package")
+    raise SystemExit("cargo metadata did not return exactly one screencoat package")
 version = packages[0]["version"]
 if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
-    raise SystemExit(f"invalid snapit package version: {version!r}")
+    raise SystemExit(f"invalid screencoat package version: {version!r}")
 print(version)
 '
 }
@@ -144,9 +142,9 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 resolve_bin
 BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
 ICON="$(ensure_icon)"
-APP="$OUT_DIR/SnapIt.app"
-WORK="$(mktemp -d "$OUT_DIR/.SnapIt-build.XXXXXX")"
-TEMP_APP="$WORK/SnapIt.app"
+APP="$OUT_DIR/Screencoat.app"
+WORK="$(mktemp -d "$OUT_DIR/.Screencoat-build.XXXXXX")"
+TEMP_APP="$WORK/Screencoat.app"
 PREVIOUS_APP=""
 CONTENTS="$TEMP_APP/Contents"
 
@@ -173,8 +171,8 @@ if [[ -x /usr/libexec/PlistBuddy ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$CONTENTS/Info.plist"
 fi
 printf 'APPL????' > "$CONTENTS/PkgInfo"
-cp "$BIN" "$CONTENTS/MacOS/SnapIt"
-chmod +x "$CONTENTS/MacOS/SnapIt"
+cp "$BIN" "$CONTENTS/MacOS/Screencoat"
+chmod +x "$CONTENTS/MacOS/Screencoat"
 cp "$ICON" "$CONTENTS/Resources/AppIcon.icns"
 
 codesign --sign - --force --deep "$TEMP_APP"
@@ -182,7 +180,7 @@ codesign --sign - --force --deep "$TEMP_APP"
 # Keep the previous bundle until the newly signed one is ready. If the final
 # rename fails, the EXIT trap puts the previous bundle back.
 if [[ -e "$APP" || -L "$APP" ]]; then
-  PREVIOUS_APP="$WORK/SnapIt.previous.app"
+  PREVIOUS_APP="$WORK/Screencoat.previous.app"
   mv "$APP" "$PREVIOUS_APP"
 fi
 mv "$TEMP_APP" "$APP"
@@ -190,5 +188,5 @@ PREVIOUS_APP=""
 
 echo "bundled $APP"
 echo "binary  $BIN"
-echo "id      dev.SnapIt.SnapIt"
+echo "id      dev.Screencoat.Screencoat"
 echo "sign    ad-hoc (codesign --sign - --force --deep)"

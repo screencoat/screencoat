@@ -94,7 +94,7 @@ pub(super) fn history_dib(bytes: &[u8]) -> Result<Vec<u8>> {
         u64::from(w) * u64::from(h) <= 32 * 1024 * 1024,
         "history bitmap exceeds preview budget"
     );
-    let image = match snapit_capture::decode_hdr_png_preview(bytes)? {
+    let image = match screencoat_capture::decode_hdr_png_preview(bytes)? {
         Some(image) => image,
         None => image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8(),
     };
@@ -326,7 +326,7 @@ mod tests {
             let pixels = image::RgbaImage::from_fn(width, 3, |x, y| {
                 image::Rgba([x as u8, y as u8, 77, 255])
             });
-            let png = snapit_capture::encode_png(&pixels).unwrap();
+            let png = screencoat_capture::encode_png(&pixels).unwrap();
             let data = history_dib(&png).unwrap();
             assert_eq!(data, dib(&pixels).unwrap());
             assert_eq!(
@@ -344,7 +344,7 @@ mod tests {
             Ole::CF_BITMAP,
         };
         let pixels = image::RgbaImage::from_pixel(5, 3, image::Rgba([1, 2, 3, 255]));
-        let png = snapit_capture::encode_png(&pixels).unwrap();
+        let png = screencoat_capture::encode_png(&pixels).unwrap();
         let data = history_dib(&png).unwrap();
         write_screenshot(&png, Some(&data), None).unwrap();
         // Reopen after the temporary owner window has gone away.

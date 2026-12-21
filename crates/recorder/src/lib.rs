@@ -41,8 +41,8 @@ use anyhow::{Context as _, Result, anyhow};
 use color_quant::NeuQuant;
 use gif::Repeat;
 #[cfg(target_os = "windows")]
-use snapit_capture::RegionCapturer;
-use snapit_capture::{
+use screencoat_capture::RegionCapturer;
+use screencoat_capture::{
     DynamicRange, HdrImage, LiveFrame, LiveFrameData, LiveFrameWait, LiveRecorder, OutputSize,
     PixelRect, RasterLayer, Region, RgbaImage, WatermarkSpec,
 };
@@ -528,7 +528,7 @@ impl Recorder {
         // capture was used here only for this check; on macOS TCC answers the
         // same question instantly, and the fall-back capture is now deferred
         // to the rare path where the recorder never receives a frame.
-        if !snapit_capture::screen_recording_granted() {
+        if !screencoat_capture::screen_recording_granted() {
             return Err(anyhow!("screen recording permission is not granted"));
         }
 
@@ -554,7 +554,7 @@ impl Recorder {
                 kept_windows: kept_windows.clone(),
             };
             thread::Builder::new()
-                .name("snapit-capture".into())
+                .name("screencoat-capture".into())
                 .spawn(move || {
                     // Windows monitor handles are raw `HMONITOR` pointers and are
                     // not `Send`, so the recorder is built on the thread that uses it.
@@ -727,7 +727,7 @@ impl Drop for Recorder {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(capture_thread) = self.capture_thread.take()
             && let Err(err) = thread::Builder::new()
-                .name("snapit-capture-cleanup".into())
+                .name("screencoat-capture-cleanup".into())
                 .spawn(move || {
                     let _ = capture_thread.join();
                 })
@@ -946,9 +946,9 @@ impl AnimationSink {
                     .create_new(true)
                     .open(output)
                     .with_context(|| format!("failed to create {}", output.display()))?,
-                "snapit-gif-writer",
+                "screencoat-gif-writer",
             ),
-            RecordFormat::Apng => (apng::create(output)?, "snapit-apng-writer"),
+            RecordFormat::Apng => (apng::create(output)?, "screencoat-apng-writer"),
             RecordFormat::Mp4 => unreachable!("MP4 uses the video sink"),
         };
         let max_width = options.max_width;
@@ -2195,7 +2195,7 @@ fn capture_loop(
 mod tests {
 
     use super::*;
-    use snapit_capture::RasterTile;
+    use screencoat_capture::RasterTile;
     use std::sync::mpsc;
 
     fn train(frame: &RgbaImage, quality: u8) -> PaletteMap {
@@ -2508,7 +2508,7 @@ mod tests {
         let capture_stop = stop.clone();
         let (exited_tx, exited_rx) = mpsc::channel();
         let capture_thread = thread::Builder::new()
-            .name("snapit-test-capture".into())
+            .name("screencoat-test-capture".into())
             .spawn(move || {
                 while !capture_stop.load(Ordering::Relaxed) {
                     thread::sleep(Duration::from_millis(1));
@@ -2790,7 +2790,7 @@ mod tests {
     }
 
     /// The sink must flush through its writer thread; hanging here is the same
-    /// class of freeze users hit when SnapIt awaits `Recorder::stop`.
+    /// class of freeze users hit when Screencoat awaits `Recorder::stop`.
     #[test]
     fn encode_finishes_without_blocking_forever() {
         let dir = tempfile::tempdir().unwrap();
@@ -2846,7 +2846,7 @@ mod tests {
             .unwrap();
         let (sender, receiver) = sync_channel(24);
         let writer = thread::Builder::new()
-            .name("snapit-test-gif-writer".into())
+            .name("screencoat-test-gif-writer".into())
             .spawn(move || encode_gif(receiver, file, quality, max_width, false, None, (0, 0)))
             .unwrap();
         for i in 0..24u64 {
@@ -2964,7 +2964,7 @@ mod tests {
             u32::MAX,
             Region::new(0., 0., 1., 1.),
             RecordOptions::default(),
-            std::env::temp_dir().join("snapit-cancelled-start.gif"),
+            std::env::temp_dir().join("screencoat-cancelled-start.gif"),
             start,
         );
         let error = result.err().expect("a cancelled start fails");
@@ -3007,7 +3007,7 @@ mod tests {
             .with_max_duration(Duration::from_millis(400))
             .with_max_width(Some(160));
         let Some(recorder) = (|| {
-            let monitor = snapit_capture::monitors()
+            let monitor = screencoat_capture::monitors()
                 .ok()?
                 .into_iter()
                 .find(|m| m.is_primary)?;
@@ -3102,12 +3102,12 @@ mod tests {
             .unwrap()
         };
 
-        let monitor = snapit_capture::monitors()
+        let monitor = screencoat_capture::monitors()
             .unwrap()
             .into_iter()
             .find(|monitor| monitor.is_primary)
             .unwrap();
-        let red = open(w!("snapit-test-red"), 0x0000ff);
+        let red = open(w!("screencoat-test-red"), 0x0000ff);
         pump(Duration::from_millis(300));
         let dir = tempfile::tempdir().unwrap();
         let recorder = Recorder::start(
@@ -3120,7 +3120,7 @@ mod tests {
         pump(Duration::from_millis(300));
         let paused_at = recorder.elapsed();
         recorder.set_paused(true);
-        let blue = open(w!("snapit-test-blue"), 0xff0000);
+        let blue = open(w!("screencoat-test-blue"), 0xff0000);
         pump(Duration::from_millis(300));
         recorder.set_paused(false);
         pump(Duration::from_millis(300));
@@ -3181,7 +3181,7 @@ mod tests {
     /// Start a capped recording and stop it once frames are flowing. Returns
     /// `None` when the machine cannot capture (no permission, no monitor).
     fn record_to_end(output: &Path, options: RecordOptions) -> Option<RecordingSummary> {
-        let monitors = snapit_capture::monitors().ok()?;
+        let monitors = screencoat_capture::monitors().ok()?;
         let monitor = monitors.into_iter().find(|m| m.is_primary)?;
         let recorder =
             Recorder::start(monitor.id, Region::new(0., 0., 160., 120.), options, output).ok()?;

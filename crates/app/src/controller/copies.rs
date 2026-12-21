@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn history_error_still_prepares_a_temporary_png() {
         let pixels = RgbaImage::from_pixel(8, 16, image::Rgba([1, 2, 3, 255]));
-        let disk = snapit_capture::DiskImage::from_image(&pixels).unwrap();
+        let disk = screencoat_capture::DiskImage::from_image(&pixels).unwrap();
         let capture = Captured::from_parts(
             ImageSource::Disk(Arc::new(disk)),
             None,
@@ -218,7 +218,7 @@ mod tests {
             None,
             WatermarkSpec::default(),
         );
-        let dir = std::env::temp_dir().join(format!("snapit-fallback-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("screencoat-fallback-{}", std::process::id()));
         let payload = ClipboardPayload::prepare(
             &capture.composition,
             &dir,

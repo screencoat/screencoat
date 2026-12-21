@@ -22,8 +22,8 @@ use gpui_kit::{
     Styled as _, StyledImage as _, Subscription, Window, actions, canvas, div, img, point,
     prelude::FluentBuilder as _, px, size,
 };
-use snapit_capture::RgbaImage;
-use snapit_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning};
+use screencoat_capture::RgbaImage;
+use screencoat_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning};
 
 use crate::annotate::{self, Tool};
 use crate::capture_toolbar::{self, ExportActionLabels};

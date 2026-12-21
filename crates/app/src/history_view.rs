@@ -20,7 +20,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
-use snapit_store::{EntryKind, HistoryEntry};
+use screencoat_store::{EntryKind, HistoryEntry};
 
 use crate::{
     appearance, clipboard,

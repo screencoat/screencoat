@@ -56,14 +56,14 @@ runs:
             gh api "repos/$REPO/releases/generate-notes" -f tag_name="$TAG" \
               -f target_commitish="$COMMIT" --jq .body > notes.md
             gh release create "$TAG" --repo "$REPO" --target "$COMMIT" \
-              --title "SnapIt $VERSION" --notes-file notes.md
+              --title "Screencoat $VERSION" --notes-file notes.md
           fi
           gh release upload "$TAG" new/* --repo "$REPO" --clobber
           # latest.json lists every package published so far, these and any
           # other OS's that published first. The notes are the release's own,
           # so edits made on GitHub carry over.
           dir=all
-          gh release download "$TAG" --repo "$REPO" --pattern "SnapIt-$VERSION-*" --dir "$dir" --clobber
+          gh release download "$TAG" --repo "$REPO" --pattern "Screencoat-$VERSION-*" --dir "$dir" --clobber
           gh release view "$TAG" --repo "$REPO" --json body --jq .body > notes.md
         fi
 
@@ -75,14 +75,14 @@ runs:
         version = os.environ["VERSION"]
         assets = json.loads((folder / "latest.json").read_text())["assets"]
         listed = {asset["url"].rsplit("/", 1)[-1] for asset in assets.values()}
-        packages = [p.name for p in pathlib.Path("new").iterdir() if p.name.startswith("SnapIt-")]
+        packages = [p.name for p in pathlib.Path("new").iterdir() if p.name.startswith("Screencoat-")]
         missing = sorted(name for name in packages if name not in listed)
         if missing:
             raise SystemExit(f"latest.json lacks these packages: {missing}")
         for key, asset in assets.items():
             name = asset["url"].rsplit("/", 1)[-1]
             path = folder / name
-            if not name.startswith(f"SnapIt-{version}-") or not path.is_file() or path.stat().st_size == 0:
+            if not name.startswith(f"Screencoat-{version}-") or not path.is_file() or path.stat().st_size == 0:
                 raise SystemExit(f"missing or empty release asset for {key}: {name}")
             if asset["size"] != path.stat().st_size:
                 raise SystemExit(f"bad size for {name}")

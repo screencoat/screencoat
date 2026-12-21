@@ -13,11 +13,11 @@ use gpui_kit::{
     App, Bounds, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun, Window, fill, font,
     point, px, rgb, size,
 };
-use snapit_capture::{
+use screencoat_capture::{
     HdrImage, ImageSource, PixelRect, RgbaImage, WatermarkSpec, blend_hdr_srgb, f16_bits_to_f32,
     f32_to_f16_bits,
 };
-use snapit_store::{AnnotationConfig, AnnotationStyle, AnnotationTool};
+use screencoat_store::{AnnotationConfig, AnnotationStyle, AnnotationTool};
 use tiny_skia::{
     FillRule, IntSize, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder as SkiaPath, Pixmap,
     Stroke, Transform,
@@ -3730,7 +3730,7 @@ mod tests {
         layer.set_color(0xFFFFFF);
         layer.set_size(28.0);
         layer.pointer_down(600.0, 500.0);
-        layer.insert_text("SnapIt note 1");
+        layer.insert_text("Screencoat note 1");
         layer.commit();
 
         assert_eq!(layer.committed().len(), 9);

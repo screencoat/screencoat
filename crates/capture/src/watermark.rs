@@ -18,8 +18,8 @@ const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 const MAX_IMAGE_SIDE: u32 = 8192;
 const MAX_TILES: usize = 4096;
 
-pub use snapit_core::watermark::WatermarkPlacement;
-use snapit_core::watermark::{DEFAULT_MARGIN, DEFAULT_TILE_SPACING_X, DEFAULT_TILE_SPACING_Y};
+pub use screencoat_core::watermark::WatermarkPlacement;
+use screencoat_core::watermark::{DEFAULT_MARGIN, DEFAULT_TILE_SPACING_X, DEFAULT_TILE_SPACING_Y};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextWatermark {
@@ -1619,7 +1619,7 @@ mod tests {
     fn text_watermark_raster_has_visible_colored_pixels() {
         let spec = WatermarkSpec {
             elements: vec![WatermarkElement {
-                kind: WatermarkElementKind::Text(sample_text("SnapIt")),
+                kind: WatermarkElementKind::Text(sample_text("Screencoat")),
                 x: 0.0,
                 y: 0.0,
                 rotation_degrees: 0.0,
@@ -1644,7 +1644,7 @@ mod tests {
     fn tiled_rows_match_full_rasterization_across_strip_boundaries() {
         let spec = WatermarkSpec {
             elements: vec![WatermarkElement {
-                kind: WatermarkElementKind::Text(sample_text("SnapIt")),
+                kind: WatermarkElementKind::Text(sample_text("Screencoat")),
                 x: 0.0,
                 y: 0.0,
                 rotation_degrees: 0.0,

@@ -549,8 +549,8 @@ impl WatermarkKind {
     }
 }
 
-pub use snapit_core::watermark::WatermarkPlacement;
-use snapit_core::watermark::{DEFAULT_MARGIN, DEFAULT_TILE_SPACING_X, DEFAULT_TILE_SPACING_Y};
+pub use screencoat_core::watermark::WatermarkPlacement;
+use screencoat_core::watermark::{DEFAULT_MARGIN, DEFAULT_TILE_SPACING_X, DEFAULT_TILE_SPACING_Y};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -574,7 +574,7 @@ pub struct TextWatermarkConfig {
 impl Default for TextWatermarkConfig {
     fn default() -> Self {
         Self {
-            content: "SnapIt".into(),
+            content: "Screencoat".into(),
             font_size: 24.0,
             color: 0xFF_FF_FF,
             bold: false,
@@ -844,7 +844,7 @@ pub struct WatermarkTemplate {
 impl Default for WatermarkTemplate {
     fn default() -> Self {
         Self {
-            name: "SnapIt".into(),
+            name: "Screencoat".into(),
             preset: WatermarkPreset::default(),
         }
     }
@@ -2108,8 +2108,8 @@ screenshot = \"Alt+Shift+Q\"
     #[test]
     fn watermark_template_names_are_unique_and_delete_clears_references() {
         let mut watermark = WatermarkConfig::default();
-        assert!(watermark.template_name_exists(" snapIT ", None));
-        assert!(!watermark.template_name_exists("snapIT", Some("default")));
+        assert!(watermark.template_name_exists(" screencoaT ", None));
+        assert!(!watermark.template_name_exists("screencoaT", Some("default")));
         let id = watermark.save_template(None, "Brand".into(), WatermarkPreset::default());
         assert!(watermark.template_name_exists("brand", None));
         assert!(!watermark.template_name_exists("brand", Some(&id)));
@@ -2285,13 +2285,13 @@ screenshot = \"Alt+Shift+Q\"
     #[test]
     fn watermark_next_duplicate_name_avoids_repeated_suffixes() {
         let mut watermark = WatermarkConfig::default();
-        let first_dup = watermark.next_duplicate_name("SnapIt");
-        assert_eq!(first_dup, "SnapIt 2");
+        let first_dup = watermark.next_duplicate_name("Screencoat");
+        assert_eq!(first_dup, "Screencoat 2");
         let id2 = watermark.save_template(None, first_dup, WatermarkPreset::default());
-        assert_eq!(watermark.next_duplicate_name("SnapIt 2"), "SnapIt 3");
+        assert_eq!(watermark.next_duplicate_name("Screencoat 2"), "Screencoat 3");
         // Unsaved draft with an existing stem also increments cleanly instead of appending "2".
         watermark.delete_template(&id2);
-        assert_eq!(watermark.next_duplicate_name("SnapIt 2"), "SnapIt 3");
+        assert_eq!(watermark.next_duplicate_name("Screencoat 2"), "Screencoat 3");
         // Unsaved draft without an existing stem still avoids colliding with itself.
         assert_eq!(watermark.next_duplicate_name("Draft"), "Draft 2");
         // Trailing year numbers remain part of the base when no matching stem exists.

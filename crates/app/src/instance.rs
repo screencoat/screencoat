@@ -15,15 +15,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::App;
-use snapit_store::AppDirs;
+use screencoat_store::AppDirs;
 
 use crate::controller::{Controller, Panel};
 use crate::events::{AppEvent, Events};
 use crate::session::CaptureIntent;
 
-const LOCK_FILE: &str = "snapit.lock";
-const SPOOL_LOCK_FILE: &str = "snapit.requests.lock";
-const REQUEST_DIR: &str = "snapit.requests";
+const LOCK_FILE: &str = "screencoat.lock";
+const SPOOL_LOCK_FILE: &str = "screencoat.requests.lock";
+const REQUEST_DIR: &str = "screencoat.requests";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// An action a second launch can ask the running instance to perform.
@@ -111,7 +111,7 @@ pub(crate) fn send(dirs: &AppDirs, request: LaunchRequest) -> anyhow::Result<()>
     spool_lock.lock()?;
     let owner = open(&data.join(LOCK_FILE))?;
     match owner.try_lock() {
-        Ok(()) => anyhow::bail!("no running SnapIt instance"),
+        Ok(()) => anyhow::bail!("no running Screencoat instance"),
         Err(TryLockError::WouldBlock) => {}
         Err(TryLockError::Error(err)) => return Err(err.into()),
     }
@@ -224,7 +224,7 @@ mod tests {
             .expect("clock is after the epoch")
             .as_nanos();
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!("snapit-instance-{nanos}-{serial}"));
+        let root = std::env::temp_dir().join(format!("screencoat-instance-{nanos}-{serial}"));
         (AppDirs::at(&root), root)
     }
 

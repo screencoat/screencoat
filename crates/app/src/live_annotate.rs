@@ -11,7 +11,7 @@
 //!   on their own and never become shapes.
 //!
 //! The canvases are ordinary on-screen content: they are never excluded from
-//! capture, so OBS and SnapIt's own recordings and screenshots include them.
+//! capture, so OBS and Screencoat's own recordings and screenshots include them.
 //! Only the toolbar is kept out of captures.
 //!
 //! Re-entrancy: the session pushes changes into canvases with `update`, so a
@@ -34,7 +34,7 @@ use gpui_kit::{
     WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, canvas, div, point, prelude::FluentBuilder as _, px, size,
 };
-use snapit_store::{AnnotationConfig, AnnotationStyle};
+use screencoat_store::{AnnotationConfig, AnnotationStyle};
 
 use crate::annotate::input::{self, Press};
 use crate::annotate::laser::LaserTrails;
@@ -61,7 +61,7 @@ const CARD_INSET_BOTTOM: f32 = 40.;
 const CARD_SHADOW_BELOW: f32 = 6.;
 /// The card's distance from the top of the display.
 const TOOLBAR_MARGIN: f32 = 12.;
-const CANVAS_CONTEXT: &str = "SnapItLiveCanvas";
+const CANVAS_CONTEXT: &str = "ScreencoatLiveCanvas";
 /// Display changes arrive in bursts (resolution, arrangement, wake); one
 /// reconcile after they settle.
 const RECONCILE_DELAY: Duration = Duration::from_millis(300);
@@ -201,7 +201,7 @@ impl LiveSession {
         });
     }
 
-    /// The canvases' capture window numbers: SnapIt's own recordings and HDR
+    /// The canvases' capture window numbers: Screencoat's own recordings and HDR
     /// screenshots leave the process's windows out, except these. Always empty
     /// on Windows, where the canvases are captured like any other window.
     pub fn kept_window_numbers(&self, cx: &mut Context<Self>) -> Vec<u32> {
@@ -267,7 +267,7 @@ impl LiveSession {
 
     /// Scroll capture forces pass-through and refuses Drawing until it ends.
     /// The strokes would otherwise be stitched into the long image: macOS
-    /// already leaves SnapIt's windows out of scroll frames, Windows needs the
+    /// already leaves Screencoat's windows out of scroll frames, Windows needs the
     /// canvases excluded from capture for the duration (which also hides them
     /// from OBS meanwhile).
     pub fn set_scroll_capture(&mut self, active: bool, cx: &mut Context<Self>) {

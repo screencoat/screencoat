@@ -4,11 +4,14 @@
 use anyhow::{Context as _, Result, anyhow};
 use auto_launch::{AutoLaunch, AutoLaunchBuilder, MacOSLaunchMode, WindowsEnableMode};
 use gpui_kit::{App, Global};
+use screencoat_store::AppDirs;
 
 use crate::{controller::Controller, settings::AppSettings};
 
 /// Started by the OS at login: stay in the tray.
 pub const BACKGROUND_ARG: &str = "--background";
+
+const NAME: &str = "Screencoat";
 
 #[derive(Default)]
 struct AutostartQueue {
@@ -66,13 +69,16 @@ impl AutostartQueue {
     }
 }
 
-fn launcher() -> Result<AutoLaunch> {
-    let exe = std::env::current_exe().context("cannot locate the SnapIt executable")?;
+/// The app's name before Screencoat, which its login entry still carries.
+const LEGACY_NAME: &str = "SnapIt";
+
+fn launcher(name: &str) -> Result<AutoLaunch> {
+    let exe = std::env::current_exe().context("cannot locate the Screencoat executable")?;
     let exe = exe
         .to_str()
         .ok_or_else(|| anyhow!("executable path is not valid UTF-8"))?;
     AutoLaunchBuilder::new()
-        .set_app_name("SnapIt")
+        .set_app_name(name)
         .set_app_path(exe)
         .set_macos_launch_mode(MacOSLaunchMode::LaunchAgent)
         .set_windows_enable_mode(WindowsEnableMode::CurrentUser)
@@ -82,7 +88,7 @@ fn launcher() -> Result<AutoLaunch> {
 }
 
 fn set_enabled(enabled: bool) -> Result<()> {
-    let launcher = launcher()?;
+    let launcher = launcher(NAME)?;
     // A failed query says nothing about the registration. In particular, do
     // not treat it as `!enabled` and issue the opposite mutation.
     if launcher
@@ -105,7 +111,7 @@ fn set_enabled(enabled: bool) -> Result<()> {
 }
 
 fn is_enabled() -> Result<bool> {
-    Ok(launcher()?.is_enabled()?)
+    Ok(launcher(NAME)?.is_enabled()?)
 }
 
 struct SyncOutcome {
@@ -209,8 +215,18 @@ pub fn apply(enabled: bool, cx: &mut App) {
     .detach();
 }
 
-/// Restore a missing registration when the setting is on.
+/// Restore a missing registration when the setting is on, and drop the one of
+/// SnapIt, which would start an app that is no longer there.
 pub fn sync_on_launch(cx: &mut App) {
+    if !AppDirs::is_isolated() {
+        cx.background_executor()
+            .spawn(async {
+                if let Err(err) = launcher(LEGACY_NAME).and_then(|old| Ok(old.disable()?)) {
+                    log::warn!("cannot remove the SnapIt login entry: {err:#}");
+                }
+            })
+            .detach();
+    }
     if AppSettings::get(cx).general.launch_at_login {
         apply(true, cx);
     }

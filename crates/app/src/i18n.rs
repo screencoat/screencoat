@@ -4,7 +4,7 @@
 //! the runtime switching plumbing stay in place so more locales can be added to
 //! `locales/` later.
 
-use snapit_store::Config;
+use screencoat_store::Config;
 
 /// Maps a `general.language` setting to a bundled locale. `auto`, `en` and any
 /// legacy or unknown value all resolve to `en`, the only bundled locale.

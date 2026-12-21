@@ -5,7 +5,7 @@ use std::{borrow::Cow, path::Path, time::Duration};
 #[cfg(any(target_os = "windows", test))]
 use anyhow::Context as _;
 use anyhow::Result;
-use snapit_capture::RgbaImage;
+use screencoat_capture::RgbaImage;
 
 use crate::{FrameData, FrameSink, RecordOptions};
 

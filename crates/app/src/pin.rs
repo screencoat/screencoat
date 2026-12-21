@@ -15,21 +15,21 @@ use gpui_kit::{
     WindowOptions, actions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 
-use snapit_capture::ImageSource;
+use screencoat_capture::ImageSource;
 
 use crate::controller::{Captured, Controller};
 use crate::export::ExportComposition;
 use crate::native_window::{Popup, open_popup};
 use crate::tiles::{TILE_OVERSCAN, TileCache, TileHost, visible_tile_range};
 
-const CONTEXT: &str = "SnapItPin";
+const CONTEXT: &str = "ScreencoatPin";
 const ZOOM_RANGE: (f32, f32) = (0.1, 5.0);
 const MIN_OPACITY: f32 = 0.2;
 /// Pins opened away from their selection start at most this share of the display.
 const MAX_INITIAL_SHARE: f32 = 0.6;
 const MIN_SIDE: f32 = 24.;
 actions!(
-    snapit_pin,
+    screencoat_pin,
     [
         ClosePin, CopyPin, SavePin, ZoomIn, ZoomOut, ResetZoom, Opacity100, Opacity80, Opacity60,
         Opacity40

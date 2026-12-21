@@ -10,9 +10,9 @@ use anyhow::Result;
 use gpui_kit::{
     Bounds, Context, DisplayId, EventEmitter, Pixels, Point, RenderImage, Size, point, px, size,
 };
-use snapit_capture::{ElementRole, HdrImage, Region, RgbaImage, Screenshot, WindowInfo};
-use snapit_recorder::RecordFormat;
-use snapit_store::AnnotationConfig;
+use screencoat_capture::{ElementRole, HdrImage, Region, RgbaImage, Screenshot, WindowInfo};
+use screencoat_recorder::RecordFormat;
+use screencoat_store::AnnotationConfig;
 
 use crate::annotate::{self, Layer, Tool};
 use crate::annotation_style::ToolSet;
@@ -43,10 +43,10 @@ impl CapturedFrame {
 }
 
 /// Freeze every monitor. BGRA conversion happens before overlay windows map.
-/// `hdr` comes from [`snapit_capture::hdr_candidates`], which needs the main
+/// `hdr` comes from [`screencoat_capture::hdr_candidates`], which needs the main
 /// thread (AppKit). `keep` are the live drawing canvases' window numbers.
 pub fn capture_shots(hdr: &[u32], keep: &[u32]) -> Result<Vec<Screenshot>> {
-    snapit_capture::capture_all(hdr, keep)
+    screencoat_capture::capture_all(hdr, keep)
 }
 
 /// GPUI renders BGRA, captures are RGBA.
@@ -174,7 +174,7 @@ impl SessionFrame {
         self.frame.shot.monitor().id
     }
 
-    /// Monitor units (see `snapit_capture`) per logical window pixel.
+    /// Monitor units (see `screencoat_capture`) per logical window pixel.
     fn units_per_px(&self) -> f32 {
         let width = self.display_bounds.size.width.as_f32();
         if width <= 0.0 {
@@ -863,7 +863,7 @@ impl ElementQuery {
     fn run(self) -> Vec<HoverElement> {
         let (offset_x, offset_y) = self.offset;
         let display = size(px(self.display.0), px(self.display.1));
-        snapit_capture::elements_at(self.window, self.position.0, self.position.1)
+        screencoat_capture::elements_at(self.window, self.position.0, self.position.1)
             .into_iter()
             .filter_map(|hit| {
                 let bounds = region_bounds(hit.region, offset_x, offset_y, self.factor, display)?;
@@ -2206,7 +2206,7 @@ mod tests {
         with_fullscreen_level,
     };
     use gpui_kit::{Bounds, Pixels, point, px, size};
-    use snapit_capture::{ElementRole, Region, RgbaImage, WindowInfo};
+    use screencoat_capture::{ElementRole, Region, RgbaImage, WindowInfo};
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(10.), px(20.)), size(px(100.), px(80.)))

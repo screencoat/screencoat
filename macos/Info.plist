@@ -5,17 +5,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>SnapIt</string>
+	<string>Screencoat</string>
 	<key>CFBundleExecutable</key>
-	<string>SnapIt</string>
+	<string>Screencoat</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.SnapIt.SnapIt</string>
+	<string>dev.Screencoat.Screencoat</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>SnapIt</string>
+	<string>Screencoat</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -33,6 +33,6 @@
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>SnapIt needs Screen Recording permission to capture and record your screen.</string>
+	<string>Screencoat needs Screen Recording permission to capture and record your screen.</string>
 </dict>
 </plist>

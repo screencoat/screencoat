@@ -6230,6 +6230,137 @@ dependencies = [
 ]
 
 [[package]]
+name = "screencoat"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "auto-launch",
+ "chrono",
+ "embed-resource",
+ "fontdue",
+ "futures",
+ "global-hotkey",
+ "gpui-kit",
+ "image",
+ "log",
+ "objc2 0.6.5",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "rust-i18n",
+ "screencoat-capture",
+ "screencoat-ocr",
+ "screencoat-recorder",
+ "screencoat-scroll",
+ "screencoat-store",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "tiny-skia 0.12.0",
+ "tray-icon",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "screencoat-capture"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "fontdue",
+ "image",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "png 0.18.1",
+ "screencoat-core",
+ "tempfile",
+ "tiny-skia 0.12.0",
+ "windows 0.62.2",
+ "xcap",
+]
+
+[[package]]
+name = "screencoat-core"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "log",
+ "serde",
+ "tempfile",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "screencoat-ocr"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "futures",
+ "image",
+ "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-vision",
+ "ocrs",
+ "rten",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "screencoat-recorder"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "color_quant 2.0.0",
+ "crc32fast",
+ "gif 0.14.2",
+ "image",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-av-foundation",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "png 0.18.1",
+ "screencoat-capture",
+ "tempfile",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "screencoat-scroll"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "image",
+ "log",
+ "screencoat-capture",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "screencoat-store"
+version = "0.0.7"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "directories",
+ "image",
+ "log",
+ "screencoat-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6577,137 +6708,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eeb7109d23f319619d4cc0de5464613c8b7b1a09db2774a58101459cf6be2f10"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "snapit"
-version = "0.0.7"
-dependencies = [
- "anyhow",
- "auto-launch",
- "chrono",
- "embed-resource",
- "fontdue",
- "futures",
- "global-hotkey",
- "gpui-kit",
- "image",
- "log",
- "objc2 0.6.5",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "raw-window-handle",
- "rust-i18n",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "snapit-capture",
- "snapit-ocr",
- "snapit-recorder",
- "snapit-scroll",
- "snapit-store",
- "tiny-skia 0.12.0",
- "tray-icon",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "snapit-capture"
-version = "0.0.7"
-dependencies = [
- "anyhow",
- "fontdue",
- "image",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "png 0.18.1",
- "snapit-core",
- "tempfile",
- "tiny-skia 0.12.0",
- "windows 0.62.2",
- "xcap",
-]
-
-[[package]]
-name = "snapit-core"
-version = "0.0.7"
-dependencies = [
- "anyhow",
- "log",
- "serde",
- "tempfile",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "snapit-ocr"
-version = "0.0.7"
-dependencies = [
- "anyhow",
- "futures",
- "image",
- "log",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "objc2-vision",
- "ocrs",
- "rten",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "snapit-recorder"
-version = "0.0.7"
-dependencies = [
- "anyhow",
- "color_quant 2.0.0",
- "crc32fast",
- "gif 0.14.2",
- "image",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-av-foundation",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "png 0.18.1",
- "snapit-capture",
- "tempfile",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "snapit-scroll"
-version = "0.0.7"
-dependencies = [
- "anyhow",
- "image",
- "log",
- "snapit-capture",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "snapit-store"
-version = "0.0.7"
-dependencies = [
- "anyhow",
- "chrono",
- "directories",
- "image",
- "log",
- "serde",
- "serde_json",
- "snapit-core",
- "tempfile",
- "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-//! Capture every monitor once and save PNGs: `cargo run -p snapit-capture --example capture_once [out_dir]`
+//! Capture every monitor once and save PNGs: `cargo run -p screencoat-capture --example capture_once [out_dir]`
 
 use std::path::PathBuf;
 
@@ -7,10 +7,10 @@ fn main() -> anyhow::Result<()> {
         .nth(1)
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    for shot in snapit_capture::capture_all(&snapit_capture::hdr_candidates(), &[])? {
+    for shot in screencoat_capture::capture_all(&screencoat_capture::hdr_candidates(), &[])? {
         let monitor = shot.monitor();
-        let path = out_dir.join(format!("snapit-monitor-{}.png", monitor.id));
-        snapit_capture::save_png(shot.image(), &path)?;
+        let path = out_dir.join(format!("screencoat-monitor-{}.png", monitor.id));
+        screencoat_capture::save_png(shot.image(), &path)?;
         let image = shot.image();
         let lit = image
             .pixels()

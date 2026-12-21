@@ -1,4 +1,4 @@
-//! Screen capture for SnapIt, built on `xcap`.
+//! Screen capture for Screencoat, built on `xcap`.
 //!
 //! Geometry is expressed in *monitor units*: the coordinate space `xcap` reports
 //! for a monitor (points on macOS, physical pixels on Windows). Captured
@@ -33,7 +33,7 @@ pub use disk_image::{DiskImage, cleanup_stale_disk_images};
 pub use elements::{ElementHit, ElementRole, accessibility_available, request_accessibility};
 pub use hdr_decode::{decode_hdr_png_preview, is_hdr_png};
 pub use image_source::ImageSource;
-pub use snapit_core::atomic_write;
+pub use screencoat_core::atomic_write;
 pub use watermark::{
     ComposedStamp, ElementBounds, ImageWatermark, MAX_IMAGE_BYTES as MAX_WATERMARK_IMAGE_BYTES,
     PixelRect, RasterLayer, RasterTile, TextWatermark, WatermarkElement, WatermarkElementKind,
@@ -212,7 +212,7 @@ pub fn monitor_refresh_rate(monitor_id: u32) -> Option<f32> {
 /// Use the display's *potential* EDR headroom, not the current one.
 /// `maximumExtendedDynamicRangeColorComponentValue` is process-scoped: it is
 /// 1.0 unless the process opts into EDR via `NSHighDynamicRangeEnabled`, which
-/// SnapIt does not, even on a fully HDR desktop. ScreenCaptureKit's HDR
+/// Screencoat does not, even on a fully HDR desktop. ScreenCaptureKit's HDR
 /// capture reads the display directly and needs no such opt-in, so the screen
 /// capability (`maximumPotentialExtendedDynamicRangeColorComponentValue`) is
 /// the right predicate. Call on the main thread (AppKit requirement). Displays

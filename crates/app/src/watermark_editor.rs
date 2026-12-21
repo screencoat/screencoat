@@ -34,16 +34,16 @@ use gpui_kit::{
     Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, actions,
     canvas, container_query, div, fill, img, point, prelude::FluentBuilder as _, px, rgb, size,
 };
-use snapit_capture::ElementBounds;
-use snapit_store::watermark_limits as limits;
-use snapit_store::{
+use screencoat_capture::ElementBounds;
+use screencoat_store::watermark_limits as limits;
+use screencoat_store::{
     WatermarkConfig, WatermarkElement, WatermarkKind, WatermarkPlacement, WatermarkPreset,
     WatermarkTarget,
 };
 
 use crate::{appearance, controller::Controller, settings::AppSettings};
 
-const CONTEXT: &str = "SnapItWatermarkEditor";
+const CONTEXT: &str = "ScreencoatWatermarkEditor";
 const PREVIEW_SCALE: f32 = 2.0;
 const CHECKER_TILE_PX: f32 = 12.0;
 const HIT_SLOP_PX: f32 = 4.0;
@@ -54,7 +54,7 @@ const MAX_UNDO_STEPS: usize = 50;
 const TEMPLATE_VARIABLES: [&str; 4] = ["{date}", "{time}", "{datetime}", "{year}"];
 
 actions!(
-    snapit_watermark_editor,
+    screencoat_watermark_editor,
     [
         DeleteElement,
         DuplicateElement,
@@ -137,7 +137,7 @@ impl WatermarkStarter {
         match self {
             Self::Blank => WatermarkPreset::default(),
             Self::CleanSignature => {
-                let mut el = WatermarkElement::new_text("el-1", "SnapIt");
+                let mut el = WatermarkElement::new_text("el-1", "Screencoat");
                 el.opacity = 0.88;
                 el.text.font_size = 22.0;
                 el.text.bold = true;
@@ -147,7 +147,7 @@ impl WatermarkStarter {
                 preset
             }
             Self::BrandTimestamp => {
-                let mut brand = WatermarkElement::new_text("el-1", "SnapIt");
+                let mut brand = WatermarkElement::new_text("el-1", "Screencoat");
                 brand.opacity = 0.9;
                 brand.text.font_size = 22.0;
                 brand.text.bold = true;
@@ -164,7 +164,7 @@ impl WatermarkStarter {
                 preset
             }
             Self::BadgePill => {
-                let mut el = WatermarkElement::new_text("el-1", "SnapIt · {date}");
+                let mut el = WatermarkElement::new_text("el-1", "Screencoat · {date}");
                 el.opacity = 0.95;
                 el.text.font_size = 16.0;
                 el.text.bold = true;
@@ -176,7 +176,7 @@ impl WatermarkStarter {
                 preset
             }
             Self::DiagonalTiled => {
-                let mut el = WatermarkElement::new_text("el-1", "SnapIt");
+                let mut el = WatermarkElement::new_text("el-1", "Screencoat");
                 el.opacity = 0.24;
                 el.text.font_size = 28.0;
                 el.text.bold = true;
@@ -385,7 +385,7 @@ struct PendingWatermarkAssets {
 }
 
 impl PendingWatermarkAssets {
-    fn new(watermark: &snapit_store::WatermarkConfig) -> Self {
+    fn new(watermark: &screencoat_store::WatermarkConfig) -> Self {
         Self {
             directory: PathBuf::new(),
             names: Vec::new(),
@@ -1389,7 +1389,7 @@ impl WatermarkEditor {
         self.push_undo_snapshot();
         let id = self.preset.next_element_id();
         let (x, y) = self.next_element_position();
-        let mut element = WatermarkElement::new_text(id.clone(), "SnapIt");
+        let mut element = WatermarkElement::new_text(id.clone(), "Screencoat");
         element.x = x;
         element.y = y;
         self.preset.elements.push(element);
@@ -4385,7 +4385,7 @@ mod tests {
     #[test]
     fn pending_imports_are_removed_on_drop_but_saved_references_survive() {
         let directory = std::env::temp_dir().join(format!(
-            "snapit-watermark-assets-{}-{}",
+            "screencoat-watermark-assets-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -4398,14 +4398,14 @@ mod tests {
         std::fs::write(&pending, b"pending").unwrap();
         std::fs::write(&existing, b"existing").unwrap();
 
-        let mut watermark = snapit_store::WatermarkConfig::default();
+        let mut watermark = screencoat_store::WatermarkConfig::default();
         let mut preset = WatermarkPreset::default();
-        preset.elements = vec![snapit_store::WatermarkElement::new_image(
+        preset.elements = vec![screencoat_store::WatermarkElement::new_image(
             "saved-image",
             "existing.png",
             120.0,
         )];
-        let mut saved_template = snapit_store::WatermarkTemplate::default();
+        let mut saved_template = screencoat_store::WatermarkTemplate::default();
         saved_template.name = "Saved".into();
         saved_template.preset = preset;
         watermark.templates.insert("saved".into(), saved_template);
@@ -4421,7 +4421,7 @@ mod tests {
     #[test]
     fn saving_retains_referenced_imports_and_clears_pending_cleanup() {
         let directory = std::env::temp_dir().join(format!(
-            "snapit-watermark-saved-assets-{}-{}",
+            "screencoat-watermark-saved-assets-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -4432,7 +4432,7 @@ mod tests {
         for name in ["used.png", "unused.png"] {
             std::fs::write(directory.join(name), b"image").unwrap();
         }
-        let mut assets = PendingWatermarkAssets::new(&snapit_store::WatermarkConfig::default());
+        let mut assets = PendingWatermarkAssets::new(&screencoat_store::WatermarkConfig::default());
         assets.track(&directory, "used.png".into());
         assets.track(&directory, "unused.png".into());
         assets.cleanup(&BTreeSet::from(["used.png".into()]));
@@ -4447,7 +4447,7 @@ mod tests {
     #[test]
     fn cleanup_keeps_images_referenced_by_the_preset_undo_redo_and_slider_snapshots() {
         let directory = std::env::temp_dir().join(format!(
-            "snapit-watermark-replaced-assets-{}-{}",
+            "screencoat-watermark-replaced-assets-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -4458,13 +4458,13 @@ mod tests {
         for name in ["replacement.png", "undo.png", "redo.png", "slider.png"] {
             std::fs::write(directory.join(name), b"image").unwrap();
         }
-        let mut assets = PendingWatermarkAssets::new(&snapit_store::WatermarkConfig::default());
+        let mut assets = PendingWatermarkAssets::new(&screencoat_store::WatermarkConfig::default());
         for name in ["replacement.png", "undo.png", "redo.png", "slider.png"] {
             assets.track(&directory, name.into());
         }
         let image_preset = |name: &str| {
             let mut preset = WatermarkPreset::default();
-            preset.elements = vec![snapit_store::WatermarkElement::new_image(
+            preset.elements = vec![screencoat_store::WatermarkElement::new_image(
                 "image", name, 120.0,
             )];
             preset

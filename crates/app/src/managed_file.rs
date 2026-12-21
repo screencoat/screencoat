@@ -51,7 +51,7 @@ mod tests {
     #[test]
     fn collisions_preserve_contents_and_failed_writes_clean_up() {
         let path = std::env::temp_dir().join(format!(
-            "snapit-create-test-{}-{}",
+            "screencoat-create-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -2,7 +2,7 @@
 
 use global_hotkey::{GlobalHotKeyManager, hotkey::HotKey};
 use gpui_kit::{App, Global, Keystroke, Modifiers, component::kbd::Kbd};
-use snapit_store::Hotkeys;
+use screencoat_store::Hotkeys;
 
 use crate::{
     controller::{Controller, Panel},

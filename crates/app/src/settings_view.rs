@@ -37,9 +37,9 @@ use gpui_kit::{
     prelude::{InteractiveElement as _, StatefulInteractiveElement as _},
     px, rgb, size,
 };
-use snapit_capture::RgbaImage;
-use snapit_recorder::{CLICK_DURATION, ClickEffect, ClickEffectGroup};
-use snapit_store::{
+use screencoat_capture::RgbaImage;
+use screencoat_recorder::{CLICK_DURATION, ClickEffect, ClickEffectGroup};
+use screencoat_store::{
     Config, HistoryConfig, Hotkeys, ImageFormat, RecordingConfig, ThemePreference, WatermarkConfig,
     WatermarkPlacement, WatermarkPreset, WatermarkTarget,
 };
@@ -1286,11 +1286,11 @@ pub(crate) fn import_watermark_image_bytes(
     bytes: &[u8],
     directory: &std::path::Path,
 ) -> anyhow::Result<(String, u32, u32)> {
-    let image = snapit_capture::decode_pasted_watermark(bytes)?;
+    let image = screencoat_capture::decode_pasted_watermark(bytes)?;
     store_watermark_asset(directory, "png", image.dimensions(), |file| {
         image.write_to(&mut *file, image::ImageFormat::Png)?;
         anyhow::ensure!(
-            file.metadata()?.len() <= snapit_capture::MAX_WATERMARK_IMAGE_BYTES,
+            file.metadata()?.len() <= screencoat_capture::MAX_WATERMARK_IMAGE_BYTES,
             "watermark PNG exceeds 16 MiB"
         );
         Ok(())
@@ -1302,8 +1302,8 @@ pub(crate) fn import_watermark_image(
     directory: &std::path::Path,
 ) -> anyhow::Result<(String, u32, u32)> {
     use std::io::Write as _;
-    let bytes = snapit_capture::read_watermark_bytes(source)?;
-    let (format, image) = snapit_capture::decode_watermark_image(&bytes)?;
+    let bytes = screencoat_capture::read_watermark_bytes(source)?;
+    let (format, image) = screencoat_capture::decode_watermark_image(&bytes)?;
     let extension = match format {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpg",
@@ -1783,7 +1783,7 @@ impl Render for SettingsView {
             .bg(crate::appearance::panel_surface(cx))
             .text_color(cx.theme().foreground)
             .child(
-                Settings::new(("snapit-settings", self.selection_epoch))
+                Settings::new(("screencoat-settings", self.selection_epoch))
                     .default_selected_index(SelectIndex {
                         page_ix: self.initial_page.index(),
                         group_ix: None,
@@ -1925,7 +1925,7 @@ mod tests {
     #[test]
     fn watermark_preview_reports_an_unmanaged_image_source() {
         let mut preset = WatermarkPreset::default();
-        preset.elements = vec![snapit_store::WatermarkElement::new_image(
+        preset.elements = vec![screencoat_store::WatermarkElement::new_image(
             "el-1",
             "../outside.png",
             120.0,
@@ -1943,7 +1943,7 @@ mod tests {
     #[test]
     fn watermark_file_import_persists_the_exact_bytes_it_validated() {
         let directory = std::env::temp_dir().join(format!(
-            "snapit-watermark-import-{}-{}",
+            "screencoat-watermark-import-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1969,7 +1969,7 @@ mod tests {
     #[test]
     fn watermark_import_rejects_oversized_dimensions_before_decoding() {
         let directory = std::env::temp_dir().join(format!(
-            "snapit-watermark-dimensions-{}-{}",
+            "screencoat-watermark-dimensions-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

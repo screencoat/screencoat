@@ -1,11 +1,11 @@
-//! Run the default OCR engine on an image: `cargo run -p snapit-ocr --example ocr_image -- <image.png>`
+//! Run the default OCR engine on an image: `cargo run -p screencoat-ocr --example ocr_image -- <image.png>`
 
 fn main() -> anyhow::Result<()> {
     let path = std::env::args()
         .nth(1)
         .ok_or_else(|| anyhow::anyhow!("usage: ocr_image <image.png>"))?;
     let image = image::open(&path)?.to_rgba8();
-    let engine = snapit_ocr::default_engine()?;
+    let engine = screencoat_ocr::default_engine()?;
     let started = std::time::Instant::now();
     let blocks = engine.recognize(&image)?;
     println!(

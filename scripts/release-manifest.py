@@ -10,7 +10,7 @@ Usage:
   scripts/release-manifest.py --dir DIR --version 1.2.3 --repo owner/name \
       [--tag v1.2.3] [--notes-file notes.md] [--base-url URL]
 
-Updater packages are SnapIt-<version>-<os>-<arch>.zip, ...-setup.exe and
+Updater packages are Screencoat-<version>-<os>-<arch>.zip, ...-setup.exe and
 ...-dmg (or ...-dmg.dmg); every other file only goes into SHA256SUMS.txt.
 --base-url replaces the GitHub download URL, for testing against a local
 server.
@@ -25,7 +25,7 @@ import re
 import sys
 
 PACKAGE = (
-    r"^SnapIt-{version}-"
+    r"^Screencoat-{version}-"
     r"(?P<platform>macos-(?:aarch64|x86_64)|windows-(?:x86_64|aarch64))"
     r"(?P<suffix>-setup|-dmg)?"
     r"\.(?P<ext>zip|exe|dmg)$"
@@ -95,7 +95,7 @@ def main() -> int:
             "size": path.stat().st_size,
         }
     if not assets:
-        print(f"error: no SnapIt-{args.version}-* packages in {args.dir}", file=sys.stderr)
+        print(f"error: no Screencoat-{args.version}-* packages in {args.dir}", file=sys.stderr)
         return 1
 
     manifest = {
