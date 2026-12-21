@@ -1775,8 +1775,8 @@ fn capture_loop(
     // that explicitly sets `max_width` still gets the CPU box-mean fallback,
     // but the app never silently treats logical points as output pixels.
     let output_size = OutputSize::Native;
-    // A GIF or APNG has no extended range, so asking the compositor for
-    // half-float frames would only add tonemapping work on the capture thread.
+    // A GIF or APNG has no extended range. An SDR request still gets correct
+    // colours on an HDR display: the platform recorder tone-maps the frames.
     let dynamic_range = if options.hdr && matches!(options.format, RecordFormat::Mp4) {
         DynamicRange::Hdr
     } else {

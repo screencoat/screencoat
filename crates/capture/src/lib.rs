@@ -161,7 +161,10 @@ impl Screenshot {
         Some((width, height))
     }
 
-    /// Crop `region` (in monitor units) out of the HDR frame.
+    /// Crop `region` (in monitor units) out of the HDR frame. `None` when the
+    /// region itself has no highlights: HDR content elsewhere on the display
+    /// must not turn an SDR crop into a 16-bit PQ file, which looks washed out
+    /// in every program that ignores its colour tag.
     pub fn crop_hdr(&self, region: Region) -> Option<HdrImage> {
         let hdr = self.hdr.as_ref()?;
         let (x, y, width, height) = pixel_rect(
@@ -170,6 +173,7 @@ impl Screenshot {
             hdr.height(),
         )?;
         hdr.crop(x, y, width, height)
+            .filter(HdrImage::has_highlights)
     }
 }
 
@@ -1030,6 +1034,12 @@ mod tests {
         assert_eq!(cropped.pixel_f32(0, 0), hdr.pixel_f32(2, 2));
         assert_eq!(screenshot.crop(region).unwrap().dimensions(), (2, 2));
         assert_eq!(screenshot.crop_dimensions(region), Some((2, 2)));
+
+        // Pixels (0, 0) and (1, 0) are at most SDR white: the highlights in
+        // the rest of the frame do not make this region HDR.
+        let sdr = Region::new(0.0, 0.0, 1.0, 0.5);
+        assert_eq!(screenshot.crop_dimensions(sdr), Some((2, 1)));
+        assert!(screenshot.crop_hdr(sdr).is_none());
 
         // A region that starts on or past the frame's right and bottom edges
         // has no pixels.

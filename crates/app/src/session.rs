@@ -2119,7 +2119,7 @@ impl CaptureSession {
             result
                 .as_ref()
                 .map(|hdr| format!("{}x{}", hdr.width(), hdr.height()))
-                .unwrap_or_else(|| "no HDR frame in this shot".into())
+                .unwrap_or_else(|| "no highlights in this region, or no HDR frame".into())
         );
         result
     }
