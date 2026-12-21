@@ -8,7 +8,7 @@
   <a href="https://github.com/screencoat/screencoat/releases/latest"><img src="https://img.shields.io/github/v/release/screencoat/screencoat?sort=semver" alt="Release"></a>
 </p>
 
-<p align="center"><sub>A fork of <a href="https://github.com/jarven97/snapit">jarven97/snapit</a>, the original SnapIt. Earlier releases of Screencoat were called SnapIt too; the first launch moves their settings and history over.</sub></p>
+<p align="center"><sub>A fork of <a href="https://github.com/jarven97/snapit">jarven97/snapit</a>.</sub></p>
 
 Screencoat is a native screenshot tool for macOS and Windows, written in Rust with [gpui-kit](https://github.com/longbridge/gpui-kit) (Zed's GPUI) — no Electron, no WebView. It lives in the tray with no main window or launcher: a global shortcut freezes every display, and the overlay lets you copy, save, pin, recognize text or record a GIF / APNG / MP4 from the selection.
 
@@ -198,7 +198,7 @@ Choose the language of the text in your captures in **Settings → Text Recognit
 | [ocrs](https://github.com/robertknight/ocrs) | Fallback | Pure Rust, Latin script only, needs downloaded models |
 
 <p align="center">
-  <img src="assets/screenshots/en/ocr.png" width="820" alt="Text recognition results panel">
+  <img src="assets/screenshots/en/ocr.png" width="592" alt="Text recognition results panel">
 </p>
 <p align="center"><sub>Results panel: a result is copied automatically and can be copied again</sub></p>
 
@@ -268,7 +268,7 @@ Click Pin in the overlay toolbar, choose Pin Last Capture in the tray, or pick P
 Copying, saving, pinning, OCR and recording all store a copy in history (disable this in **Settings → History**). By default history keeps at most 200 entries, removing the oldest first; set **Max entries** to 0 to keep everything.
 
 <p align="center">
-  <img src="assets/screenshots/en/history.png" width="820" alt="History panel">
+  <img src="assets/screenshots/en/history.png" width="752" alt="History panel">
 </p>
 <p align="center"><sub>History panel with filters, thumbnails and per-entry actions</sub></p>
 

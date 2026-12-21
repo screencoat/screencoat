@@ -2317,14 +2317,14 @@ mod tests {
     fn parse_repo_accepts_github_repositories_and_rejects_the_placeholder() {
         assert_eq!(parse_repo("https://github.com/OWNER/Screencoat"), None);
         assert_eq!(
-            parse_repo("https://github.com/jarven97/snapit"),
-            Some("jarven97/snapit".into())
+            parse_repo("https://github.com/example/app"),
+            Some("example/app".into())
         );
         assert_eq!(
             parse_repo("https://github.com/a-b/c.d.git/"),
             Some("a-b/c.d".into())
         );
-        assert_eq!(parse_repo("jarven97/snapit"), Some("jarven97/snapit".into()));
+        assert_eq!(parse_repo("example/app"), Some("example/app".into()));
         assert_eq!(parse_repo("https://gitlab.com/a/b"), None);
         assert_eq!(parse_repo("https://github.com/a/b/tree/main"), None);
         assert_eq!(parse_repo(""), None);

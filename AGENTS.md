@@ -1,12 +1,12 @@
 # Screencoat — notes for coding agents
 
-This repository, `screencoat/screencoat`, is a fork of [`jarven97/snapit`](https://github.com/jarven97/snapit). The app was called SnapIt until December 2026. `crates/store/src/legacy.rs` moves the old data directories on the first launch, `autostart.rs` drops the old login entry, and the Windows setup removes an installed SnapIt. Release builds check this repository for updates (`SCREENCOAT_UPDATE_REPO` from the release workflow, otherwise `repository` in `Cargo.toml`).
+The repository is `screencoat/screencoat`. The app was called SnapIt until December 2026. `crates/store/src/legacy.rs` moves the old data directories on the first launch, `autostart.rs` drops the old login entry, and the Windows setup removes an installed SnapIt. Release builds check this repository for updates (`SCREENCOAT_UPDATE_REPO` from the release workflow, otherwise `repository` in `Cargo.toml`).
 
 Screenshot app for macOS and Windows. UI is [gpui-kit](https://github.com/longbridge/gpui-kit) on Zed GPUI. Capture freezes every monitor, opens one borderless overlay per display, then copy / save / OCR / GIF / APNG / MP4 / pin.
 
 Do not bump `gpui-kit` or the Rust toolchain without an explicit request. Prefer extending existing crates over rewriting the MVP.
 
-`vendor/xcap` is a git submodule (fork `screencoat/xcap`, itself a fork of `jarven97/xcap`) added to the workspace `exclude` and consumed as a path dependency, so changes made there need their own commit inside the submodule plus an updated gitlink in this repo. Clone with `--recursive`; CI/release checkouts must use `submodules: recursive`.
+`vendor/xcap` is a git submodule (fork `screencoat/xcap`) added to the workspace `exclude` and consumed as a path dependency, so changes made there need their own commit inside the submodule plus an updated gitlink in this repo. Clone with `--recursive`; CI/release checkouts must use `submodules: recursive`.
 
 User docs: `README.md` is the single English README (screenshots in `assets/screenshots/en/`) — update it together with user-visible changes. `CLAUDE.md` only points here.
 
