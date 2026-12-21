@@ -946,10 +946,7 @@ fn open_toolbar(session: &Entity<LiveSession>, cx: &mut App) -> Option<ToolbarWi
     .ok()?;
     window
         .update(cx, |_, window, cx| {
-            gpui_kit::base::Root::update(window, cx, |root, _, cx| {
-                root.style().background = Some(gpui_kit::transparent_black().into());
-                cx.notify();
-            });
+            crate::appearance::clear_root_background(window, cx);
         })
         .ok();
     Some(ToolbarWindow {
@@ -1525,6 +1522,7 @@ impl Render for LiveToolbar {
             with_shortcut(t!("live.tool.pointer"), cx),
             !mode.is_drawing(),
             false,
+            &theme,
         )
         .on_click(cx.listener(|this, _, _, cx| {
             this.session.update(cx, |session, cx| {
@@ -1571,6 +1569,7 @@ impl Render for LiveToolbar {
                 t!("live.stop").to_string(),
                 false,
                 false,
+                &theme,
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.session.update(cx, |session, cx| session.close(cx));
@@ -1581,7 +1580,7 @@ impl Render for LiveToolbar {
         // The same card and row as every other annotation toolbar, at a fixed
         // offset in a transparent window that `fit_window` keeps at the row's
         // size plus the room for the shadow and tooltips.
-        let card = capture_toolbar::toolbar_card(&theme)
+        let card = capture_toolbar::toolbar_card(&theme, None)
             .id("live-toolbar")
             .flex_none()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {

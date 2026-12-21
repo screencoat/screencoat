@@ -26,6 +26,7 @@ use crate::annotate::{
 use crate::annotation_style::{StyleControls, StyleEvent, ToolSet, wheel_changes_size};
 use crate::capture_toolbar;
 use crate::controller::Controller;
+use crate::glass::{Backdrop, Card};
 use crate::session::{
     AnnotationPick, CaptureIntent, CaptureSession, CropKey, ResizeHandle, SessionCommand,
 };
@@ -152,6 +153,8 @@ pub struct OverlayView {
     toolbar_position: Option<Point<Pixels>>,
     /// Exact rendered toolbar bounds, used for zero-jump drag start and clamping.
     toolbar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The blurred screenshot under the toolbar cards.
+    backdrop: RefCell<Backdrop>,
     /// In-progress toolbar drag.
     toolbar_drag: Option<ToolbarDrag>,
     _subscription: Subscription,
@@ -316,6 +319,7 @@ impl OverlayView {
             pointer: None,
             paint_cache: Arc::new(Mutex::new(PaintCache::default())),
             watermark_preview: RefCell::new(None),
+            backdrop: RefCell::default(),
             toast: None,
             recording: None,
             scroll_annotation: None,
@@ -438,10 +442,7 @@ impl OverlayView {
         self.toolbar_bounds.set(None);
         // The window root paints the theme background behind this view; with
         // the frozen frame gone it would cover the whole live screen.
-        gpui_kit::base::Root::update(window, cx, |root, _, cx| {
-            root.style().background = Some(gpui_kit::transparent_black().into());
-            cx.notify();
-        });
+        crate::appearance::clear_root_background(window, cx);
         #[cfg(target_os = "macos")]
         macos_window::set_window_level(window, level::RECORDING_OUTLINE);
         crate::native_window::make_recording_window(window);
@@ -1239,6 +1240,31 @@ impl OverlayView {
             .unwrap_or_else(|| toolbar_origin(selection, viewport, toolbar_size))
     }
 
+    /// The blurred part of the frozen screen under a toolbar card. `None` when
+    /// the user turned transparency off, and over a live screen (scrolling
+    /// capture), where the frozen frame no longer matches what is behind.
+    fn card_backdrop(
+        &self,
+        card: Card,
+        bounds: Bounds<Pixels>,
+        viewport: Size<Pixels>,
+        window: &mut Window,
+        cx: &App,
+    ) -> Option<Arc<RenderImage>> {
+        if self.scroll_annotation.is_some() || !crate::appearance::transparency_enabled() {
+            return None;
+        }
+        let frame = self.session.read(cx).frame(self.frame_ix)?;
+        let (image, stale) =
+            self.backdrop
+                .borrow_mut()
+                .pane(card, bounds, viewport, frame.pixels());
+        if let Some(stale) = stale {
+            let _ = window.drop_image(stale);
+        }
+        image
+    }
+
     /// Reuse the same controls when the available width forces a second row.
     fn image_style(
         &self,
@@ -1246,6 +1272,7 @@ impl OverlayView {
         origin: Point<Pixels>,
         viewport: Size<Pixels>,
         toolbar_size: Size<Pixels>,
+        window: &mut Window,
         cx: &Context<Self>,
     ) -> (Option<gpui_kit::Div>, Option<gpui_kit::Div>) {
         let Some(layer) = self.annotation_layer(cx) else {
@@ -1283,8 +1310,16 @@ impl OverlayView {
             return (Some(controls), None);
         }
         let row_size = size(px(STYLE_ROW_WIDTH), px(STYLE_ROW_HEIGHT));
-        let offset = style_row_origin(origin, viewport, toolbar_size, row_size) - origin;
-        let card = capture_toolbar::style_card(cx.theme(), controls)
+        let row_origin = style_row_origin(origin, viewport, toolbar_size, row_size);
+        let offset = row_origin - origin;
+        let backdrop = self.card_backdrop(
+            Card::Style,
+            Bounds::new(row_origin, row_size),
+            viewport,
+            window,
+            cx,
+        );
+        let card = capture_toolbar::style_card(cx.theme(), backdrop, controls)
             .absolute()
             .flex()
             .items_center()
@@ -1298,6 +1333,7 @@ impl OverlayView {
         &self,
         selection: Bounds<Pixels>,
         viewport: Bounds<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // Primary row: annotation tools, capture modes, then export actions.
@@ -1318,8 +1354,15 @@ impl OverlayView {
         let (inline_style, style_card) = if multi {
             (None, None)
         } else {
-            self.image_style(inline, origin, viewport.size, toolbar_size, cx)
+            self.image_style(inline, origin, viewport.size, toolbar_size, window, cx)
         };
+        let backdrop = self.card_backdrop(
+            Card::Toolbar,
+            Bounds::new(origin, toolbar_size),
+            viewport.size,
+            window,
+            cx,
+        );
         let right = selection.origin.x + selection.size.width;
         let anchored_right = right >= toolbar_width;
         let moved = self.toolbar_position.is_some();
@@ -1346,7 +1389,7 @@ impl OverlayView {
                 }
             })
             .child(
-                capture_toolbar::toolbar_card(&theme)
+                capture_toolbar::toolbar_card(&theme, backdrop)
                     .relative()
                     .map(|card| Self::toolbar_events(card, cx))
                     .child(
@@ -1404,6 +1447,7 @@ impl OverlayView {
                                     t!("overlay.scroll").to_string(),
                                     false,
                                     false,
+                                    &theme,
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| this.request(SessionCommand::Scroll, cx),
@@ -1422,6 +1466,7 @@ impl OverlayView {
                                     label,
                                     false,
                                     false,
+                                    &theme,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -1436,6 +1481,7 @@ impl OverlayView {
                                     t!("overlay.record.video").to_string(),
                                     false,
                                     false,
+                                    &theme,
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -1453,6 +1499,9 @@ impl OverlayView {
                             let copy_overlay = overlay.clone();
                             capture_toolbar::append_export_actions(
                                 toolbar,
+                                capture_toolbar::Row::SELECTION,
+                                viewport.size.width,
+                                &theme,
                                 "sel",
                                 capture_toolbar::ExportActionLabels::overlay(),
                                 false,
@@ -1710,11 +1759,8 @@ fn recording_frame(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let outline = if warning {
-        theme.warning
-    } else {
-        theme.primary
-    };
+    // The warning colour is too close to the orange accent for a thin line.
+    let outline = if warning { theme.danger } else { theme.primary };
     div()
         .size_full()
         .children(
@@ -2018,7 +2064,7 @@ impl OverlayView {
             bar_size,
         );
         let (inline_style, style_card) =
-            self.image_style(inline, bar_origin, viewport.size, bar_size, cx);
+            self.image_style(inline, bar_origin, viewport.size, bar_size, window, cx);
         let render_image = match &self.scroll_pause_render {
             Some((cached_rev, cached_img)) if *cached_rev == revision => cached_img.clone(),
             _ => {
@@ -2594,7 +2640,7 @@ impl Render for OverlayView {
             })
             .when_some(
                 committed_bounds.filter(|_| intent == CaptureIntent::Choose && !collecting),
-                |this, bounds| this.child(self.render_toolbar(bounds, viewport, cx)),
+                |this, bounds| this.child(self.render_toolbar(bounds, viewport, window, cx)),
             )
             .when_some(magnifier, |this, loupe| this.child(loupe))
             .when(collecting, |this| {

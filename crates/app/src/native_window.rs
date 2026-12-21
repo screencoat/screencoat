@@ -661,6 +661,83 @@ pub(crate) mod win {
         Some(handle.hwnd.get() as *mut std::ffi::c_void)
     }
 
+    /// Colour the system title bar. `dark` picks the caption buttons, the
+    /// `0xRRGGBB` colours need Windows 11 and are ignored before it.
+    pub fn set_title_bar(window: &Window, dark: bool, caption: u32, text: u32) {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DwmSetWindowAttribute,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WS_CAPTION,
+        };
+
+        let Some(hwnd) = hwnd(window) else {
+            return;
+        };
+        // Overlays, bars and pins have no title bar.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_CAPTION != WS_CAPTION {
+            return;
+        }
+        // COLORREF is 0x00BBGGRR.
+        let colorref = |rgb: u32| rgb.swap_bytes() >> 8;
+        for (attribute, value) in [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (DWMWA_CAPTION_COLOR, colorref(caption)),
+            (DWMWA_TEXT_COLOR, colorref(text)),
+        ] {
+            let result = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    attribute as u32,
+                    (&raw const value).cast(),
+                    size_of::<u32>() as u32,
+                )
+            };
+            if result < 0 {
+                log::debug!("title bar attribute {attribute} not applied: {result:#x}");
+            }
+        }
+        // The caption buttons keep their old colour until the frame is redrawn.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+
+    /// Settings > Personalization > Colors > Transparency effects. Windows
+    /// treats a missing value as on.
+    pub fn transparency_enabled() -> bool {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
+        };
+        use windows_sys::w;
+
+        let mut value = 1u32;
+        let mut size = size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("EnableTransparency"),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&raw mut value).cast(),
+                &raw mut size,
+            )
+        };
+        status != 0 || value != 0
+    }
+
     /// Toggle hit-test pass-through. Only layered windows honour
     /// `WS_EX_TRANSPARENT` for hit-testing, so pass-through adds
     /// `WS_EX_LAYERED` with a fully opaque layer alpha (DirectComposition

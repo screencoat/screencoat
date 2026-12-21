@@ -1852,34 +1852,35 @@ fn open_panel_window(
     };
     let opened = match panel {
         Panel::Ocr => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let handle = crate::appearance::open_glass_window(options, cx, |window, cx| {
                 cx.new(|cx| OcrView::new(controller, window, cx))
             })?
             .0;
             (handle, None)
         }
         Panel::Settings => {
-            let (handle, view) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| SettingsView::new_with_page(initial_settings_page, window, cx))
-            })?;
+            let (handle, view) =
+                crate::appearance::open_glass_window(options, cx, move |window, cx| {
+                    cx.new(|cx| SettingsView::new_with_page(initial_settings_page, window, cx))
+                })?;
             (handle, Some(view.downgrade()))
         }
         Panel::History => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let handle = crate::appearance::open_glass_window(options, cx, |window, cx| {
                 cx.new(|cx| HistoryView::new(window, cx))
             })?
             .0;
             (handle, None)
         }
         Panel::Permissions => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let handle = crate::appearance::open_glass_window(options, cx, |window, cx| {
                 cx.new(|cx| PermissionView::new(controller, window, cx))
             })?
             .0;
             (handle, None)
         }
         Panel::Update => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let handle = crate::appearance::open_glass_window(options, cx, |window, cx| {
                 cx.new(|cx| UpdateView::new(window, cx))
             })?
             .0;

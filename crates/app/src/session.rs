@@ -157,6 +157,11 @@ impl SessionFrame {
         self.frame.image()
     }
 
+    /// The frozen screen in RGBA.
+    pub fn pixels(&self) -> &RgbaImage {
+        self.frame.shot.image()
+    }
+
     pub fn display_id(&self) -> Option<DisplayId> {
         self.display_id
     }

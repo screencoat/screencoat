@@ -3711,7 +3711,7 @@ impl Render for WatermarkEditor {
             .size_full()
             .min_h_0()
             .overflow_hidden()
-            .bg(cx.theme().background)
+            .bg(crate::appearance::panel_surface(cx))
             .text_color(cx.theme().foreground)
             .child(template_bar)
             .child(
@@ -3824,7 +3824,7 @@ pub(crate) fn open_window(
         display_id,
         ..Default::default()
     };
-    let handle = gpui_kit::open_window(options, cx, |window, cx| {
+    let handle = crate::appearance::open_glass_window(options, cx, move |window, cx| {
         cx.new(|cx| WatermarkEditor::new(target, template_id, fallback_name, preset, window, cx))
     })?
     .0;

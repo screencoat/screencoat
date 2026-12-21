@@ -24,6 +24,7 @@ mod controller;
 mod events;
 mod export;
 mod geometry;
+mod glass;
 mod history_image;
 mod history_store;
 mod history_view;
@@ -152,6 +153,7 @@ fn main() {
     // Tray-only: never open a home/launcher window on launch.
     app.run(move |cx| {
         gpui_kit::init(cx);
+        appearance::init(cx);
         AppSettings::init(&dirs, cx);
         i18n::apply(AppSettings::get(cx));
         HistoryStore::init(dirs.history_dir(), cx);

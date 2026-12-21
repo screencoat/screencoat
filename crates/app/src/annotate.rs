@@ -2084,7 +2084,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
             point(origin.x + px(x * zoom), origin.y + px(y * zoom)),
             size(px(w * zoom), px(h * zoom)),
         );
-        stroke_gpui_box(window, outline, rgb(0x3B82F6), px(1.));
+        stroke_gpui_box(window, outline, rgb(crate::appearance::ACCENT), px(1.));
     }
     // Grab points for the second-pass edit; live only, like the outline. Only
     // a picked shape has any, so this doubles as the pick check.
@@ -2103,7 +2103,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 size(px(HANDLE_SIZE), px(HANDLE_SIZE)),
             );
             window.paint_quad(fill(box_, rgb(0xFFFFFF)));
-            stroke_gpui_box(window, box_, rgb(0x3B82F6), px(1.));
+            stroke_gpui_box(window, box_, rgb(crate::appearance::ACCENT), px(1.));
         }
     }
 }
@@ -2411,7 +2411,7 @@ fn paint_gpui_text(
         stroke_gpui_box(
             window,
             text_edit_box(pos, line.width(), font_size),
-            rgb(0x3B82F6),
+            rgb(crate::appearance::ACCENT),
             px(1.),
         );
     }

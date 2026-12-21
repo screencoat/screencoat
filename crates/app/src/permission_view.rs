@@ -121,7 +121,7 @@ fn permission_row(
 
 impl Render for PermissionView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = cx.theme().background;
+        let background = appearance::panel_surface(cx);
         let foreground = cx.theme().foreground;
         let muted_foreground = cx.theme().muted_foreground;
         let rows = self.rows(cx);
