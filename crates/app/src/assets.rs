@@ -51,7 +51,7 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// The default component icons plus the few extra Lucide icons SnapIt uses.
+/// The default component icons plus the few extra Lucide icons Screencoat uses.
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {

@@ -1,4 +1,4 @@
-//! Native window flags SnapIt sets beyond what GPUI exposes: macOS window
+//! Native window flags Screencoat sets beyond what GPUI exposes: macOS window
 //! levels and pre-placement, click-through, capture exclusion, the caption
 //! drag of titlebar-less windows, non-activating control windows, the display
 //! under the pointer, and handing focus back to another app.
@@ -30,7 +30,7 @@ pub mod level {
     pub const RECORDING_OUTLINE: isize = 100;
     /// Live drawing canvases stay under the recording outline, so strokes
     /// outside the recorded region are dimmed like the rest of the screen,
-    /// and under every SnapIt control.
+    /// and under every Screencoat control.
     pub const LIVE_CANVAS: isize = 99;
 }
 
@@ -179,7 +179,7 @@ pub(crate) fn open_popup<R: OpenedWindow>(
 }
 
 /// The number ScreenCaptureKit knows this window by, for the keep-lists of
-/// SnapIt's own recordings and HDR screenshots. Only macOS needs one: Windows
+/// Screencoat's own recordings and HDR screenshots. Only macOS needs one: Windows
 /// capture includes every window that is not excluded with
 /// `WDA_EXCLUDEFROMCAPTURE`.
 pub(crate) fn capture_window_number(window: &Window) -> Option<u32> {
@@ -493,7 +493,7 @@ pub(crate) fn display_under_cursor() -> Option<DisplayId> {
 }
 
 /// Whatever had keyboard focus in another app, so it can get it back after
-/// SnapIt took focus for a while (live drawing).
+/// Screencoat took focus for a while (live drawing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FocusTarget {
     #[cfg(target_os = "windows")]
@@ -503,7 +503,7 @@ pub(crate) struct FocusTarget {
 }
 
 impl FocusTarget {
-    /// The foreground window or app, unless it is SnapIt itself.
+    /// The foreground window or app, unless it is Screencoat itself.
     pub(crate) fn current() -> Option<Self> {
         #[cfg(target_os = "windows")]
         {
@@ -541,7 +541,7 @@ impl FocusTarget {
         }
     }
 
-    /// Hand focus back. Only works while SnapIt is in the foreground, which it
+    /// Hand focus back. Only works while Screencoat is in the foreground, which it
     /// is whenever it took the focus in the first place.
     pub(crate) fn restore(self) {
         #[cfg(target_os = "windows")]
@@ -559,7 +559,7 @@ impl FocusTarget {
 }
 
 /// Give up keyboard focus when there is no app to hand it back to: macOS
-/// deactivates SnapIt so the next app in line becomes active. On Windows the
+/// deactivates Screencoat so the next app in line becomes active. On Windows the
 /// activation simply stays until the user clicks elsewhere.
 pub(crate) fn resign_focus() {
     #[cfg(target_os = "macos")]
@@ -585,7 +585,7 @@ pub(crate) fn begin_drag(window: &mut Window) {
     win::caption_drag(window);
 }
 
-/// PID of the frontmost other application (when SnapIt itself is not frontmost).
+/// PID of the frontmost other application (when Screencoat itself is not frontmost).
 pub fn frontmost_other_app() -> Option<i32> {
     #[cfg(target_os = "macos")]
     {
@@ -597,7 +597,7 @@ pub fn frontmost_other_app() -> Option<i32> {
     }
 }
 
-/// Activates SnapIt alone (on macOS, without NSApplicationActivateAllWindows) so
+/// Activates Screencoat alone (on macOS, without NSApplicationActivateAllWindows) so
 /// settings/history/watermark windows already open in the background are not pulled
 /// to the front along with it.
 #[cfg(target_os = "macos")]
@@ -606,7 +606,7 @@ pub fn activate_app_single_window() {
 }
 
 /// After a capture/recording ends, hands focus back to the previously frontmost
-/// app, so AppKit does not automatically promote another open SnapIt window to
+/// app, so AppKit does not automatically promote another open Screencoat window to
 /// key window on top of the window the user was working in.
 pub fn restore_frontmost_app(pid: i32) {
     #[cfg(target_os = "macos")]
@@ -659,6 +659,83 @@ pub(crate) mod win {
             return None;
         };
         Some(handle.hwnd.get() as *mut std::ffi::c_void)
+    }
+
+    /// Colour the system title bar. `dark` picks the caption buttons, the
+    /// `0xRRGGBB` colours need Windows 11 and are ignored before it.
+    pub fn set_title_bar(window: &Window, dark: bool, caption: u32, text: u32) {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+            DwmSetWindowAttribute,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_NOZORDER, SetWindowPos, WS_CAPTION,
+        };
+
+        let Some(hwnd) = hwnd(window) else {
+            return;
+        };
+        // Overlays, bars and pins have no title bar.
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+        if style & WS_CAPTION != WS_CAPTION {
+            return;
+        }
+        // COLORREF is 0x00BBGGRR.
+        let colorref = |rgb: u32| rgb.swap_bytes() >> 8;
+        for (attribute, value) in [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (DWMWA_CAPTION_COLOR, colorref(caption)),
+            (DWMWA_TEXT_COLOR, colorref(text)),
+        ] {
+            let result = unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    attribute as u32,
+                    (&raw const value).cast(),
+                    size_of::<u32>() as u32,
+                )
+            };
+            if result < 0 {
+                log::debug!("title bar attribute {attribute} not applied: {result:#x}");
+            }
+        }
+        // The caption buttons keep their old colour until the frame is redrawn.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+
+    /// Settings > Personalization > Colors > Transparency effects. Windows
+    /// treats a missing value as on.
+    pub fn transparency_enabled() -> bool {
+        use windows_sys::Win32::System::Registry::{
+            HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
+        };
+        use windows_sys::w;
+
+        let mut value = 1u32;
+        let mut size = size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("EnableTransparency"),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&raw mut value).cast(),
+                &raw mut size,
+            )
+        };
+        status != 0 || value != 0
     }
 
     /// Toggle hit-test pass-through. Only layered windows honour
@@ -995,7 +1072,7 @@ pub(crate) mod win {
 
     /// While installed, cloaks every GPUI window this thread creates at its
     /// `WM_CREATE`, which is before GPUI's `SetWindowPlacement` shows it. No
-    /// SnapIt code runs between `CreateWindowExW` and that show, so a
+    /// Screencoat code runs between `CreateWindowExW` and that show, so a
     /// creation hook is the only deterministic place to cloak.
     pub struct CloakNewWindows {
         hook: windows_sys::Win32::UI::WindowsAndMessaging::HHOOK,
@@ -1473,7 +1550,7 @@ pub(crate) mod macos {
         }
     }
 
-    /// Show a pre-placed window without making it key or activating SnapIt
+    /// Show a pre-placed window without making it key or activating Screencoat
     /// (live drawing canvases in pass-through).
     pub fn reveal_passive(window: &mut Window, level: isize) {
         let Some(native_window) = native_window(window) else {
@@ -1552,7 +1629,7 @@ pub(crate) mod macos {
         }
     }
 
-    /// A panel that takes clicks without activating SnapIt
+    /// A panel that takes clicks without activating Screencoat
     /// (`NSWindowStyleMaskNonactivatingPanel`) and only becomes key when a
     /// control needs the keyboard.
     pub fn make_non_activating(window: &mut Window) {

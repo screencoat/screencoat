@@ -1,4 +1,4 @@
-//! Live scrolling screenshot capture session built on `snapit-capture`.
+//! Live scrolling screenshot capture session built on `screencoat-capture`.
 
 use std::{
     collections::VecDeque,
@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use snapit_capture::{
+use screencoat_capture::{
     DiskImage, DynamicRange, LiveFrameData, LiveFrameWait, LiveRecorder, OutputSize, Region,
     RegionCapturer, RgbaImage,
 };
@@ -151,11 +151,11 @@ impl ScrollSession {
         if start.cancelled.load(Ordering::Relaxed) {
             anyhow::bail!("scroll capture cancelled");
         }
-        if !snapit_capture::screen_recording_granted() {
+        if !screencoat_capture::screen_recording_granted() {
             return Err(anyhow!("screen recording permission is not granted"));
         }
 
-        let center = snapit_capture::monitors()
+        let center = screencoat_capture::monitors()
             .ok()
             .and_then(|monitors| monitors.into_iter().find(|m| m.id == monitor_id))
             .map(|m| {
@@ -171,7 +171,7 @@ impl ScrollSession {
 
         let snap_clone = snapshot.clone();
         let thread = thread::Builder::new()
-            .name("snapit-scroll".into())
+            .name("screencoat-scroll".into())
             .spawn(move || {
                 capture_loop(
                     monitor_id, region, center, options, cmd_rx, snap_clone, ready_tx,
@@ -754,9 +754,9 @@ fn capture_loop(
     let grab_fps = options.fps;
     let grab_scale = options.scale;
     let grab_thread = thread::Builder::new()
-        .name("snapit-scroll-grab".into())
+        .name("screencoat-scroll-grab".into())
         .spawn(move || {
-            let pool = snapit_capture::FrameBufferPool::new(XCAP_BUFFER_POOL_MAX);
+            let pool = screencoat_capture::FrameBufferPool::new(XCAP_BUFFER_POOL_MAX);
             let live = match LiveRecorder::start_with_tuning(
                 monitor_id,
                 region,
@@ -947,7 +947,7 @@ fn capture_loop(
         (pause_frame.as_ref(), pause_revision),
     );
     let _ = ready_tx.send(Ok(()));
-    let display_hz = snapit_capture::monitor_refresh_rate(monitor_id);
+    let display_hz = screencoat_capture::monitor_refresh_rate(monitor_id);
     log::info!(
         "scroll capture started: {}x{} fps={} display_hz={:?} speed={:?}",
         stitcher.width(),
@@ -969,7 +969,7 @@ fn capture_loop(
         let pulse_intervened = pulse_intervened.clone();
         let pulse_backpressured = pulse_backpressured.clone();
         thread::Builder::new()
-            .name("snapit-scroll-pulse".into())
+            .name("screencoat-scroll-pulse".into())
             .spawn(move || {
                 let mut was_enabled = false;
                 let mut next_pulse_at = Instant::now();

@@ -1,5 +1,5 @@
 [package]
-name = "snapit"
+name = "screencoat"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,7 +7,7 @@ publish.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "snapit"
+name = "screencoat"
 path = "src/main.rs"
 
 [dependencies]
@@ -19,11 +19,11 @@ log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-snapit-capture.workspace = true
-snapit-ocr.workspace = true
-snapit-recorder.workspace = true
-snapit-scroll.workspace = true
-snapit-store.workspace = true
+screencoat-capture.workspace = true
+screencoat-ocr.workspace = true
+screencoat-recorder.workspace = true
+screencoat-scroll.workspace = true
+screencoat-store.workspace = true
 chrono.workspace = true
 rust-i18n.workspace = true
 tiny-skia = "0.12"
@@ -32,7 +32,7 @@ global-hotkey = "0.10"
 tray-icon = { version = "0.27", default-features = false }
 auto-launch = "0.6"
 
-# Embeds `assets/snapit.ico` as resource 1, which gpui-pre-windows loads as the
+# Embeds `assets/screencoat.ico` as resource 1, which gpui-pre-windows loads as the
 # window/taskbar icon (and Explorer shows on the exe). No-op off Windows.
 [build-dependencies]
 embed-resource = "3"
@@ -48,6 +48,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",

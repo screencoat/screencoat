@@ -20,7 +20,7 @@ impl Controller {
         cx.spawn(async move |this, cx| {
             let engine = cx
                 .background_spawn(async move {
-                    let engine = snapit_ocr::engine_with(&options)?;
+                    let engine = screencoat_ocr::engine_with(&options)?;
                     engine.prewarm()?;
                     Ok::<_, anyhow::Error>(engine)
                 })
@@ -63,9 +63,9 @@ impl Controller {
                 .background_spawn(async move {
                     let engine: Arc<dyn OcrEngine> = match engine {
                         Some(engine) => engine,
-                        None => Arc::from(snapit_ocr::engine_with(&options)?),
+                        None => Arc::from(screencoat_ocr::engine_with(&options)?),
                     };
-                    let blocks = snapit_ocr::recognize_rows(
+                    let blocks = screencoat_ocr::recognize_rows(
                         engine.as_ref(),
                         clean_sdr.width(),
                         clean_sdr.height(),
@@ -83,7 +83,7 @@ impl Controller {
                 let text = result
                     .as_ref()
                     .ok()
-                    .map(|(_, blocks)| snapit_ocr::blocks_to_text(blocks));
+                    .map(|(_, blocks)| screencoat_ocr::blocks_to_text(blocks));
                 HistoryStore::global(cx).update(cx, |history, cx| {
                     history.add_image(composition, scale, text.clone(), cx)
                 });

@@ -1,18 +1,18 @@
 //! Record the top-left 400x300 (monitor units) of the primary monitor to MP4:
-//! `cargo run -p snapit-recorder --example record_video -- out.mp4 3`
+//! `cargo run -p screencoat-recorder --example record_video -- out.mp4 3`
 
 use std::time::Duration;
 
-use snapit_capture::Region;
-use snapit_recorder::{RecordFormat, RecordOptions, Recorder};
+use screencoat_capture::Region;
+use screencoat_recorder::{RecordFormat, RecordOptions, Recorder};
 
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
-    let output = args.next().unwrap_or_else(|| "snapit-test.mp4".into());
+    let output = args.next().unwrap_or_else(|| "screencoat-test.mp4".into());
     let seconds: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(3);
     // Passing a width exercises the same downscale path the overlay asks for.
     let max_width: Option<u32> = args.next().and_then(|s| s.parse().ok());
-    let monitor = snapit_capture::monitors()?
+    let monitor = screencoat_capture::monitors()?
         .into_iter()
         .find(|m| m.is_primary)
         .ok_or_else(|| anyhow::anyhow!("no primary monitor"))?;

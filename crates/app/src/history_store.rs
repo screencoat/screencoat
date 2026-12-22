@@ -8,8 +8,8 @@ use std::{
 
 use anyhow::Result;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
-use snapit_capture::RgbaImage;
-use snapit_store::{EntryKind, History, HistoryEntry, Limits, NewEntry};
+use screencoat_capture::RgbaImage;
+use screencoat_store::{EntryKind, History, HistoryEntry, Limits, NewEntry};
 
 use crate::export::ExportComposition;
 use crate::settings::AppSettings;
@@ -409,7 +409,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("snapit-history-store-{tag}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("screencoat-history-store-{tag}-{nanos}"));
         (HistoryStore::open(dir.clone(), true), dir)
     }
 

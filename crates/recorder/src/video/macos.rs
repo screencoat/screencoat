@@ -37,7 +37,7 @@ use objc2_core_video::{
     kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
 };
 use objc2_foundation::{NSError, NSMutableDictionary, NSNumber, NSString, NSURL};
-use snapit_capture::{HdrImage, RgbaImage};
+use screencoat_capture::{HdrImage, RgbaImage};
 
 use super::{bitrate, hdr, prepare_video};
 use crate::{FrameData, FrameSink, RecordOptions};
@@ -884,7 +884,7 @@ mod hdr_sink_tests {
     use super::*;
     use crate::RecordFormat;
     use crate::video::hdr::synth_solid;
-    use snapit_capture::{PixelRect, RasterLayer, RasterTile};
+    use screencoat_capture::{PixelRect, RasterLayer, RasterTile};
 
     fn watermark() -> Arc<RasterLayer> {
         Arc::new(RasterLayer {
@@ -904,7 +904,7 @@ mod hdr_sink_tests {
     #[test]
     #[ignore = "encodes with the system H.264 encoder and writes a file"]
     fn sdr_sink_keeps_native_dimensions_and_tags_bt709() {
-        let path = std::env::temp_dir().join("snapit-sdr-macos-test.mp4");
+        let path = std::env::temp_dir().join("screencoat-sdr-macos-test.mp4");
         let _ = std::fs::remove_file(&path);
         let options = RecordOptions::default()
             .with_format(RecordFormat::Mp4)
@@ -955,12 +955,12 @@ mod hdr_sink_tests {
     /// pipeline and read the container back. The frames are built by hand, so
     /// this checks the HEVC Main10 path on a machine whose display need not be
     /// in HDR mode. Run it with
-    /// `cargo test -p snapit-recorder hdr_sink -- --ignored`, then play the
+    /// `cargo test -p screencoat-recorder hdr_sink -- --ignored`, then play the
     /// file it names.
     #[test]
     #[ignore = "encodes with the system HEVC encoder and writes a file"]
     fn main10_sink_writes_an_hdr10_container() {
-        let path = std::env::temp_dir().join("snapit-main10-macos-test.mp4");
+        let path = std::env::temp_dir().join("screencoat-main10-macos-test.mp4");
         let _ = std::fs::remove_file(&path);
         let options = RecordOptions::default()
             .with_format(RecordFormat::Mp4)

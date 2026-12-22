@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use chrono::Local;
+use chrono::{DateTime, Datelike as _, Local};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
@@ -20,7 +20,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img,
     prelude::FluentBuilder as _, px,
 };
-use snapit_store::{EntryKind, HistoryEntry};
+use screencoat_store::{EntryKind, HistoryEntry};
 
 use crate::{
     appearance, clipboard,
@@ -173,9 +173,9 @@ impl HistoryView {
                     )
                     .child(
                         Button::new("clear-history")
-                            .danger()
+                            .ghost()
                             .small()
-                            .icon(IconName::Delete)
+                            .icon(LucideIcon::Trash)
                             .label(t!("history.clear.ok").to_string())
                             .disabled(is_empty)
                             .on_click(
@@ -223,11 +223,7 @@ impl HistoryView {
         let store = self.store.read(cx);
         let file = store.file_path(entry);
         let thumbnail = store.thumbnail_path(entry);
-        let created = entry
-            .created_at
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
+        let created = created_label(entry.created_at.with_timezone(&Local), Local::now());
         let details = format!(
             "{} × {} · {}",
             entry.width,
@@ -252,9 +248,7 @@ impl HistoryView {
             .id(SharedString::from(format!("history-{id}")))
             .gap_3()
             .p_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
+            .rounded(theme.radius_lg)
             .hover(move |this| this.bg(hover))
             .child(
                 div()
@@ -365,7 +359,7 @@ impl HistoryView {
                         Button::new(SharedString::from(format!("{id}-delete")))
                             .ghost()
                             .small()
-                            .icon(IconName::Delete)
+                            .icon(LucideIcon::Trash)
                             .tooltip(t!("history.delete").to_string())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.store.update(cx, |store, cx| store.remove(&id, cx))
@@ -373,6 +367,18 @@ impl HistoryView {
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// "Today, 14:05", "Yesterday, 14:05", then the date; the year only when it
+/// is not the current one.
+fn created_label(created: DateTime<Local>, now: DateTime<Local>) -> String {
+    let time = created.format("%H:%M").to_string();
+    match (now.date_naive() - created.date_naive()).num_days() {
+        0 => t!("history.today", time = time).to_string(),
+        1 => t!("history.yesterday", time = time).to_string(),
+        _ if created.year() == now.year() => format!("{}, {time}", created.format("%b %-d")),
+        _ => format!("{}, {time}", created.format("%b %-d, %Y")),
     }
 }
 
@@ -453,7 +459,7 @@ impl Render for HistoryView {
         };
         let theme = cx.theme();
         let (background, foreground, muted, danger) = (
-            theme.background,
+            appearance::panel_surface(cx),
             theme.foreground,
             theme.muted_foreground,
             theme.danger,
@@ -508,5 +514,28 @@ impl Render for HistoryView {
                 )
             })
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    #[test]
+    fn recent_entries_name_the_day_and_older_ones_the_date() {
+        let at = |y, m, d, h, min| Local.with_ymd_and_hms(y, m, d, h, min, 0).unwrap();
+        let now = at(2026, 3, 10, 0, 30);
+        assert_eq!(created_label(at(2026, 3, 10, 0, 5), now), "Today, 00:05");
+        // Calendar days count, not 24-hour spans.
+        assert_eq!(
+            created_label(at(2026, 3, 9, 23, 50), now),
+            "Yesterday, 23:50"
+        );
+        assert_eq!(created_label(at(2026, 1, 2, 9, 0), now), "Jan 2, 09:00");
+        assert_eq!(
+            created_label(at(2025, 12, 31, 9, 0), now),
+            "Dec 31, 2025, 09:00"
+        );
     }
 }

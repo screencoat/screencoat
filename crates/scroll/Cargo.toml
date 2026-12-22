@@ -1,5 +1,5 @@
 [package]
-name = "snapit-scroll"
+name = "screencoat-scroll"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 anyhow.workspace = true
 image.workspace = true
 log.workspace = true
-snapit-capture.workspace = true
+screencoat-capture.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [

@@ -29,7 +29,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AsyncApp, Axis, Bounds, Context, Div, ElementId,
+    Animation, AnimationExt as _, AnyElement, App, AsyncApp, Bounds, Context, Div, ElementId,
     Entity, FocusHandle, Hsla, IntoElement, Keystroke, Modifiers, ParentElement as _,
     PathPromptOptions, Pixels, Point, Render, RenderImage, SharedString, Styled as _, Subscription,
     Window, canvas, div, fill, point,
@@ -37,9 +37,9 @@ use gpui_kit::{
     prelude::{InteractiveElement as _, StatefulInteractiveElement as _},
     px, rgb, size,
 };
-use snapit_capture::RgbaImage;
-use snapit_recorder::{CLICK_DURATION, ClickEffect, ClickEffectGroup};
-use snapit_store::{
+use screencoat_capture::RgbaImage;
+use screencoat_recorder::{CLICK_DURATION, ClickEffect, ClickEffectGroup};
+use screencoat_store::{
     Config, HistoryConfig, Hotkeys, ImageFormat, RecordingConfig, ThemePreference, WatermarkConfig,
     WatermarkPlacement, WatermarkPreset, WatermarkTarget,
 };
@@ -513,8 +513,7 @@ impl SettingsView {
                                     AppSettings::update(cx, |config| config.capture.save_dir = None)
                                 },
                             ),
-                        )
-                        .layout(Axis::Vertical),
+                        ),
                         SettingItem::new(
                             t!("settings.image_format").to_string(),
                             SettingField::dropdown(
@@ -652,160 +651,154 @@ impl SettingsView {
         SettingPage::new(t!("settings.page.recording").to_string())
             .icon(Icon::new(IconName::Play))
             .group(
-                SettingGroup::new()
-                    .title(t!("settings.group.recording").to_string())
-                    .items([
-                        SettingItem::new(
-                            t!("settings.animation_format").to_string(),
-                            SettingField::dropdown(
-                                ANIMATION_FORMATS
-                                    .iter()
-                                    .map(|(value, key)| {
-                                        ((*value).into(), t!(*key).to_string().into())
-                                    })
-                                    .collect(),
-                                |cx: &App| {
-                                    AppSettings::get(cx)
-                                        .recording
-                                        .animation_format
-                                        .clone()
-                                        .into()
-                                },
-                                |value: SharedString, cx: &mut App| {
-                                    AppSettings::update(cx, |config| {
-                                        config.recording.animation_format = value.to_string()
-                                    })
-                                },
-                            )
-                            .default_value("gif"),
-                        )
-                        .description(t!("settings.animation_format.desc").to_string()),
-                        SettingItem::new(
-                            t!("settings.fps.gif").to_string(),
-                            SettingField::number_input(
-                                NumberFieldOptions {
-                                    min: min_fps as f64,
-                                    max: max_fps as f64,
-                                    step: 1.,
-                                },
-                                |cx: &App| AppSettings::get(cx).recording.gif_fps as f64,
-                                |value: f64, cx: &mut App| {
-                                    AppSettings::update(cx, |config| {
-                                        config.recording.gif_fps = value.round() as u32
-                                    })
-                                },
-                            )
-                            .w_48()
-                            .default_value(defaults.gif_fps as f64),
-                        )
-                        .description(t!("settings.fps.gif.desc").to_string()),
-                        SettingItem::new(
-                            t!("settings.fps.mp4").to_string(),
-                            SettingField::number_input(
-                                NumberFieldOptions {
-                                    min: min_fps as f64,
-                                    max: max_fps as f64,
-                                    step: 1.,
-                                },
-                                |cx: &App| AppSettings::get(cx).recording.mp4_fps as f64,
-                                |value: f64, cx: &mut App| {
-                                    AppSettings::update(cx, |config| {
-                                        config.recording.mp4_fps = value.round() as u32
-                                    })
-                                },
-                            )
-                            .w_48()
-                            .default_value(defaults.mp4_fps as f64),
-                        )
-                        .description(t!("settings.fps.mp4.desc").to_string()),
-                        SettingItem::new(
-                            t!("settings.mp4_bitrate").to_string(),
-                            SettingField::number_input(
-                                NumberFieldOptions {
-                                    min: 0.,
-                                    max: u32::MAX as f64,
-                                    step: 1.,
-                                },
-                                |cx: &App| {
-                                    AppSettings::get(cx).recording.mp4_bitrate_kbps.unwrap_or(0)
-                                        as f64
-                                },
-                                |value: f64, cx: &mut App| {
-                                    AppSettings::update(cx, |config| {
-                                        config.recording.mp4_bitrate_kbps =
-                                            Some(value.round() as u32);
-                                    });
-                                },
-                            )
-                            .w_48()
-                            .default_value(0.),
-                        )
-                        .description(t!("settings.mp4_bitrate.desc").to_string()),
-                        SettingItem::new(
-                            t!("settings.max_duration").to_string(),
-                            SettingField::number_input(
-                                NumberFieldOptions {
-                                    min: min_secs as f64,
-                                    max: max_secs as f64,
-                                    step: 5.,
-                                },
-                                |cx: &App| AppSettings::get(cx).recording.max_duration_secs as f64,
-                                |value: f64, cx: &mut App| {
-                                    AppSettings::update(cx, |config| {
-                                        config.recording.max_duration_secs = value.round() as u32
-                                    })
-                                },
-                            )
-                            .w_48()
-                            .default_value(defaults.max_duration_secs as f64),
-                        )
-                        .description(t!("settings.max_duration.desc").to_string()),
-                        SettingItem::new(
-                            t!("settings.capture_cursor").to_string(),
-                            SettingField::switch(
-                                |cx: &App| AppSettings::get(cx).recording.captures_cursor,
-                                |value: bool, cx: &mut App| {
-                                    AppSettings::update(cx, |config| {
-                                        config.recording.captures_cursor = value
-                                    })
-                                },
-                            )
-                            .default_value(defaults.captures_cursor),
-                        )
-                        .description(t!("settings.capture_cursor.desc").to_string()),
-                        SettingItem::render({
-                            let view = view.clone();
-                            move |options, _, cx| click_effect_setting(&view, options, cx)
-                        })
-                        .on_reset(
+                SettingGroup::new().items([
+                    SettingItem::new(
+                        t!("settings.animation_format").to_string(),
+                        SettingField::dropdown(
+                            ANIMATION_FORMATS
+                                .iter()
+                                .map(|(value, key)| ((*value).into(), t!(*key).to_string().into()))
+                                .collect(),
                             |cx: &App| {
-                                let recording = &AppSettings::get(cx).recording;
-                                !recording.click_effects || recording.click_effect != "ring"
+                                AppSettings::get(cx)
+                                    .recording
+                                    .animation_format
+                                    .clone()
+                                    .into()
                             },
-                            |_, cx: &mut App| {
+                            |value: SharedString, cx: &mut App| {
                                 AppSettings::update(cx, |config| {
-                                    config.recording.click_effects = true;
-                                    config.recording.click_effect = "ring".to_string();
+                                    config.recording.animation_format = value.to_string()
                                 })
                             },
                         )
-                        .keywords([
-                            t!("settings.click_effects").to_string(),
-                            t!("settings.click_effect").to_string(),
-                            t!("settings.click_effects.desc").to_string(),
-                        ]),
-                        SettingItem::new(
-                            t!("settings.recording_hdr").to_string(),
-                            SettingField::switch(
-                                |cx: &App| AppSettings::get(cx).recording.hdr,
-                                |value: bool, cx: &mut App| {
-                                    AppSettings::update(cx, |config| config.recording.hdr = value)
-                                },
-                            )
-                            .default_value(defaults.hdr),
+                        .default_value("gif"),
+                    )
+                    .description(t!("settings.animation_format.desc").to_string()),
+                    SettingItem::new(
+                        t!("settings.fps.gif").to_string(),
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: min_fps as f64,
+                                max: max_fps as f64,
+                                step: 1.,
+                            },
+                            |cx: &App| AppSettings::get(cx).recording.gif_fps as f64,
+                            |value: f64, cx: &mut App| {
+                                AppSettings::update(cx, |config| {
+                                    config.recording.gif_fps = value.round() as u32
+                                })
+                            },
                         )
-                        .description(t!("settings.recording_hdr.desc").to_string()),
+                        .w_48()
+                        .default_value(defaults.gif_fps as f64),
+                    )
+                    .description(t!("settings.fps.gif.desc").to_string()),
+                    SettingItem::new(
+                        t!("settings.fps.mp4").to_string(),
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: min_fps as f64,
+                                max: max_fps as f64,
+                                step: 1.,
+                            },
+                            |cx: &App| AppSettings::get(cx).recording.mp4_fps as f64,
+                            |value: f64, cx: &mut App| {
+                                AppSettings::update(cx, |config| {
+                                    config.recording.mp4_fps = value.round() as u32
+                                })
+                            },
+                        )
+                        .w_48()
+                        .default_value(defaults.mp4_fps as f64),
+                    )
+                    .description(t!("settings.fps.mp4.desc").to_string()),
+                    SettingItem::new(
+                        t!("settings.mp4_bitrate").to_string(),
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 0.,
+                                max: u32::MAX as f64,
+                                step: 1.,
+                            },
+                            |cx: &App| {
+                                AppSettings::get(cx).recording.mp4_bitrate_kbps.unwrap_or(0) as f64
+                            },
+                            |value: f64, cx: &mut App| {
+                                AppSettings::update(cx, |config| {
+                                    config.recording.mp4_bitrate_kbps = Some(value.round() as u32);
+                                });
+                            },
+                        )
+                        .w_48()
+                        .default_value(0.),
+                    )
+                    .description(t!("settings.mp4_bitrate.desc").to_string()),
+                    SettingItem::new(
+                        t!("settings.max_duration").to_string(),
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: min_secs as f64,
+                                max: max_secs as f64,
+                                step: 5.,
+                            },
+                            |cx: &App| AppSettings::get(cx).recording.max_duration_secs as f64,
+                            |value: f64, cx: &mut App| {
+                                AppSettings::update(cx, |config| {
+                                    config.recording.max_duration_secs = value.round() as u32
+                                })
+                            },
+                        )
+                        .w_48()
+                        .default_value(defaults.max_duration_secs as f64),
+                    )
+                    .description(t!("settings.max_duration.desc").to_string()),
+                    SettingItem::new(
+                        t!("settings.capture_cursor").to_string(),
+                        SettingField::switch(
+                            |cx: &App| AppSettings::get(cx).recording.captures_cursor,
+                            |value: bool, cx: &mut App| {
+                                AppSettings::update(cx, |config| {
+                                    config.recording.captures_cursor = value
+                                })
+                            },
+                        )
+                        .default_value(defaults.captures_cursor),
+                    )
+                    .description(t!("settings.capture_cursor.desc").to_string()),
+                    SettingItem::render({
+                        let view = view.clone();
+                        move |options, _, cx| click_effect_setting(&view, options, cx)
+                    })
+                    .on_reset(
+                        |cx: &App| {
+                            let recording = &AppSettings::get(cx).recording;
+                            !recording.click_effects || recording.click_effect != "ring"
+                        },
+                        |_, cx: &mut App| {
+                            AppSettings::update(cx, |config| {
+                                config.recording.click_effects = true;
+                                config.recording.click_effect = "ring".to_string();
+                            })
+                        },
+                    )
+                    .keywords([
+                        t!("settings.click_effects").to_string(),
+                        t!("settings.click_effect").to_string(),
+                        t!("settings.click_effects.desc").to_string(),
                     ]),
+                    SettingItem::new(
+                        t!("settings.recording_hdr").to_string(),
+                        SettingField::switch(
+                            |cx: &App| AppSettings::get(cx).recording.hdr,
+                            |value: bool, cx: &mut App| {
+                                AppSettings::update(cx, |config| config.recording.hdr = value)
+                            },
+                        )
+                        .default_value(defaults.hdr),
+                    )
+                    .description(t!("settings.recording_hdr.desc").to_string()),
+                ]),
             )
     }
 
@@ -813,33 +806,31 @@ impl SettingsView {
         SettingPage::new(t!("settings.page.ocr").to_string())
             .icon(Icon::new(LucideIcon::Languages))
             .group(
-                SettingGroup::new()
-                    .title(t!("settings.group.recognize").to_string())
-                    .item(
-                        SettingItem::new(
-                            t!("settings.ocr_language").to_string(),
-                            SettingField::dropdown(
-                                OCR_LANGUAGES
-                                    .iter()
-                                    .map(|(value, key)| {
-                                        ((*value).into(), t!(*key).to_string().into())
-                                    })
-                                    .collect(),
-                                |cx: &App| AppSettings::get(cx).ocr.language.clone().into(),
-                                |value: SharedString, cx: &mut App| {
-                                    AppSettings::update(cx, |config| {
-                                        config.ocr.language = value.to_string()
-                                    })
-                                },
-                            )
-                            .default_value("auto"),
+                SettingGroup::new().item(
+                    SettingItem::new(
+                        t!("settings.ocr_language").to_string(),
+                        SettingField::dropdown(
+                            OCR_LANGUAGES
+                                .iter()
+                                .map(|(value, key)| ((*value).into(), t!(*key).to_string().into()))
+                                .collect(),
+                            |cx: &App| AppSettings::get(cx).ocr.language.clone().into(),
+                            |value: SharedString, cx: &mut App| {
+                                AppSettings::update(cx, |config| {
+                                    config.ocr.language = value.to_string()
+                                })
+                            },
                         )
-                        .description(if cfg!(target_os = "macos") {
-                            t!("settings.ocr.engine.macos").to_string()
-                        } else {
-                            t!("settings.ocr.engine.ocrs").to_string()
-                        }),
-                    ),
+                        .default_value("auto"),
+                    )
+                    .description(if cfg!(target_os = "macos") {
+                        t!("settings.ocr.engine.macos").to_string()
+                    } else if cfg!(target_os = "windows") {
+                        t!("settings.ocr.engine.windows").to_string()
+                    } else {
+                        t!("settings.ocr.engine.ocrs").to_string()
+                    }),
+                ),
             )
     }
 
@@ -932,34 +923,31 @@ impl SettingsView {
                 }),
             ));
         if let Some(url) = updater::repo_url() {
-            application = application.item(
-                SettingItem::new(
-                    t!("settings.repository").to_string(),
-                    SettingField::render(move |options, _, cx| {
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .max_w(px(320.))
-                                    .truncate()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(url.clone()),
-                            )
-                            .child(
-                                Button::new("open-repository")
-                                    .outline()
-                                    .with_size(options.size())
-                                    .label(t!("settings.open").to_string())
-                                    .on_click({
-                                        let url = url.clone();
-                                        move |_, _, cx| cx.open_url(&url)
-                                    }),
-                            )
-                    }),
-                )
-                .layout(Axis::Vertical),
-            );
+            application = application.item(SettingItem::new(
+                t!("settings.repository").to_string(),
+                SettingField::render(move |options, _, cx| {
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .max_w(px(320.))
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(url.clone()),
+                        )
+                        .child(
+                            Button::new("open-repository")
+                                .outline()
+                                .with_size(options.size())
+                                .label(t!("settings.open").to_string())
+                                .on_click({
+                                    let url = url.clone();
+                                    move |_, _, cx| cx.open_url(&url)
+                                }),
+                        )
+                }),
+            ));
         }
 
         SettingPage::new(t!("settings.page.about").to_string())
@@ -968,32 +956,29 @@ impl SettingsView {
             .group(
                 SettingGroup::new()
                     .title(t!("settings.group.files").to_string())
-                    .item(
-                        SettingItem::new(
-                            t!("settings.config_file").to_string(),
-                            SettingField::render(|options, _, cx| {
-                                let path = AppSettings::config_path(cx).to_path_buf();
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .max_w(px(320.))
-                                            .truncate()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(path.display().to_string()),
-                                    )
-                                    .child(
-                                        Button::new("reveal-config")
-                                            .outline()
-                                            .with_size(options.size())
-                                            .label(t!("settings.reveal").to_string())
-                                            .on_click(move |_, _, cx| cx.reveal_path(&path)),
-                                    )
-                            }),
-                        )
-                        .layout(Axis::Vertical),
-                    ),
+                    .item(SettingItem::new(
+                        t!("settings.config_file").to_string(),
+                        SettingField::render(|options, _, cx| {
+                            let path = AppSettings::config_path(cx).to_path_buf();
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .max_w(px(320.))
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(path.display().to_string()),
+                                )
+                                .child(
+                                    Button::new("reveal-config")
+                                        .outline()
+                                        .with_size(options.size())
+                                        .label(t!("settings.reveal").to_string())
+                                        .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                                )
+                        }),
+                    )),
             )
     }
 }
@@ -1301,11 +1286,11 @@ pub(crate) fn import_watermark_image_bytes(
     bytes: &[u8],
     directory: &std::path::Path,
 ) -> anyhow::Result<(String, u32, u32)> {
-    let image = snapit_capture::decode_pasted_watermark(bytes)?;
+    let image = screencoat_capture::decode_pasted_watermark(bytes)?;
     store_watermark_asset(directory, "png", image.dimensions(), |file| {
         image.write_to(&mut *file, image::ImageFormat::Png)?;
         anyhow::ensure!(
-            file.metadata()?.len() <= snapit_capture::MAX_WATERMARK_IMAGE_BYTES,
+            file.metadata()?.len() <= screencoat_capture::MAX_WATERMARK_IMAGE_BYTES,
             "watermark PNG exceeds 16 MiB"
         );
         Ok(())
@@ -1317,8 +1302,8 @@ pub(crate) fn import_watermark_image(
     directory: &std::path::Path,
 ) -> anyhow::Result<(String, u32, u32)> {
     use std::io::Write as _;
-    let bytes = snapit_capture::read_watermark_bytes(source)?;
-    let (format, image) = snapit_capture::decode_watermark_image(&bytes)?;
+    let bytes = screencoat_capture::read_watermark_bytes(source)?;
+    let (format, image) = screencoat_capture::decode_watermark_image(&bytes)?;
     let extension = match format {
         image::ImageFormat::Png => "png",
         image::ImageFormat::Jpeg => "jpg",
@@ -1563,7 +1548,7 @@ fn click_effect_picker(
                                         .max_w_full()
                                         .whitespace_normal()
                                         .text_color(if effect == selected {
-                                            theme.primary
+                                            theme.foreground
                                         } else {
                                             theme.muted_foreground
                                         })
@@ -1795,10 +1780,10 @@ impl Render for SettingsView {
         let view = cx.entity();
         div()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(crate::appearance::panel_surface(cx))
             .text_color(cx.theme().foreground)
             .child(
-                Settings::new(("snapit-settings", self.selection_epoch))
+                Settings::new(("screencoat-settings", self.selection_epoch))
                     .default_selected_index(SelectIndex {
                         page_ix: self.initial_page.index(),
                         group_ix: None,
@@ -1940,7 +1925,7 @@ mod tests {
     #[test]
     fn watermark_preview_reports_an_unmanaged_image_source() {
         let mut preset = WatermarkPreset::default();
-        preset.elements = vec![snapit_store::WatermarkElement::new_image(
+        preset.elements = vec![screencoat_store::WatermarkElement::new_image(
             "el-1",
             "../outside.png",
             120.0,
@@ -1958,7 +1943,7 @@ mod tests {
     #[test]
     fn watermark_file_import_persists_the_exact_bytes_it_validated() {
         let directory = std::env::temp_dir().join(format!(
-            "snapit-watermark-import-{}-{}",
+            "screencoat-watermark-import-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1984,7 +1969,7 @@ mod tests {
     #[test]
     fn watermark_import_rejects_oversized_dimensions_before_decoding() {
         let directory = std::env::temp_dir().join(format!(
-            "snapit-watermark-dimensions-{}-{}",
+            "screencoat-watermark-dimensions-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

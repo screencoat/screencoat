@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use anyhow::{Result, bail};
-use snapit_capture::{HdrImage, RgbaImage};
+use screencoat_capture::{HdrImage, RgbaImage};
 
 /// A converted frame: the Y plane followed by interleaved CbCr, both
 /// little-endian u16 with the 10-bit code in the high bits (`code << 6`).

@@ -54,7 +54,7 @@ impl Controller {
         &mut self,
         (monitor_id, region, display_id, display_bounds, selection): (
             u32,
-            snapit_capture::Region,
+            screencoat_capture::Region,
             Option<gpui_kit::DisplayId>,
             Bounds<Pixels>,
             Bounds<Pixels>,
@@ -97,7 +97,8 @@ impl Controller {
         let (output, dest) = recording_paths(cx, format);
         // Keep the per-display gate used by still capture; this runs on the main
         // thread because macOS HDR capability comes from NSScreen.
-        let hdr_requested = recording.hdr && snapit_capture::hdr_candidates().contains(&monitor_id);
+        let hdr_requested =
+            recording.hdr && screencoat_capture::hdr_candidates().contains(&monitor_id);
         let options = RecordOptions::default()
             .with_fps(fps)
             .with_max_duration(Duration::from_secs(recording.max_duration_secs.into()))
@@ -220,7 +221,7 @@ impl Controller {
     fn spawn_recorder(
         &mut self,
         recording_id: OperationToken,
-        (monitor_id, region): (u32, snapit_capture::Region),
+        (monitor_id, region): (u32, screencoat_capture::Region),
         options: RecordOptions,
         output: PathBuf,
         start: RecorderStart,
@@ -405,7 +406,7 @@ impl Controller {
             std::mem::replace(&mut active.phase, RecordingPhase::Encoding)
         {
             let discard = std::thread::Builder::new()
-                .name("snapit-record-discard".into())
+                .name("screencoat-record-discard".into())
                 .spawn(move || {
                     if let Err(err) = recorder.discard() {
                         log::warn!("failed to discard recording: {err:#}");
@@ -463,7 +464,7 @@ impl Controller {
         // hangs on macOS).
         cx.spawn(async move |this, cx| {
             let handle = match std::thread::Builder::new()
-                .name("snapit-gif-encode".into())
+                .name("screencoat-gif-encode".into())
                 .spawn(move || recorder.stop().map(|summary| (summary, part)))
             {
                 Ok(handle) => handle,

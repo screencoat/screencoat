@@ -58,7 +58,7 @@ fn only_the_grip_starts_a_toolbar_drag() {
                 |_, _, _| {},
             );
             div().flex().items_start().child(
-                toolbar_card(cx.theme()).relative().child(row).child(
+                toolbar_card(cx.theme(), None).relative().child(row).child(
                     canvas(move |b, _, _| bounds.set(Some(b)), |_, _, _, _| ())
                         .absolute()
                         .inset_0()

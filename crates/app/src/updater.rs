@@ -24,9 +24,9 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 use anyhow::Context as _;
 use anyhow::Result;
-use gpui_kit::{App, Global};
 #[cfg(target_os = "macos")]
 use gpui_kit::PathPromptOptions;
+use gpui_kit::{App, Global};
 use rust_i18n::t;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -45,7 +45,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_MANIFEST_BYTES: u64 = 1 << 20;
 const MAX_NOTES_CHARS: usize = 4000;
 #[cfg(target_os = "windows")]
-const PACKAGE_BINARY: &str = "snapit.exe";
+const PACKAGE_BINARY: &str = "screencoat.exe";
 
 // -- errors --------------------------------------------------------------------
 
@@ -126,10 +126,10 @@ fn parse_repo(value: &str) -> Option<String> {
         .then(|| format!("{owner}/{name}"))
 }
 
-/// The repository named at build time by `SNAPIT_UPDATE_REPO` or, failing
+/// The repository named at build time by `SCREENCOAT_UPDATE_REPO` or, failing
 /// that, by `repository` in Cargo.toml.
 fn repo() -> Option<String> {
-    let configured = option_env!("SNAPIT_UPDATE_REPO").filter(|s| !s.trim().is_empty());
+    let configured = option_env!("SCREENCOAT_UPDATE_REPO").filter(|s| !s.trim().is_empty());
     parse_repo(configured.unwrap_or(env!("CARGO_PKG_REPOSITORY")))
 }
 
@@ -141,7 +141,7 @@ pub fn repo_url() -> Option<String> {
 /// Lets a debug build test updates against a local server.
 fn override_source() -> Option<Source> {
     #[cfg(debug_assertions)]
-    if let Ok(manifest_url) = std::env::var("SNAPIT_UPDATE_MANIFEST_URL") {
+    if let Ok(manifest_url) = std::env::var("SCREENCOAT_UPDATE_MANIFEST_URL") {
         let page_url = repo().map_or_else(|| manifest_url.clone(), |repo| release_page(&repo));
         return Some(Source {
             manifest_url,
@@ -453,7 +453,7 @@ fn due(last_check: Option<i64>, now: i64) -> bool {
 
 // -- network -------------------------------------------------------------------
 
-const USER_AGENT: &str = concat!("SnapIt/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("Screencoat/", env!("CARGO_PKG_VERSION"));
 
 #[cfg(target_os = "windows")]
 fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -886,7 +886,7 @@ fn run(command: &mut Command, key: &'static str) -> Result<()> {
 /// Whether files can be created in `dir`.
 #[cfg(any(windows, test))]
 fn is_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".snapit-write-test-{}", std::process::id()));
+    let probe = dir.join(format!(".screencoat-write-test-{}", std::process::id()));
     let writable = fs::File::create(&probe).is_ok();
     let _ = fs::remove_file(&probe);
     writable
@@ -1110,7 +1110,7 @@ fn install_from_setup(
     expected_sha256: &str,
     expected_size: u64,
 ) -> Result<Command> {
-    let helper = work.join("snapit-update-helper.exe");
+    let helper = work.join("screencoat-update-helper.exe");
     let _ = fs::remove_file(&helper);
     fs::copy(exe, &helper).localize("update.error.install")?;
     let mut command = start_command(&helper);
@@ -1158,7 +1158,7 @@ pub fn run_update_installer_helper() {
             };
             if helper
                 .file_name()
-                .is_none_or(|name| name != "snapit-update-helper.exe")
+                .is_none_or(|name| name != "screencoat-update-helper.exe")
                 || helper.parent() != setup.parent()
                 || setup
                     .extension()
@@ -1373,13 +1373,13 @@ fn work_dir(version: &str) -> Result<PathBuf> {
     }
 }
 
-const WORK_OWNER_FILE: &str = ".snapit-owner";
+const WORK_OWNER_FILE: &str = ".screencoat-owner";
 static NEXT_NONCE: AtomicU64 = AtomicU64::new(1);
 static OWNED_WORK_DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 #[cfg(any(not(target_os = "macos"), test))]
 fn create_work_dir_in(base: &Path, version: &str, pid: u32, nonce: u64) -> Result<PathBuf> {
-    let dir = base.join(format!("snapit-update-{version}-{pid}-{nonce}"));
+    let dir = base.join(format!("screencoat-update-{version}-{pid}-{nonce}"));
     fs::create_dir(&dir).localize("update.error.download")?;
     let owner = format!("{pid} {nonce}\n");
     let reserved = (|| -> Result<()> {
@@ -1416,7 +1416,8 @@ fn work_dir_pid(path: &Path) -> Option<u32> {
     let _nonce = parts.next()?.parse::<u64>().ok()?;
     let pid = parts.next()?.parse::<u32>().ok()?;
     let prefix = parts.next()?;
-    (prefix.starts_with("snapit-update-") && prefix.len() > "snapit-update-".len()).then_some(pid)
+    (prefix.starts_with("screencoat-update-") && prefix.len() > "screencoat-update-".len())
+        .then_some(pid)
 }
 
 #[cfg(unix)]
@@ -2295,7 +2296,7 @@ mod tests {
         assert!(verify(3, &hex(&Sha256::digest(b"abd")), &asset).is_err());
 
         let dir = std::env::temp_dir().join(format!(
-            "snapit-updater-verify-{}-{}",
+            "screencoat-updater-verify-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2315,16 +2316,16 @@ mod tests {
 
     #[test]
     fn parse_repo_accepts_github_repositories_and_rejects_the_placeholder() {
-        assert_eq!(parse_repo("https://github.com/OWNER/SnapIt"), None);
+        assert_eq!(parse_repo("https://github.com/OWNER/Screencoat"), None);
         assert_eq!(
-            parse_repo("https://github.com/jarven97/snapit"),
-            Some("jarven97/snapit".into())
+            parse_repo("https://github.com/example/app"),
+            Some("example/app".into())
         );
         assert_eq!(
             parse_repo("https://github.com/a-b/c.d.git/"),
             Some("a-b/c.d".into())
         );
-        assert_eq!(parse_repo("jarven97/snapit"), Some("jarven97/snapit".into()));
+        assert_eq!(parse_repo("example/app"), Some("example/app".into()));
         assert_eq!(parse_repo("https://gitlab.com/a/b"), None);
         assert_eq!(parse_repo("https://github.com/a/b/tree/main"), None);
         assert_eq!(parse_repo(""), None);
@@ -2334,7 +2335,7 @@ mod tests {
     /// it runs in) check this fork's releases, not upstream's.
     #[test]
     fn local_builds_check_this_forks_releases() {
-        if option_env!("SNAPIT_UPDATE_REPO").is_none_or(|s| s.trim().is_empty()) {
+        if option_env!("SCREENCOAT_UPDATE_REPO").is_none_or(|s| s.trim().is_empty()) {
             assert_eq!(repo().as_deref(), Some("screencoat/screencoat"));
         }
     }
@@ -2347,7 +2348,7 @@ mod tests {
             InstallerArgs::Normal
         );
         let setup = r"C:\Temp\setup.exe";
-        let exe = r"C:\Program Files\SnapIt\SnapIt.exe";
+        let exe = r"C:\Program Files\Screencoat\Screencoat.exe";
         let sha = "00".repeat(32);
         assert_eq!(
             installer_args([
@@ -2408,8 +2409,8 @@ mod tests {
     #[test]
     fn download_file_names_refuse_path_components() {
         assert_eq!(
-            url_file_name("https://x/y/SnapIt-1.0-macos.zip?a=b"),
-            "SnapIt-1.0-macos.zip"
+            url_file_name("https://x/y/Screencoat-1.0-macos.zip?a=b"),
+            "Screencoat-1.0-macos.zip"
         );
         assert_eq!(url_file_name("https://x/y/../"), "update-package");
         assert_eq!(url_file_name("https://x/y/.."), "update-package");
@@ -2417,16 +2418,16 @@ mod tests {
     }
 
     /// Downloads a package from a local release, by hand:
-    /// `SNAPIT_TEST_MANIFEST_URL=http://127.0.0.1:8765/latest.json
+    /// `SCREENCOAT_TEST_MANIFEST_URL=http://127.0.0.1:8765/latest.json
     /// cargo test simulate_update -- --ignored`
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
     fn simulate_update() {
-        let url = std::env::var("SNAPIT_TEST_MANIFEST_URL").unwrap();
+        let url = std::env::var("SCREENCOAT_TEST_MANIFEST_URL").unwrap();
         let release = evaluate(
             fetch_manifest(&url).unwrap(),
-            &std::env::var("SNAPIT_TEST_CURRENT").unwrap_or_else(|_| "0.0.1".to_string()),
+            &std::env::var("SCREENCOAT_TEST_CURRENT").unwrap_or_else(|_| "0.0.1".to_string()),
             &platform_key(),
         )
         .expect("a newer release");
@@ -2514,7 +2515,7 @@ mod tests {
 
     fn dismiss_test_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "snapit-updater-dismiss-{tag}-{}-{}",
+            "screencoat-updater-dismiss-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2529,7 +2530,7 @@ mod tests {
     fn later_keeps_a_ready_disk_image_in_the_folder_the_user_chose() {
         // macOS: the package is the published .dmg and the job has no scratch directory.
         let folder = dismiss_test_dir("folder");
-        let package = folder.join("SnapIt-9.9.9-macos-aarch64.dmg");
+        let package = folder.join("Screencoat-9.9.9-macos-aarch64.dmg");
         fs::write(&package, b"dmg").unwrap();
         let mut state = ready_state(package.clone(), None);
         state.dismiss_job();
@@ -2542,7 +2543,7 @@ mod tests {
     fn later_removes_the_scratch_directory_of_a_ready_install() {
         // Windows: the package lives inside the job's scratch directory.
         let work = dismiss_test_dir("work");
-        let package = work.join("SnapIt-9.9.9-windows-x86_64-setup.exe");
+        let package = work.join("Screencoat-9.9.9-windows-x86_64-setup.exe");
         fs::write(&package, b"setup").unwrap();
         let mut state = ready_state(package, Some(work.clone()));
         state.dismiss_job();
@@ -2553,7 +2554,7 @@ mod tests {
     #[test]
     fn work_directories_are_unique_and_owned_with_create_new() {
         let base = std::env::temp_dir().join(format!(
-            "snapit-updater-work-test-{}-{}",
+            "screencoat-updater-work-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2596,7 +2597,7 @@ mod tests {
     #[test]
     fn startup_cleanup_preserves_live_peers_and_removes_only_proven_stale_dirs() {
         let base = std::env::temp_dir().join(format!(
-            "snapit-updater-cleanup-test-{}-{}",
+            "screencoat-updater-cleanup-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2605,8 +2606,11 @@ mod tests {
         ));
         fs::create_dir_all(&base).unwrap();
         let ours = create_work_dir_in(&base, "1.0.0", std::process::id(), 100).unwrap();
-        let live = base.join(format!("snapit-update-1.0.0-{}-101", std::process::id()));
-        let dead = base.join(format!("snapit-update-1.0.0-{}-102", u32::MAX));
+        let live = base.join(format!(
+            "screencoat-update-1.0.0-{}-101",
+            std::process::id()
+        ));
+        let dead = base.join(format!("screencoat-update-1.0.0-{}-102", u32::MAX));
         for dir in [&live, &dead] {
             fs::create_dir(dir).unwrap();
             let owner = if dir == &live {
@@ -2616,7 +2620,7 @@ mod tests {
             };
             fs::write(dir.join(WORK_OWNER_FILE), owner).unwrap();
         }
-        let unrelated = base.join("snapit-update-unowned");
+        let unrelated = base.join("screencoat-update-unowned");
         fs::create_dir(&unrelated).unwrap();
 
         remove_stale_update_dirs_in(&base);
@@ -2633,14 +2637,14 @@ mod tests {
 
     #[test]
     fn staging_names_do_not_collide_across_jobs() {
-        let target = Path::new("/tmp/SnapIt-1.0.0.dmg");
+        let target = Path::new("/tmp/Screencoat-1.0.0.dmg");
         assert_ne!(unique_staging(target), unique_staging(target));
     }
 
     #[test]
     fn public_download_name_is_claimed_without_overwriting_a_peer() {
         let dir = std::env::temp_dir().join(format!(
-            "snapit-updater-publish-test-{}-{}",
+            "screencoat-updater-publish-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2648,8 +2652,8 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&dir).unwrap();
-        let staging = dir.join("SnapIt-1.0.0.dmg.part");
-        let target = dir.join("SnapIt-1.0.0.dmg");
+        let staging = dir.join("Screencoat-1.0.0.dmg.part");
+        let target = dir.join("Screencoat-1.0.0.dmg");
         fs::write(&staging, b"new package").unwrap();
         claim_download_target(&staging, &target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"new package");
@@ -2684,8 +2688,10 @@ mod tests {
             server_release.wait();
             let _ = stream.write_all(&[0; 1021]);
         });
-        let dir =
-            std::env::temp_dir().join(format!("snapit-updater-cancel-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "screencoat-updater-cancel-test-{}",
+            std::process::id()
+        ));
         fs::create_dir_all(&dir).unwrap();
         let staging = dir.join("update.dmg");
         let asset = Asset {
@@ -2733,7 +2739,7 @@ mod tests {
                 .unwrap();
         });
         let dir = std::env::temp_dir().join(format!(
-            "snapit-updater-truncated-test-{}-{}",
+            "screencoat-updater-truncated-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2766,7 +2772,8 @@ mod tests {
             with_suffix(Path::new("/a/b.exe"), ".old"),
             PathBuf::from("/a/b.exe.old")
         );
-        let dir = std::env::temp_dir().join(format!("snapit-updater-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("screencoat-updater-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let (exe, new) = (dir.join("app"), dir.join("new-app"));

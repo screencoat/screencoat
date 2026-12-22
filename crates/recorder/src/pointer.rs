@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use snapit_capture::{HdrImage, MonitorInfo, Region, RgbaImage};
+use screencoat_capture::{HdrImage, MonitorInfo, Region, RgbaImage};
 
 use super::{ClickEffect, FrameData};
 
@@ -120,7 +120,7 @@ impl PointerState {
         click_effects: bool,
         click_effect: ClickEffect,
     ) -> Self {
-        let monitor = snapit_capture::monitors().ok().and_then(|monitors| {
+        let monitor = screencoat_capture::monitors().ok().and_then(|monitors| {
             monitors
                 .into_iter()
                 .find(|monitor| monitor.id == monitor_id)
@@ -2038,7 +2038,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_timeout_redraws_use_the_latest_clean_frame() {
-        let Some(monitor) = snapit_capture::monitors()
+        let Some(monitor) = screencoat_capture::monitors()
             .ok()
             .and_then(|monitors| monitors.into_iter().next())
         else {

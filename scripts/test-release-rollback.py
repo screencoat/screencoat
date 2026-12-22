@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 @unittest.skipIf(os.name == "nt", "runs POSIX shell scripts and #!/bin/sh tool stubs")
 class ReleaseRollbackTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="snapit-release-test-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="screencoat-release-test-")
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.project = self.root / "project"
@@ -28,7 +28,7 @@ class ReleaseRollbackTests(unittest.TestCase):
         for name in ("bundle-macos.sh", "bundle-windows.sh", "package-macos.sh"):
             shutil.copy2(ROOT / "scripts" / name, scripts / name)
         (assets / "AppIcon.icns").write_bytes(b"icns")
-        (assets / "snapit.ico").write_bytes(b"ico")
+        (assets / "screencoat.ico").write_bytes(b"ico")
         (macos / "Info.plist").write_text(
             '<?xml version="1.0" encoding="UTF-8"?>'
             '<plist version="1.0"><dict>'
@@ -52,7 +52,7 @@ class ReleaseRollbackTests(unittest.TestCase):
             self.env.pop(name, None)
         self.tool(
             "cargo",
-            "printf '%s\\n' '{\"packages\":[{\"name\":\"snapit\",\"version\":\"1.2.3\"}]}'",
+            "printf '%s\\n' '{\"packages\":[{\"name\":\"screencoat\",\"version\":\"1.2.3\"}]}'",
         )
         self.tool(
             "uname",
@@ -76,15 +76,15 @@ class ReleaseRollbackTests(unittest.TestCase):
 
     def test_macos_bundle_restores_previous_app(self):
         out = self.root / "mac"
-        previous = out / "SnapIt.app"
+        previous = out / "Screencoat.app"
         previous.mkdir(parents=True)
         (previous / "old").write_text("bundle", encoding="utf-8")
-        binary = self.root / "snapit"
+        binary = self.root / "screencoat"
         binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         binary.chmod(0o755)
         self.tool(
             "mv",
-            'if [ "${1##*/}" = SnapIt.app ] && [ "${2##*/}" = SnapIt.app ]; then exit 41; fi\n'
+            'if [ "${1##*/}" = Screencoat.app ] && [ "${2##*/}" = Screencoat.app ]; then exit 41; fi\n'
             'exec /bin/mv "$@"',
         )
 
@@ -92,40 +92,40 @@ class ReleaseRollbackTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((previous / "old").read_text(encoding="utf-8"), "bundle")
-        self.assertEqual(list(out.glob(".SnapIt-build.*")), [])
+        self.assertEqual(list(out.glob(".Screencoat-build.*")), [])
 
     def test_macos_bundle_preserves_backup_when_restore_fails(self):
         out = self.root / "mac"
-        previous = out / "SnapIt.app"
+        previous = out / "Screencoat.app"
         previous.mkdir(parents=True)
         (previous / "old").write_text("bundle", encoding="utf-8")
-        binary = self.root / "snapit"
+        binary = self.root / "screencoat"
         binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         binary.chmod(0o755)
         self.tool(
             "mv",
-            'if [ "${1##*/}" = SnapIt.app ] && [ "${2##*/}" = SnapIt.app ]; then exit 41; fi\n'
-            'if [ "${1##*/}" = SnapIt.previous.app ] && [ "${2##*/}" = SnapIt.app ]; then exit 42; fi\n'
+            'if [ "${1##*/}" = Screencoat.app ] && [ "${2##*/}" = Screencoat.app ]; then exit 41; fi\n'
+            'if [ "${1##*/}" = Screencoat.previous.app ] && [ "${2##*/}" = Screencoat.app ]; then exit 42; fi\n'
             'exec /bin/mv "$@"',
         )
 
         result = self.run_script("bundle-macos.sh", "--bin", binary, "--out", out)
 
         self.assertNotEqual(result.returncode, 0)
-        backups = list(out.glob(".SnapIt-build.*/SnapIt.previous.app/old"))
+        backups = list(out.glob(".Screencoat-build.*/Screencoat.previous.app/old"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "bundle")
         self.assertIn("previous bundle preserved", result.stderr)
 
     def windows_fixture(self):
         out = self.root / "win"
-        previous = out / "SnapIt"
+        previous = out / "Screencoat"
         previous.mkdir(parents=True)
         (previous / "old").write_text("stage", encoding="utf-8")
         header = bytearray(64)
         header[:2] = b"MZ"
         struct.pack_into("<I", header, 0x3C, 64)
-        binary = self.root / "snapit.exe"
+        binary = self.root / "screencoat.exe"
         binary.write_bytes(header + b"PE\0\0" + struct.pack("<H", 0x8664))
         return out, previous, binary
 
@@ -146,7 +146,7 @@ class ReleaseRollbackTests(unittest.TestCase):
         out, previous, binary = self.windows_fixture()
         self.tool(
             "mv",
-            'if [ "${1##*/}" = SnapIt ] && [ "${2##*/}" = SnapIt ]; then exit 41; fi\n'
+            'if [ "${1##*/}" = Screencoat ] && [ "${2##*/}" = Screencoat ]; then exit 41; fi\n'
             'exec /bin/mv "$@"',
         )
 
@@ -154,27 +154,27 @@ class ReleaseRollbackTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((previous / "old").read_text(encoding="utf-8"), "stage")
-        self.assertEqual(list(out.glob(".SnapIt-stage.*")), [])
+        self.assertEqual(list(out.glob(".Screencoat-stage.*")), [])
 
     def test_windows_bundle_preserves_backup_when_restore_fails(self):
         out, _, binary = self.windows_fixture()
         self.tool(
             "mv",
-            'if [ "${1##*/}" = SnapIt ] && [ "${2##*/}" = SnapIt ]; then exit 41; fi\n'
-            'if [ "${1##*/}" = SnapIt.previous ] && [ "${2##*/}" = SnapIt ]; then exit 42; fi\n'
+            'if [ "${1##*/}" = Screencoat ] && [ "${2##*/}" = Screencoat ]; then exit 41; fi\n'
+            'if [ "${1##*/}" = Screencoat.previous ] && [ "${2##*/}" = Screencoat ]; then exit 42; fi\n'
             'exec /bin/mv "$@"',
         )
 
         result = self.run_windows_bundle(out, binary)
 
         self.assertNotEqual(result.returncode, 0)
-        backups = list(out.glob(".SnapIt-stage.*/SnapIt.previous/old"))
+        backups = list(out.glob(".Screencoat-stage.*/Screencoat.previous/old"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "stage")
         self.assertIn("previous stage preserved", result.stderr)
 
     def package_fixture(self):
-        app = self.root / "package" / "SnapIt.app"
+        app = self.root / "package" / "Screencoat.app"
         (app / "Contents").mkdir(parents=True)
         out = self.root / "package-out"
         out.mkdir()
@@ -207,7 +207,7 @@ class ReleaseRollbackTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((out / "fixture.zip").read_text(encoding="utf-8"), "old-zip")
         self.assertEqual((out / "fixture.dmg").read_text(encoding="utf-8"), "old-dmg")
-        self.assertEqual(list(out.glob(".snapit-publish.*")), [])
+        self.assertEqual(list(out.glob(".screencoat-publish.*")), [])
 
     def test_macos_package_preserves_backup_when_restore_fails(self):
         app, out = self.package_fixture()
@@ -222,7 +222,7 @@ class ReleaseRollbackTests(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((out / "fixture.zip").read_text(encoding="utf-8"), "old-zip")
-        backups = list(out.glob(".snapit-publish.*/previous.dmg"))
+        backups = list(out.glob(".screencoat-publish.*/previous.dmg"))
         self.assertEqual(len(backups), 1)
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "old-dmg")
         self.assertIn("backups preserved", result.stderr)

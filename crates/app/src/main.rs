@@ -1,12 +1,12 @@
 // A tray app launched from Explorer or at login must not open a console even in
 // debug builds. Std handles inherited from a terminal still carry the logs, so
-// `cargo run -p snapit` keeps printing.
+// `cargo run -p screencoat` keeps printing.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 // Platforms without a capture / tray / updater backend would fail in a
 // scattering of modules; say it once.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-compile_error!("SnapIt supports macOS and Windows only");
+compile_error!("Screencoat supports macOS and Windows only");
 
 #[macro_use]
 extern crate rust_i18n;
@@ -24,6 +24,7 @@ mod controller;
 mod events;
 mod export;
 mod geometry;
+mod glass;
 mod history_image;
 mod history_store;
 mod history_view;
@@ -51,7 +52,7 @@ mod updater;
 mod watermark_editor;
 
 use gpui_kit::{KeyBinding, Menu, MenuItem, QuitMode, actions};
-use snapit_store::AppDirs;
+use screencoat_store::{AppDirs, LegacyRunning};
 
 use crate::controller::{Controller, Panel};
 use crate::history_store::HistoryStore;
@@ -59,7 +60,7 @@ use crate::session::CaptureIntent;
 use crate::settings::AppSettings;
 
 actions!(
-    snapit,
+    screencoat,
     [
         Quit,
         Capture,
@@ -84,7 +85,7 @@ pub(crate) use shortcut;
 
 /// App menus follow the UI language; call again after it changes.
 pub(crate) fn install_menus(cx: &mut gpui_kit::App) {
-    cx.set_menus([Menu::new("SnapIt").items([
+    cx.set_menus([Menu::new("Screencoat").items([
         MenuItem::action(t!("action.screenshot"), Capture),
         MenuItem::action(t!("action.pin"), PinLast),
         MenuItem::action(t!("action.history"), OpenHistory),
@@ -95,6 +96,40 @@ pub(crate) fn install_menus(cx: &mut gpui_kit::App) {
     ])]);
 }
 
+/// Tell the user why the app does not start, before any window can exist.
+fn startup_notice(message: &str) {
+    eprintln!("{message}");
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+        };
+
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
+        let (text, title) = (wide(message), wide("Screencoat"));
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display alert \"Screencoat\" message (item 1 of argv)",
+            "-e",
+            "end run",
+            message,
+        ])
+        .status();
+}
+
 fn main() {
     #[cfg(target_os = "windows")]
     updater::run_update_installer_helper();
@@ -102,10 +137,17 @@ fn main() {
     let launch_request = instance::LaunchRequest::from_args(&args);
     // `--background` is still accepted for launch-at-login; tray-only either way.
     let background = args.iter().any(|arg| arg == autostart::BACKGROUND_ARG);
-    let dirs = AppDirs::discover().unwrap_or_else(|err| {
+    let discovered = AppDirs::discover();
+    if let Err(err) = &discovered
+        && err.is::<LegacyRunning>()
+    {
+        startup_notice(&t!("startup.legacy_running"));
+        return;
+    }
+    let (dirs, took_over_legacy) = discovered.unwrap_or_else(|err| {
         // Logger may not be up yet; this line is best-effort.
         eprintln!("{err:#}; keeping data in the temp directory");
-        AppDirs::at(std::env::temp_dir().join("snapit"))
+        (AppDirs::at(std::env::temp_dir().join("screencoat")), false)
     });
     // Persistent, correlation-tagged logging: stderr + rotating file. Must come
     // after `dirs` so the log lands in the same root as config/history.
@@ -121,7 +163,7 @@ fn main() {
                     Ok(()) => log::info!("another instance is running; forwarded {request:?}"),
                     Err(err) => log::error!("cannot forward {request:?}: {err:#}"),
                 },
-                None => log::info!("another SnapIt instance is running; exiting"),
+                None => log::info!("another Screencoat instance is running; exiting"),
             }
             return;
         }
@@ -140,7 +182,7 @@ fn main() {
         clipboard::cleanup_clipboard_files(&legacy_clipboard_dir);
         let _ = std::fs::remove_dir(&legacy_clipboard_dir);
     }
-    snapit_capture::cleanup_stale_disk_images();
+    screencoat_capture::cleanup_stale_disk_images();
 
     // Register the OS callbacks before the event loop can produce any hotkey or
     // menu event; see `events::install` for why the ordering is required.
@@ -152,6 +194,7 @@ fn main() {
     // Tray-only: never open a home/launcher window on launch.
     app.run(move |cx| {
         gpui_kit::init(cx);
+        appearance::init(cx);
         AppSettings::init(&dirs, cx);
         i18n::apply(AppSettings::get(cx));
         HistoryStore::init(dirs.history_dir(), cx);
@@ -199,6 +242,9 @@ fn main() {
         updater::init(cx);
         hotkey::init(cx, !background);
         tray::init(cx);
+        if took_over_legacy {
+            autostart::remove_legacy_entry(cx);
+        }
         autostart::sync_on_launch(cx);
         instance::poll_requests(instance::request_path(&dirs), events, cx);
         controller.update(cx, |controller, cx| match launch_request {

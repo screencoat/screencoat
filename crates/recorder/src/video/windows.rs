@@ -15,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use snapit_capture::{HdrImage, RgbaImage};
+use screencoat_capture::{HdrImage, RgbaImage};
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaBuffer, IMFSinkWriter, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
@@ -687,12 +687,12 @@ mod hdr_sink_tests {
     /// Encode synthetic extended-range frames through the real sink writer and
     /// read the container back. The frames are built by hand, so this checks
     /// the HEVC path on a machine whose display can only capture SDR. Run it
-    /// with `cargo test -p snapit-recorder hdr_sink -- --ignored`, then play
+    /// with `cargo test -p screencoat-recorder hdr_sink -- --ignored`, then play
     /// the file it names.
     #[test]
     #[ignore = "encodes with the machine's HEVC encoder and writes a file"]
     fn main10_sink_writes_an_hdr10_container() {
-        let path = std::env::temp_dir().join("snapit-main10-test.mp4");
+        let path = std::env::temp_dir().join("screencoat-main10-test.mp4");
         let _ = std::fs::remove_file(&path);
         let options = RecordOptions::default()
             .with_format(RecordFormat::Mp4)

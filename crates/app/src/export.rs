@@ -5,12 +5,12 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, ensure};
-use snapit_capture::{
+use screencoat_capture::{
     HdrImage, ImageSource, ImageWatermark, RgbaImage, TextWatermark, WatermarkElement,
     WatermarkElementKind, WatermarkSpec, load_watermark_image,
 };
-use snapit_store::{WatermarkConfig, WatermarkTarget};
-use snapit_store::{WatermarkKind as ConfigKind, WatermarkPreset};
+use screencoat_store::{WatermarkConfig, WatermarkTarget};
+use screencoat_store::{WatermarkKind as ConfigKind, WatermarkPreset};
 
 use crate::annotate::{Shape, bake, bake_hdr};
 
@@ -269,9 +269,11 @@ impl ExportComposition {
         let has_shapes = !self.shapes.is_empty();
         let has_watermark = self.watermark.is_enabled();
         let image = if self.clean_sdr.is_disk() && (has_shapes || has_watermark) {
-            let output =
-                snapit_capture::DiskImage::create(self.clean_sdr.width(), self.clean_sdr.height())
-                    .map_err(|error| format!("{error:#}"))?;
+            let output = screencoat_capture::DiskImage::create(
+                self.clean_sdr.width(),
+                self.clean_sdr.height(),
+            )
+            .map_err(|error| format!("{error:#}"))?;
             let rows_per_batch = (8 * 1024 * 1024 / (self.clean_sdr.width() as usize * 4).max(1))
                 .clamp(1, 2048) as u32;
             for start in (0..self.clean_sdr.height()).step_by(rows_per_batch as usize) {
@@ -373,7 +375,7 @@ impl ExportComposition {
             .as_nanos();
         for attempt in 0..100 {
             let path = dir.join(format!(
-                "snapit-copy-{}-{nonce}-{attempt}.png",
+                "screencoat-copy-{}-{nonce}-{attempt}.png",
                 std::process::id()
             ));
             // A separate directory entry survives history eviction without re-encoding.
@@ -415,19 +417,19 @@ impl ExportComposition {
         }
         match self.result()?.as_ref() {
             ExportResult::Sdr(image) => match image.as_ref() {
-                ImageSource::Memory(image) => snapit_capture::save_jpeg(image, path, quality)
+                ImageSource::Memory(image) => screencoat_capture::save_jpeg(image, path, quality)
                     .map_err(|error| format!("{error:#}")),
                 ImageSource::Disk(image) => {
                     let rgba = image
                         .read_rows(0, height)
                         .map_err(|error| format!("{error:#}"))?;
-                    snapit_capture::save_jpeg(&rgba, path, quality)
+                    screencoat_capture::save_jpeg(&rgba, path, quality)
                         .map_err(|error| format!("{error:#}"))
                 }
             },
             ExportResult::Hdr(export) => {
                 let preview = export.sdr_preview();
-                snapit_capture::save_jpeg(&preview, path, quality)
+                screencoat_capture::save_jpeg(&preview, path, quality)
                     .map_err(|error| format!("{error:#}"))
             }
         }
@@ -439,7 +441,7 @@ impl ExportComposition {
         }
         match self.result()?.as_ref() {
             ExportResult::Sdr(image) => match image.as_ref() {
-                ImageSource::Memory(image) => snapit_capture::encode_png(image)
+                ImageSource::Memory(image) => screencoat_capture::encode_png(image)
                     .map(Arc::new)
                     .map_err(|err| format!("{err:#}")),
                 ImageSource::Disk(_) => Err(
@@ -475,7 +477,7 @@ impl HdrExport {
     fn png(&self) -> std::result::Result<Arc<Vec<u8>>, String> {
         self.png
             .get_or_init(|| {
-                snapit_capture::encode_png_hdr(&self.image)
+                screencoat_capture::encode_png_hdr(&self.image)
                     .map(Arc::new)
                     .map_err(|err| format!("{err:#}"))
             })
@@ -486,7 +488,7 @@ impl HdrExport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use snapit_capture::{WatermarkPlacement, f32_to_f16_bits};
+    use screencoat_capture::{WatermarkPlacement, f32_to_f16_bits};
 
     #[test]
     fn only_automatic_history_can_skip_an_unavailable_template() {
@@ -542,7 +544,7 @@ mod tests {
     fn text_watermark() -> WatermarkSpec {
         WatermarkSpec {
             elements: vec![WatermarkElement {
-                kind: WatermarkElementKind::Text(plain_text("SnapIt", 12.0, [255, 255, 255])),
+                kind: WatermarkElementKind::Text(plain_text("Screencoat", 12.0, [255, 255, 255])),
                 x: 0.0,
                 y: 0.0,
                 rotation_degrees: 0.0,
@@ -563,8 +565,8 @@ mod tests {
             .with_ymd_and_hms(2026, 11, 25, 14, 5, 0)
             .unwrap();
         assert_eq!(
-            expand_watermark_variables_at("SnapIt · {date} {time} ({year}) {datetime}", now),
-            "SnapIt · 2026-11-25 14:05 (2026) 2026-11-25 14:05"
+            expand_watermark_variables_at("Screencoat · {date} {time} ({year}) {datetime}", now),
+            "Screencoat · 2026-11-25 14:05 (2026) 2026-11-25 14:05"
         );
         assert_eq!(expand_watermark_variables_at("Plain", now), "Plain");
     }
@@ -616,7 +618,7 @@ mod tests {
         assert!(composition.has_hdr_original());
         let png = composition.png().unwrap();
         assert!(
-            snapit_capture::decode_hdr_png_preview(&png)
+            screencoat_capture::decode_hdr_png_preview(&png)
                 .unwrap()
                 .is_some()
         );
@@ -652,7 +654,7 @@ mod tests {
     #[test]
     fn hdr_annotations_and_watermark_share_one_encoded_original() {
         let source = hdr_sample(48, 32, 0.25);
-        let original = snapit_capture::encode_png_hdr(&source).unwrap();
+        let original = screencoat_capture::encode_png_hdr(&source).unwrap();
         let composition = ExportComposition::new(
             Arc::new(source.to_sdr()),
             Some(Arc::new(source)),
@@ -674,7 +676,7 @@ mod tests {
         assert_ne!(first.as_slice(), original);
         assert_eq!(composition.sdr_preview().unwrap().dimensions(), (48, 32));
         assert!(
-            snapit_capture::decode_hdr_png_preview(&first)
+            screencoat_capture::decode_hdr_png_preview(&first)
                 .unwrap()
                 .is_some()
         );
@@ -752,7 +754,7 @@ mod tests {
             ExportComposition::new(source.clone(), None, shapes.clone(), watermark.clone(), 1.0);
         let disk = ExportComposition::new(
             ImageSource::Disk(Arc::new(
-                snapit_capture::DiskImage::from_image(&source).unwrap(),
+                screencoat_capture::DiskImage::from_image(&source).unwrap(),
             )),
             None,
             shapes,
@@ -782,7 +784,7 @@ mod tests {
         let source = RgbaImage::from_pixel(32, 64, image::Rgba([20, 40, 60, 255]));
         let composition = ExportComposition::new(
             ImageSource::Disk(Arc::new(
-                snapit_capture::DiskImage::from_image(&source).unwrap(),
+                screencoat_capture::DiskImage::from_image(&source).unwrap(),
             )),
             None,
             Arc::new(Vec::new()),
@@ -792,7 +794,7 @@ mod tests {
         assert!(composition.clipboard_uses_file());
         assert!(composition.png().is_err());
         let dir = std::env::temp_dir().join(format!(
-            "snapit-export-test-{}-{}",
+            "screencoat-export-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -816,7 +818,7 @@ mod tests {
 
     #[test]
     fn oversized_jpeg_export_fails_before_materializing_the_image() {
-        let image = snapit_capture::DiskImage::create(8192, 2049).unwrap();
+        let image = screencoat_capture::DiskImage::create(8192, 2049).unwrap();
         let composition = ExportComposition::new(
             ImageSource::Disk(Arc::new(image)),
             None,
@@ -832,7 +834,7 @@ mod tests {
 
     #[test]
     fn hdr_sdr_preview_is_shared_while_held_and_cached_again_after_release() {
-        let hdr = snapit_capture::HdrImage::new(2, 2, vec![0; 2 * 2 * 6], 203.0);
+        let hdr = screencoat_capture::HdrImage::new(2, 2, vec![0; 2 * 2 * 6], 203.0);
         let export = HdrExport {
             image: Arc::new(hdr),
             preview: Mutex::new(Weak::new()),

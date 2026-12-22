@@ -3,6 +3,7 @@
 mod config;
 mod fs;
 mod history;
+mod legacy;
 mod paths;
 
 pub use config::{
@@ -13,4 +14,5 @@ pub use config::{
     watermark_limits,
 };
 pub use history::{EntryKind, History, HistoryEntry, Limits, NewEntry};
+pub use legacy::LegacyRunning;
 pub use paths::AppDirs;

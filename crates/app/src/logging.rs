@@ -15,7 +15,7 @@
 //! publish a fresh id and [`retire_operation`] retires only that id. The logger
 //! takes one consistent snapshot, so one capture's freeze → HDR decision → crop
 //! → encode → save lines can be grepped with a single tag, e.g.
-//! `grep '\[cap#12\]' snapit.log`.
+//! `grep '\[cap#12\]' screencoat.log`.
 
 use std::{
     fs::{File, OpenOptions},
@@ -26,7 +26,7 @@ use std::{
 
 use chrono::Local;
 
-/// Max size before the current log is rotated to `snapit.log.old` (8 MiB).
+/// Max size before the current log is rotated to `screencoat.log.old` (8 MiB).
 const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 
 const KIND_BITS: u32 = 2;
@@ -356,7 +356,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("snapit-log-{tag}-{nanos}.log"))
+        std::env::temp_dir().join(format!("screencoat-log-{tag}-{nanos}.log"))
     }
 
     #[test]

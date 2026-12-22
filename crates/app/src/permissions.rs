@@ -47,14 +47,14 @@ pub fn screen_recording_granted() -> bool {
 }
 
 pub fn accessibility_granted() -> bool {
-    snapit_capture::accessibility_available()
+    screencoat_capture::accessibility_available()
 }
 
 /// Trigger the OS permission prompt. Safe to call when already granted.
 pub fn request(permission: Permission) {
     match permission {
         Permission::ScreenRecording => imp::request_screen_recording(),
-        Permission::Accessibility => snapit_capture::request_accessibility(),
+        Permission::Accessibility => screencoat_capture::request_accessibility(),
     }
 }
 

@@ -22,7 +22,7 @@ use std::sync::{
 use crate::paged_rows::PagedRows;
 use anyhow::{Context as _, Result, bail};
 use image::RgbaImage;
-use snapit_capture::DiskImage;
+use screencoat_capture::DiskImage;
 
 const PREVIEW_MAX_WIDTH: u32 = 320;
 const FINE_MAX_WIDTH: usize = 384;
@@ -115,11 +115,11 @@ impl StitchConfig {
 
 pub(crate) struct PooledImage {
     image: Option<RgbaImage>,
-    pool: Option<snapit_capture::FrameBufferPool>,
+    pool: Option<screencoat_capture::FrameBufferPool>,
 }
 
 impl PooledImage {
-    pub(crate) fn new(image: RgbaImage, pool: Option<snapit_capture::FrameBufferPool>) -> Self {
+    pub(crate) fn new(image: RgbaImage, pool: Option<screencoat_capture::FrameBufferPool>) -> Self {
         Self {
             image: Some(image),
             pool,
@@ -5794,7 +5794,7 @@ mod tests {
 
     #[test]
     fn committed_anchor_releases_rgba_image_to_pool() {
-        let pool = snapit_capture::FrameBufferPool::new(4);
+        let pool = screencoat_capture::FrameBufferPool::new(4);
         let doc = make_document(400, 1600);
         let view_h = 480u32;
         let mut stitcher = Stitcher::new(StitchConfig::default());

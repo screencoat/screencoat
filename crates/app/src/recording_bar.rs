@@ -169,7 +169,7 @@ impl Render for RecordingBar {
                     .gap_2()
                     .justify_between()
                     .rounded(theme.radius)
-                    .bg(theme.popover)
+                    .bg(theme.popover.opacity(0.96))
                     .text_color(theme.popover_foreground)
                     .text_sm()
                     .on_mouse_down(

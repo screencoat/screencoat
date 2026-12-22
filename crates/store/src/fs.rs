@@ -8,7 +8,7 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
     }
-    snapit_core::atomic_write(path, |writer| {
+    screencoat_core::atomic_write(path, |writer| {
         writer.write_all(contents)?;
         #[cfg(test)]
         if BLOCKED_PATH.with_borrow(|blocked| blocked.as_deref() == Some(path)) {

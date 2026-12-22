@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow};
 use png::{BitDepth, ColorType, Compression, DisposeOp, Encoder};
-use snapit_capture::RgbaImage;
+use screencoat_capture::RgbaImage;
 
 use super::{DirtyRect, PendingFrame, dirty_rect, video};
 

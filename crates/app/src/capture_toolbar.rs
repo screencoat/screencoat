@@ -5,6 +5,7 @@
 //! overlays can also host the custom colour popover and delete a picked shape.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{
@@ -16,9 +17,9 @@ use gpui_kit::component::{
     toolbar::Toolbar,
 };
 use gpui_kit::{
-    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px, rgb,
+    App, ClickEvent, Div, ElementId, Entity, Hsla, InteractiveElement as _, MouseButton, ObjectFit,
+    ParentElement as _, Pixels, RenderImage, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Window, div, img, prelude::FluentBuilder as _, px, rgb,
 };
 
 use crate::annotate::{self, Surface, Tool};
@@ -124,8 +125,8 @@ pub struct Row {
 impl Row {
     // The shared tools, Undo and Clear are counted once. Only the trailing
     // workflow commands and the leading pointer vary between surfaces.
-    pub const SELECTION: Self = Self::new(Surface::Image, 3 + 5, 3, 0.);
-    pub const SCROLL: Self = Self::new(Surface::Image, 4 + 5, 3, 8. + GAP);
+    pub const SELECTION: Self = Self::new(Surface::Image, 3 + 5, 4, 0.);
+    pub const SCROLL: Self = Self::new(Surface::Image, 4 + 5, 4, 8. + GAP);
     pub const LIVE: Self = Self::new(Surface::Live, 2, 3, LIVE_STYLE_WIDTH + GAP);
 
     const fn new(surface: Surface, actions: usize, dividers: usize, extra: f32) -> Self {
@@ -155,15 +156,38 @@ impl Row {
     }
 }
 
-/// Opaque slate stays legible against both bright documents and dark desktops.
-pub fn toolbar_card(theme: &Theme) -> Div {
-    div()
-        .bg(rgb(if theme.is_dark() { 0x293950 } else { 0xe7effb }))
+const CARD_RADIUS: f32 = 10.;
+
+/// The surface of every floating bar: tinted glass over `backdrop`, the
+/// blurred screenshot under the card. A bar in its own window has nothing to
+/// blur, so it stays almost opaque to be legible over any desktop.
+pub fn toolbar_card(theme: &Theme, backdrop: Option<Arc<RenderImage>>) -> Div {
+    let card = div()
         .text_color(theme.popover_foreground)
         .border_1()
-        .border_color(theme.popover_foreground.opacity(0.32))
-        .rounded(px(10.))
-        .shadow_md()
+        .border_color(theme.popover_foreground.opacity(0.22))
+        .rounded(px(CARD_RADIUS))
+        .shadow_md();
+    let Some(backdrop) = backdrop else {
+        return card.bg(theme.popover.opacity(0.96));
+    };
+    // Inside the 1 px border.
+    let radius = px(CARD_RADIUS - 1.);
+    card.child(
+        img(backdrop)
+            .absolute()
+            .inset_0()
+            .size_full()
+            .rounded(radius)
+            .object_fit(ObjectFit::Fill),
+    )
+    .child(
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(radius)
+            .bg(theme.popover.opacity(0.68)),
+    )
 }
 
 /// Consistent vertical separator used between toolbar command groups.
@@ -182,14 +206,16 @@ pub fn toolbar_button(
     label: String,
     selected: bool,
     disabled: bool,
+    theme: &Theme,
 ) -> Button {
+    let accent = theme.primary.opacity(0.38);
     Button::new(id)
         .ghost()
         .icon(icon.into())
         .tooltip(label.clone())
         .accessibility_label(label)
         .selected(selected)
-        .when(selected, |button| button.bg(gpui_kit::rgba(0x428cff55)))
+        .when(selected, |button| button.bg(accent))
         .disabled(disabled)
 }
 
@@ -299,6 +325,7 @@ pub fn annotation_toolbar(
                 label,
                 current == Some(tool),
                 disabled,
+                theme,
             )
             .on_click(move |event, window, cx| on_select(tool, event, window, cx)),
         );
@@ -312,6 +339,7 @@ pub fn annotation_toolbar(
                 t!("overlay.undo").to_string(),
                 false,
                 disabled || !can_undo,
+                theme,
             )
             .on_click(on_undo),
         )
@@ -322,6 +350,7 @@ pub fn annotation_toolbar(
                 t!("overlay.clear").to_string(),
                 false,
                 disabled || !can_undo,
+                theme,
             )
             .on_click(on_clear),
         )
@@ -330,10 +359,14 @@ pub fn annotation_toolbar(
         })
 }
 
-/// Appends the trailing OCR, Pin, Save, Cancel, and primary Copy actions.
+/// Appends OCR, Pin and Save, then Cancel and the primary Copy as the closing
+/// pair. `row` and `available` size Copy like the rest of the toolbar.
 #[allow(clippy::too_many_arguments)]
 pub fn append_export_actions(
     toolbar: Toolbar,
+    row: Row,
+    available: Pixels,
+    theme: &Theme,
     id_prefix: &'static str,
     labels: ExportActionLabels,
     export_disabled: bool,
@@ -352,6 +385,7 @@ pub fn append_export_actions(
                 labels.ocr,
                 false,
                 export_disabled,
+                theme,
             )
             .on_click(on_ocr),
         )
@@ -362,6 +396,7 @@ pub fn append_export_actions(
                 labels.pin,
                 false,
                 export_disabled,
+                theme,
             )
             .on_click(on_pin),
         )
@@ -372,9 +407,11 @@ pub fn append_export_actions(
                 labels.save,
                 false,
                 export_disabled,
+                theme,
             )
             .on_click(on_save),
         )
+        .content(toolbar_divider(theme))
         .child(
             toolbar_button(
                 SharedString::from(format!("{id_prefix}-cancel")),
@@ -382,12 +419,16 @@ pub fn append_export_actions(
                 labels.cancel,
                 false,
                 cancel_disabled,
+                theme,
             )
             .on_click(on_cancel),
         )
-        .child(
+        // `child` would turn it into a ghost button like the others.
+        .content(
             Button::new(SharedString::from(format!("{id_prefix}-copy")))
                 .primary()
+                .compact()
+                .with_size(row.button(available))
                 .icon(IconName::Copy)
                 .tooltip(labels.copy.clone())
                 .accessibility_label(labels.copy)
@@ -476,8 +517,12 @@ pub fn render_style_section(
         .when(uses_color, |row| {
             row.child(render_swatch_row(id_prefix, color, theme, on_pick))
                 .when_some(picker, |row, picker| {
+                    // A preset is already ringed in its swatch; the button then
+                    // offers "another colour" instead of a seventh swatch.
+                    let preset = annotate::COLORS.contains(&color);
                     row.child(
                         ColorPicker::new(picker)
+                            .when(preset, |picker| picker.icon(LucideIcon::Palette))
                             .with_size(px(PICKER))
                             .accessibility_label(t!("overlay.style").to_string())
                             .featured_colors(
@@ -506,11 +551,7 @@ pub fn render_style_section(
         .child(
             div().w(px(SLIDER_WIDTH)).flex_none().child(
                 Slider::new(size_slider)
-                    .text_color(if theme.is_dark() {
-                        rgb(0xb3d6ff)
-                    } else {
-                        rgb(0x235fba)
-                    })
+                    .text_color(theme.primary)
                     .accessibility_label(t!("overlay.size").to_string()),
             ),
         )
@@ -539,8 +580,8 @@ pub fn render_style_section(
 }
 
 /// Keep input on the wrapped style row from reaching the canvas.
-pub fn style_card(theme: &Theme, content: Div) -> Div {
-    toolbar_card(theme)
+pub fn style_card(theme: &Theme, backdrop: Option<Arc<RenderImage>>, content: Div) -> Div {
+    toolbar_card(theme, backdrop)
         .occlude()
         .cursor_default()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

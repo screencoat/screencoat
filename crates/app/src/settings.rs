@@ -2,7 +2,7 @@
 //! whenever it changes.
 
 use gpui_kit::{App, Global};
-use snapit_store::{AppDirs, Config, ConfigStore};
+use screencoat_store::{AppDirs, Config, ConfigStore};
 
 use crate::{
     appearance, autostart, controller::Controller, history_store::HistoryStore, hotkey, tray,

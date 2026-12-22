@@ -13,11 +13,11 @@ use gpui_kit::{
     App, Bounds, PathBuilder, Pixels, Point, SharedString, TextAlign, TextRun, Window, fill, font,
     point, px, rgb, size,
 };
-use snapit_capture::{
+use screencoat_capture::{
     HdrImage, ImageSource, PixelRect, RgbaImage, WatermarkSpec, blend_hdr_srgb, f16_bits_to_f32,
     f32_to_f16_bits,
 };
-use snapit_store::{AnnotationConfig, AnnotationStyle, AnnotationTool};
+use screencoat_store::{AnnotationConfig, AnnotationStyle, AnnotationTool};
 use tiny_skia::{
     FillRule, IntSize, LineCap, LineJoin, Paint as SkiaPaint, PathBuilder as SkiaPath, Pixmap,
     Stroke, Transform,
@@ -2084,7 +2084,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
             point(origin.x + px(x * zoom), origin.y + px(y * zoom)),
             size(px(w * zoom), px(h * zoom)),
         );
-        stroke_gpui_box(window, outline, rgb(0x3B82F6), px(1.));
+        stroke_gpui_box(window, outline, rgb(crate::appearance::ACCENT), px(1.));
     }
     // Grab points for the second-pass edit; live only, like the outline. Only
     // a picked shape has any, so this doubles as the pick check.
@@ -2103,7 +2103,7 @@ pub(crate) fn paint_layer_zoomed_clipped(
                 size(px(HANDLE_SIZE), px(HANDLE_SIZE)),
             );
             window.paint_quad(fill(box_, rgb(0xFFFFFF)));
-            stroke_gpui_box(window, box_, rgb(0x3B82F6), px(1.));
+            stroke_gpui_box(window, box_, rgb(crate::appearance::ACCENT), px(1.));
         }
     }
 }
@@ -2411,7 +2411,7 @@ fn paint_gpui_text(
         stroke_gpui_box(
             window,
             text_edit_box(pos, line.width(), font_size),
-            rgb(0x3B82F6),
+            rgb(crate::appearance::ACCENT),
             px(1.),
         );
     }
@@ -3730,7 +3730,7 @@ mod tests {
         layer.set_color(0xFFFFFF);
         layer.set_size(28.0);
         layer.pointer_down(600.0, 500.0);
-        layer.insert_text("SnapIt note 1");
+        layer.insert_text("Screencoat note 1");
         layer.commit();
 
         assert_eq!(layer.committed().len(), 9);

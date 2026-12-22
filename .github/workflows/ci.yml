@@ -135,7 +135,7 @@ jobs:
           python3 scripts/test-release-rollback.py
           cat > "$fake_dir/cargo" <<'EOF'
           #!/usr/bin/env bash
-          printf '%s\n' '{"packages":[{"name":"snapit","version":"9.8.7-beta.1"}]}'
+          printf '%s\n' '{"packages":[{"name":"screencoat","version":"9.8.7-beta.1"}]}'
           EOF
           chmod +x "$fake_dir/cargo"
           for script in scripts/bundle-macos.sh scripts/package-macos.sh scripts/bundle-windows.sh; do
@@ -167,12 +167,12 @@ jobs:
 
           mkdir "$fake_dir/assets"
           for asset in \
-            SnapIt-9.8.7-beta.1-macos-aarch64.zip \
-            SnapIt-9.8.7-beta.1-macos-aarch64.dmg \
-            SnapIt-9.8.7-beta.1-macos-x86_64.zip \
-            SnapIt-9.8.7-beta.1-macos-x86_64.dmg \
-            SnapIt-9.8.7-beta.1-windows-x86_64-setup.exe \
-            SnapIt-9.8.7-beta.1-windows-aarch64-setup.exe; do
+            Screencoat-9.8.7-beta.1-macos-aarch64.zip \
+            Screencoat-9.8.7-beta.1-macos-aarch64.dmg \
+            Screencoat-9.8.7-beta.1-macos-x86_64.zip \
+            Screencoat-9.8.7-beta.1-macos-x86_64.dmg \
+            Screencoat-9.8.7-beta.1-windows-x86_64-setup.exe \
+            Screencoat-9.8.7-beta.1-windows-aarch64-setup.exe; do
             printf 'release asset\n' > "$fake_dir/assets/$asset"
           done
           python3 scripts/release-manifest.py --dir "$fake_dir/assets" \

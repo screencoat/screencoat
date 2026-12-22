@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Wrap SnapIt.app in a SwitchHostsLite-style zip + ULMO DMG.
+# Wrap Screencoat.app in a SwitchHostsLite-style zip + ULMO DMG.
 #
 # Usage: scripts/package-macos.sh [--app PATH] [--out DIR] [--name NAME]
 #                                 [--bundle] [--release] [--target TRIPLE] [--version]
 #
 # Mirrors SwitchHostsLite (.github/workflows/release.yml + scripts/bundle-macos.sh):
-#   1. Keep the existing .app step (scripts/bundle-macos.sh → SnapIt.app).
+#   1. Keep the existing .app step (scripts/bundle-macos.sh → Screencoat.app).
 #   2. Optional Developer ID sign, notarytool, stapler (same secret names).
 #   3. ditto zip (--zlibCompressionLevel 9 --keepParent).
 #   4. hdiutil create -format ULMO with an /Applications symlink
@@ -19,7 +19,7 @@
 #   APPLE_ID  APPLE_TEAM_ID  APPLE_APP_PASSWORD   notarize + staple
 #
 # CI, after the .app exists (NAME matches SwitchHostsLite: App-version-macos-arch):
-#   scripts/package-macos.sh --app dist/SnapIt.app --out out --name "$NAME"
+#   scripts/package-macos.sh --app dist/Screencoat.app --out out --name "$NAME"
 set -euo pipefail
 
 usage() {
@@ -27,10 +27,10 @@ usage() {
 Usage: scripts/package-macos.sh [--app PATH] [--out DIR] [--name NAME]
                                 [--bundle] [--release] [--target TRIPLE] [--version]
 
-  --app PATH      SnapIt.app to wrap (default: target/macos/SnapIt.app).
+  --app PATH      Screencoat.app to wrap (default: target/macos/Screencoat.app).
   --out DIR       Directory for the .dmg and .zip (default: dist).
   --name NAME     Basename without extension
-                  (default: SnapIt-<version>-macos-<arch>).
+                  (default: Screencoat-<version>-macos-<arch>).
   --bundle        Run scripts/bundle-macos.sh first.
   --release       With --bundle, pass --release to the bundler.
   --target TRIPLE With --bundle, pass --target to the bundler.
@@ -98,12 +98,12 @@ workspace_version() {
   cargo metadata --format-version 1 --no-deps | python3 -c '
 import json, re, sys
 metadata = json.load(sys.stdin)
-packages = [p for p in metadata["packages"] if p["name"] == "snapit"]
+packages = [p for p in metadata["packages"] if p["name"] == "screencoat"]
 if len(packages) != 1:
-    raise SystemExit("cargo metadata did not return exactly one snapit package")
+    raise SystemExit("cargo metadata did not return exactly one screencoat package")
 version = packages[0]["version"]
 if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
-    raise SystemExit(f"invalid snapit package version: {version!r}")
+    raise SystemExit(f"invalid screencoat package version: {version!r}")
 print(version)
 '
 }
@@ -120,11 +120,11 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 if [[ -z "$APP" ]]; then
-  APP="$ROOT/target/macos/SnapIt.app"
+  APP="$ROOT/target/macos/Screencoat.app"
 fi
 
 macos_key() {
-  local bin="$1/Contents/MacOS/SnapIt"
+  local bin="$1/Contents/MacOS/Screencoat"
   local archs=""
   if [[ -f "$bin" ]] && command -v lipo >/dev/null 2>&1; then
     archs="$(lipo -archs "$bin" 2>/dev/null || true)"
@@ -180,7 +180,7 @@ if [[ "$DO_BUNDLE" -eq 1 ]]; then
     bundle_args+=(--release)
   fi
   "$ROOT/scripts/bundle-macos.sh" "${bundle_args[@]}"
-  APP="$bundle_out/SnapIt.app"
+  APP="$bundle_out/Screencoat.app"
 fi
 
 if [[ ! -d "$APP" ]]; then
@@ -193,7 +193,7 @@ mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
 if [[ -z "$NAME" ]]; then
-  NAME="SnapIt-${VERSION}-$(macos_key "$APP")"
+  NAME="Screencoat-${VERSION}-$(macos_key "$APP")"
 fi
 if [[ "$NAME" == */* || "$NAME" == "." || "$NAME" == ".." ]]; then
   echo "--name must be a basename, not a path: $NAME" >&2
@@ -255,9 +255,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/snapit-pkg.XXXXXX")"
-PUBLISH="$(mktemp -d "$OUT_DIR/.snapit-publish.XXXXXX")"
-STAGED="$WORK/SnapIt.app"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/screencoat-pkg.XXXXXX")"
+PUBLISH="$(mktemp -d "$OUT_DIR/.screencoat-publish.XXXXXX")"
+STAGED="$WORK/Screencoat.app"
 ditto "$APP" "$STAGED"
 
 sign_and_notarize() {
@@ -312,14 +312,14 @@ ditto -c -k --zlibCompressionLevel 9 --keepParent "$STAGED" "$ZIP_TMP"
 
 DMG_STAGE="$WORK/dmg"
 mkdir -p "$DMG_STAGE"
-ditto "$STAGED" "$DMG_STAGE/SnapIt.app"
+ditto "$STAGED" "$DMG_STAGE/Screencoat.app"
 ln -s /Applications "$DMG_STAGE/Applications"
 
 # hdiutil occasionally fails with "Resource busy" on CI runners.
 # ULMO (lzma) needs macOS 10.15+ to open and is a third smaller than UDZO.
 attempt=1
 while true; do
-  if hdiutil create -volname "SnapIt" -srcfolder "$DMG_STAGE" -ov -format ULMO "$DMG_TMP"; then
+  if hdiutil create -volname "Screencoat" -srcfolder "$DMG_STAGE" -ov -format ULMO "$DMG_TMP"; then
     break
   fi
   if [[ "$attempt" -eq 5 ]]; then

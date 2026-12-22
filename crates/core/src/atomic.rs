@@ -54,7 +54,7 @@ fn create_sibling(path: &Path) -> Result<(PathBuf, File)> {
         let sequence = NEXT_TEMP_FILE.fetch_add(1, Ordering::Relaxed);
         let mut temporary_name = name.to_os_string();
         temporary_name.push(format!(
-            ".snapit-{}-{nonce}-{sequence}.tmp",
+            ".screencoat-{}-{nonce}-{sequence}.tmp",
             std::process::id()
         ));
         let temporary = parent.join(temporary_name);

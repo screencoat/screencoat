@@ -17,7 +17,7 @@ use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Div, Entity, EventEmitter, Hsla, Modifiers,
     ScrollDelta, Subscription, WeakEntity, Window, rgb,
 };
-use snapit_store::{AnnotationConfig, AnnotationTool};
+use screencoat_store::{AnnotationConfig, AnnotationTool};
 
 use crate::annotate::{Style, Tool};
 use crate::capture_toolbar::{self, ColorPickHandler, DeleteHandler, StyleHost};

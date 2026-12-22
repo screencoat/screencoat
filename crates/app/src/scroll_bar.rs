@@ -22,8 +22,8 @@ use gpui_kit::{
     Styled as _, StyledImage as _, Subscription, Window, actions, canvas, div, img, point,
     prelude::FluentBuilder as _, px, size,
 };
-use snapit_capture::RgbaImage;
-use snapit_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning};
+use screencoat_capture::RgbaImage;
+use screencoat_scroll::{ScrollDirection, ScrollSnapshot, ScrollStatus, ScrollWarning};
 
 use crate::annotate::{self, Tool};
 use crate::capture_toolbar::{self, ExportActionLabels};
@@ -305,6 +305,7 @@ pub(crate) fn render_scroll_bar_card(
                 auto_up_hint,
                 snap.auto_scrolling && snap.auto_direction == ScrollDirection::Up,
                 !can_export,
+                theme,
             )
             .on_click(move |_, _, cx| {
                 auto_up_ctrl.update(cx, |controller, cx| {
@@ -319,6 +320,7 @@ pub(crate) fn render_scroll_bar_card(
                 auto_down_hint,
                 snap.auto_scrolling && snap.auto_direction == ScrollDirection::Down,
                 !can_export,
+                theme,
             )
             .on_click(move |_, _, cx| {
                 auto_down_ctrl.update(cx, |controller, cx| {
@@ -333,6 +335,7 @@ pub(crate) fn render_scroll_bar_card(
                 preview_hint,
                 preview_visible,
                 !can_act,
+                theme,
             )
             .on_click(move |_, _, cx| {
                 preview_ctrl.update(cx, |controller, cx| controller.toggle_scroll_preview(cx));
@@ -345,12 +348,16 @@ pub(crate) fn render_scroll_bar_card(
                 reset_hint,
                 false,
                 !can_export,
+                theme,
             )
             .on_click(move |_, _, cx| {
                 reset_ctrl.update(cx, |controller, cx| controller.reset_scroll(cx));
             }),
         )
         .content(capture_toolbar::toolbar_divider(theme)),
+        capture_toolbar::Row::SCROLL,
+        width,
+        theme,
         id_prefix,
         ExportActionLabels::scroll(),
         !can_export,
@@ -380,7 +387,7 @@ pub(crate) fn render_scroll_bar_card(
         },
     );
 
-    capture_toolbar::toolbar_card(theme)
+    capture_toolbar::toolbar_card(theme, None)
         .flex()
         .flex_col()
         .w(width)

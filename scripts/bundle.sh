@@ -7,8 +7,8 @@ usage() {
   cat <<'EOF'
 Usage: scripts/bundle.sh macos|windows|all [bundler-args...]
 
-  macos     scripts/bundle-macos.sh → target/macos/SnapIt.app
-  windows   scripts/bundle-windows.sh → dist/SnapIt-<version>-windows-<arch>-setup.exe
+  macos     scripts/bundle-macos.sh → target/macos/Screencoat.app
+  windows   scripts/bundle-windows.sh → dist/Screencoat-<version>-windows-<arch>-setup.exe
   all       run macos, then windows (a missing macOS bundler is skipped)
 
 Extra arguments are forwarded to the chosen bundler. `all` does not forward args.

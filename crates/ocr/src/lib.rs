@@ -1,4 +1,4 @@
-//! Text recognition for SnapIt.
+//! Text recognition for Screencoat.
 //!
 //! [`OcrEngine`] is the backend seam. [`default_engine`] picks the best backend
 //! available on this platform: Apple Vision on macOS, Windows.Media.Ocr on
@@ -249,10 +249,10 @@ fn is_seam_duplicate(existing: &TextBlock, candidate: &TextBlock, start: f32, en
 }
 
 /// Where the `ocrs` backend looks for `text-detection.rten` and
-/// `text-recognition.rten`: `$SNAPIT_OCR_MODELS`, then `models/` next to the
-/// executable, then `~/.snapit/models`.
+/// `text-recognition.rten`: `$SCREENCOAT_OCR_MODELS`, then `models/` next to the
+/// executable, then `~/.screencoat/models`.
 pub fn models_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("SNAPIT_OCR_MODELS") {
+    if let Some(dir) = std::env::var_os("SCREENCOAT_OCR_MODELS") {
         return PathBuf::from(dir);
     }
     let beside_exe = std::env::current_exe()
@@ -263,9 +263,17 @@ pub fn models_dir() -> PathBuf {
     }
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     home.map(PathBuf::from)
+        .map(|home| {
+            // Models installed for SnapIt, the app's previous name, still work.
+            let old = home.join(".snapit").join("models");
+            let new = home.join(".screencoat").join("models");
+            if old.is_dir() && !new.is_dir() {
+                old
+            } else {
+                new
+            }
+        })
         .unwrap_or_default()
-        .join(".snapit")
-        .join("models")
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

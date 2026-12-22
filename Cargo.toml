@@ -10,7 +10,7 @@ members = [
     "crates/app",
 ]
 default-members = ["crates/app"]
-# Vendored fork, edited for SnapIt's recording needs; kept out of the workspace.
+# Vendored fork, edited for Screencoat's recording needs; kept out of the workspace.
 exclude = ["vendor/xcap"]
 
 [workspace.package]
@@ -21,12 +21,12 @@ publish = false
 repository = "https://github.com/screencoat/screencoat"
 
 [workspace.dependencies]
-snapit-core = { path = "crates/core" }
-snapit-capture = { path = "crates/capture" }
-snapit-recorder = { path = "crates/recorder" }
-snapit-scroll = { path = "crates/scroll" }
-snapit-ocr = { path = "crates/ocr" }
-snapit-store = { path = "crates/store" }
+screencoat-core = { path = "crates/core" }
+screencoat-capture = { path = "crates/capture" }
+screencoat-recorder = { path = "crates/recorder" }
+screencoat-scroll = { path = "crates/scroll" }
+screencoat-ocr = { path = "crates/ocr" }
+screencoat-store = { path = "crates/store" }
 
 # gpui-kit pins the exact GPUI snapshot it was released against; keep this exact.
 gpui-kit = { version = "=0.11.0", default-features = false, features = ["component", "assets"] }

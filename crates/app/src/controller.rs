@@ -18,14 +18,14 @@ use gpui_kit::{
     SharedString, Subscription, Task, TitlebarOptions, WeakEntity, WindowBackgroundAppearance,
     WindowBounds, WindowKind, WindowOptions, px, size,
 };
-use snapit_capture::{HdrImage, ImageSource, RgbaImage, WatermarkSpec};
-use snapit_ocr::{OcrEngine, OcrOptions};
-use snapit_recorder::{ClickEffect, RecordFormat, RecordOptions, Recorder, RecorderStart};
-use snapit_scroll::{
+use screencoat_capture::{HdrImage, ImageSource, RgbaImage, WatermarkSpec};
+use screencoat_ocr::{OcrEngine, OcrOptions};
+use screencoat_recorder::{ClickEffect, RecordFormat, RecordOptions, Recorder, RecorderStart};
+use screencoat_scroll::{
     AutoScrollError, ScrollDirection, ScrollOptions, ScrollSession, ScrollSnapshot, ScrollStart,
     ScrollStatus,
 };
-use snapit_store::{EntryKind, ImageFormat as SaveFormat, WatermarkTarget};
+use screencoat_store::{EntryKind, ImageFormat as SaveFormat, WatermarkTarget};
 
 use crate::annotate::{self, Layer, Shape};
 use crate::annotation_style::ToolSet;
@@ -445,7 +445,7 @@ pub struct Controller {
     queued_capture: Option<CaptureIntent>,
     /// macOS: PID of the other application that held focus before capture
     /// began so closing the overlay returns focus instead of raising open
-    /// SnapIt windows in the background.
+    /// Screencoat windows in the background.
     pending_restore_app: Option<i32>,
     /// The user chose to capture without element snapping for this run.
     element_permission_acknowledged: bool,
@@ -719,7 +719,7 @@ impl Controller {
         }
     }
 
-    /// The live drawing canvases' window numbers, which SnapIt's own macOS
+    /// The live drawing canvases' window numbers, which Screencoat's own macOS
     /// recordings and HDR screenshots keep while leaving its other windows
     /// out. Read at the time of use: a canvas reopens when its display changes.
     fn live_kept_window_numbers(&mut self, cx: &mut Context<Self>) -> Vec<u32> {
@@ -899,7 +899,7 @@ impl Controller {
         });
     }
 
-    /// `restore_app`: who had focus before live drawing took it, since SnapIt
+    /// `restore_app`: who had focus before live drawing took it, since Screencoat
     /// itself is frontmost in that case.
     fn freeze_and_capture(
         &mut self,
@@ -922,7 +922,7 @@ impl Controller {
         // while window creation overlaps the capture.
         let started = Instant::now();
         let hdr_started = Instant::now();
-        let hdr = snapit_capture::hdr_candidates();
+        let hdr = screencoat_capture::hdr_candidates();
         let hdr_ms = ms(hdr_started.elapsed());
         log::info!("HDR candidates: {:?} ({} ms)", hdr, hdr_ms);
         let keep = self.live_kept_window_numbers(cx);
@@ -1494,7 +1494,7 @@ impl Controller {
         let Captured { composition, .. } = captured;
         let capture = &AppSettings::get(cx).capture;
         let (format, quality) = (capture.image_format, capture.jpeg_quality);
-        let name = format!("SnapIt {}.{}", timestamp(), format.extension());
+        let name = format!("Screencoat {}.{}", timestamp(), format.extension());
         #[cfg(target_os = "macos")]
         crate::overlay::activate_app_single_window();
         #[cfg(not(target_os = "macos"))]
@@ -1568,9 +1568,9 @@ impl Controller {
 
     pub fn open_watermark_editor(
         &mut self,
-        target: snapit_store::WatermarkTarget,
+        target: screencoat_store::WatermarkTarget,
         template_id: Option<String>,
-        initial_preset: snapit_store::WatermarkPreset,
+        initial_preset: screencoat_store::WatermarkPreset,
         display_id: Option<gpui_kit::DisplayId>,
         cx: &mut Context<Self>,
     ) {
@@ -1852,34 +1852,35 @@ fn open_panel_window(
     };
     let opened = match panel {
         Panel::Ocr => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let handle = crate::appearance::open_glass_window(options, cx, |window, cx| {
                 cx.new(|cx| OcrView::new(controller, window, cx))
             })?
             .0;
             (handle, None)
         }
         Panel::Settings => {
-            let (handle, view) = gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| SettingsView::new_with_page(initial_settings_page, window, cx))
-            })?;
+            let (handle, view) =
+                crate::appearance::open_glass_window(options, cx, move |window, cx| {
+                    cx.new(|cx| SettingsView::new_with_page(initial_settings_page, window, cx))
+                })?;
             (handle, Some(view.downgrade()))
         }
         Panel::History => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let handle = crate::appearance::open_glass_window(options, cx, |window, cx| {
                 cx.new(|cx| HistoryView::new(window, cx))
             })?
             .0;
             (handle, None)
         }
         Panel::Permissions => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let handle = crate::appearance::open_glass_window(options, cx, |window, cx| {
                 cx.new(|cx| PermissionView::new(controller, window, cx))
             })?
             .0;
             (handle, None)
         }
         Panel::Update => {
-            let handle = gpui_kit::open_window(options, cx, |window, cx| {
+            let handle = crate::appearance::open_glass_window(options, cx, |window, cx| {
                 cx.new(|cx| UpdateView::new(window, cx))
             })?
             .0;
@@ -1893,7 +1894,7 @@ fn discard_stale_recorder(recorder: Result<Recorder>, path: PathBuf) {
     match recorder {
         Ok(recorder) => {
             if let Err(err) = std::thread::Builder::new()
-                .name("snapit-stale-recorder".into())
+                .name("screencoat-stale-recorder".into())
                 .spawn(move || {
                     if let Err(err) = recorder.discard() {
                         log::warn!("failed to discard stale recorder: {err:#}");
@@ -1911,7 +1912,7 @@ fn discard_stale_recorder(recorder: Result<Recorder>, path: PathBuf) {
 
 fn discard_stale_scroll(session: ScrollSession) {
     if let Err(err) = std::thread::Builder::new()
-        .name("snapit-scroll-discard".into())
+        .name("screencoat-scroll-discard".into())
         .spawn(move || session.discard())
     {
         log::warn!("failed to start scroll-discard thread: {err:#}");
@@ -1973,7 +1974,7 @@ fn recording_paths(cx: &App, format: RecordFormat) -> (PathBuf, PathBuf) {
     let serial = NEXT_RECORDING_FILE.fetch_add(1, Ordering::Relaxed) + 1;
     let millis = chrono::Local::now().format("%Y-%m-%d %H.%M.%S%.3f");
     let name = format!(
-        "SnapIt {millis}-{}-{serial}.{extension}",
+        "Screencoat {millis}-{}-{serial}.{extension}",
         std::process::id()
     );
     let paths_in = |dir: PathBuf| {
@@ -2083,7 +2084,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("snapit-controller-{tag}-{nanos}"));
+        let dir = std::env::temp_dir().join(format!("screencoat-controller-{tag}-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -2319,8 +2320,8 @@ mod tests {
             bar: None,
             frame: None,
             format: RecordFormat::Mp4,
-            dest: PathBuf::from("SnapIt.mp4"),
-            part: PathBuf::from("SnapIt.mp4.part"),
+            dest: PathBuf::from("Screencoat.mp4"),
+            part: PathBuf::from("Screencoat.mp4.part"),
             kept_windows: Vec::new(),
         }
     }
@@ -2409,8 +2410,8 @@ mod tests {
     #[test]
     fn stale_copy_cannot_replace_or_delete_the_current_backing_file() {
         let dir = temp_dir("copy-owner");
-        let old_path = dir.join("snapit-copy-old.png");
-        let new_path = dir.join("snapit-copy-new.png");
+        let old_path = dir.join("screencoat-copy-old.png");
+        let new_path = dir.join("screencoat-copy-new.png");
         std::fs::write(&old_path, b"old").unwrap();
         std::fs::write(&new_path, b"new").unwrap();
         let mut controller = Controller::default();
@@ -2428,7 +2429,7 @@ mod tests {
         assert!(controller.clear_clipboard_file(old).is_none());
         assert!(
             controller
-                .replace_clipboard_file(old, dir.join("snapit-copy-stale.png"))
+                .replace_clipboard_file(old, dir.join("screencoat-copy-stale.png"))
                 .is_none()
         );
         assert_eq!(controller.clipboard_file, Some(old_path.clone()));
@@ -2447,7 +2448,7 @@ mod tests {
     #[test]
     fn explicit_history_file_copy_releases_previous_managed_temp() {
         let dir = temp_dir("shared-copy-owner");
-        let temp_path = dir.join("snapit-copy-temp.png");
+        let temp_path = dir.join("screencoat-copy-temp.png");
         let history_path = dir.join("history.png");
         std::fs::write(&temp_path, b"temp").unwrap();
         std::fs::write(&history_path, b"history").unwrap();

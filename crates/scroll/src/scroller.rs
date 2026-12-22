@@ -154,7 +154,7 @@ impl std::error::Error for AutoScrollError {}
 pub fn auto_scroll_available() -> bool {
     #[cfg(target_os = "macos")]
     {
-        snapit_capture::accessibility_available()
+        screencoat_capture::accessibility_available()
     }
     #[cfg(not(target_os = "macos"))]
     {

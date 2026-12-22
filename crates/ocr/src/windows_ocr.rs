@@ -421,9 +421,9 @@ mod tests {
                 ],
             },
             MappedLine {
-                text: "SnapIt".into(),
+                text: "Screencoat".into(),
                 words: vec![MappedWord {
-                    text: "SnapIt".into(),
+                    text: "Screencoat".into(),
                     x: 10.0,
                     y: 40.0,
                     width: 50.0,
@@ -443,7 +443,7 @@ mod tests {
         assert_eq!(blocks[0].bounds, TextBounds::new(10.0, 18.0, 87.0, 16.0));
         assert!(blocks[0].confidence.is_none());
 
-        assert_eq!(blocks[1].text, "SnapIt");
+        assert_eq!(blocks[1].text, "Screencoat");
         assert_eq!(blocks[1].bounds, TextBounds::new(10.0, 40.0, 50.0, 14.0));
     }
 

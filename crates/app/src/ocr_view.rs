@@ -154,7 +154,7 @@ impl Render for OcrView {
             .size_full()
             .p_4()
             .gap_3()
-            .bg(cx.theme().background)
+            .bg(crate::appearance::panel_surface(cx))
             .text_color(cx.theme().foreground)
             .child(
                 div()

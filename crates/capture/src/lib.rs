@@ -1,4 +1,4 @@
-//! Screen capture for SnapIt, built on `xcap`.
+//! Screen capture for Screencoat, built on `xcap`.
 //!
 //! Geometry is expressed in *monitor units*: the coordinate space `xcap` reports
 //! for a monitor (points on macOS, physical pixels on Windows). Captured
@@ -33,7 +33,7 @@ pub use disk_image::{DiskImage, cleanup_stale_disk_images};
 pub use elements::{ElementHit, ElementRole, accessibility_available, request_accessibility};
 pub use hdr_decode::{decode_hdr_png_preview, is_hdr_png};
 pub use image_source::ImageSource;
-pub use snapit_core::atomic_write;
+pub use screencoat_core::atomic_write;
 pub use watermark::{
     ComposedStamp, ElementBounds, ImageWatermark, MAX_IMAGE_BYTES as MAX_WATERMARK_IMAGE_BYTES,
     PixelRect, RasterLayer, RasterTile, TextWatermark, WatermarkElement, WatermarkElementKind,
@@ -161,7 +161,10 @@ impl Screenshot {
         Some((width, height))
     }
 
-    /// Crop `region` (in monitor units) out of the HDR frame.
+    /// Crop `region` (in monitor units) out of the HDR frame. `None` when the
+    /// region itself has no highlights: HDR content elsewhere on the display
+    /// must not turn an SDR crop into a 16-bit PQ file, which looks washed out
+    /// in every program that ignores its colour tag.
     pub fn crop_hdr(&self, region: Region) -> Option<HdrImage> {
         let hdr = self.hdr.as_ref()?;
         let (x, y, width, height) = pixel_rect(
@@ -170,6 +173,7 @@ impl Screenshot {
             hdr.height(),
         )?;
         hdr.crop(x, y, width, height)
+            .filter(HdrImage::has_highlights)
     }
 }
 
@@ -212,7 +216,7 @@ pub fn monitor_refresh_rate(monitor_id: u32) -> Option<f32> {
 /// Use the display's *potential* EDR headroom, not the current one.
 /// `maximumExtendedDynamicRangeColorComponentValue` is process-scoped: it is
 /// 1.0 unless the process opts into EDR via `NSHighDynamicRangeEnabled`, which
-/// SnapIt does not, even on a fully HDR desktop. ScreenCaptureKit's HDR
+/// Screencoat does not, even on a fully HDR desktop. ScreenCaptureKit's HDR
 /// capture reads the display directly and needs no such opt-in, so the screen
 /// capability (`maximumPotentialExtendedDynamicRangeColorComponentValue`) is
 /// the right predicate. Call on the main thread (AppKit requirement). Displays
@@ -1030,6 +1034,12 @@ mod tests {
         assert_eq!(cropped.pixel_f32(0, 0), hdr.pixel_f32(2, 2));
         assert_eq!(screenshot.crop(region).unwrap().dimensions(), (2, 2));
         assert_eq!(screenshot.crop_dimensions(region), Some((2, 2)));
+
+        // Pixels (0, 0) and (1, 0) are at most SDR white: the highlights in
+        // the rest of the frame do not make this region HDR.
+        let sdr = Region::new(0.0, 0.0, 1.0, 0.5);
+        assert_eq!(screenshot.crop_dimensions(sdr), Some((2, 1)));
+        assert!(screenshot.crop_hdr(sdr).is_none());
 
         // A region that starts on or past the frame's right and bottom edges
         // has no pixels.

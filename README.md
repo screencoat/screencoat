@@ -1,19 +1,19 @@
 <p align="center">
-  <img src="assets/snapit-icon.png" width="128" alt="SnapIt">
+  <img src="assets/screencoat-icon.png" width="128" alt="Screencoat">
 </p>
 
-<h1 align="center">SnapIt</h1>
+<h1 align="center">Screencoat</h1>
 
 <p align="center">
   <a href="https://github.com/screencoat/screencoat/releases/latest"><img src="https://img.shields.io/github/v/release/screencoat/screencoat?sort=semver" alt="Release"></a>
 </p>
 
-<p align="center"><sub>A fork of <a href="https://github.com/jarven97/snapit">jarven97/snapit</a>, the original SnapIt.</sub></p>
+<p align="center"><sub>A fork of <a href="https://github.com/jarven97/snapit">jarven97/snapit</a>.</sub></p>
 
-SnapIt is a native screenshot tool for macOS and Windows, written in Rust with [gpui-kit](https://github.com/longbridge/gpui-kit) (Zed's GPUI) — no Electron, no WebView. It lives in the tray with no main window or launcher: a global shortcut freezes every display, and the overlay lets you copy, save, pin, recognize text or record a GIF / APNG / MP4 from the selection.
+Screencoat is a native screenshot tool for macOS and Windows, written in Rust with [gpui-kit](https://github.com/longbridge/gpui-kit) (Zed's GPUI) — no Electron, no WebView. It lives in the tray with no main window or launcher: a global shortcut freezes every display, and the overlay lets you copy, save, pin, recognize text or record a GIF / APNG / MP4 from the selection.
 
 <p align="center">
-  <img src="assets/screenshots/en/capture.png" width="820" alt="SnapIt selection overlay and toolbar">
+  <img src="assets/screenshots/en/capture.png" width="820" alt="Screencoat selection overlay and toolbar">
 </p>
 <p align="center"><sub>Selection overlay and toolbar · all demo data in the previews below is fictional</sub></p>
 
@@ -25,15 +25,15 @@ SnapIt is a native screenshot tool for macOS and Windows, written in Rust with [
 - **Annotations**: rectangle, arrow, line, pen, highlighter, mosaic, text and numbered steps, with a color picker (6 preset colors or any other color) and a size slider per tool; `⌘Z` / `Ctrl+Z` to undo, plus one-click clear. Drag the selection edges or corners to adjust its bounds before exporting.
 - **Watermarks**: design multi-element stamps in a dedicated three-pane designer window combining multi-line text (with `{date}` / `{time}` / `{datetime}` / `{year}` variables, bold, drop shadow, outline stroke and pill background) and multiple PNG / JPEG images (with rounded corners). Drag, corner-resize, top-handle rotate (`Shift` snaps 15°), align with snap guides, undo/redo, drop files or paste clipboard images directly over a theme-following transparent checkerboard, or start from 5 built-in starters. Settings offers one watermark dropdown per output (Screenshots / Animations / Videos, including "Don't use"); the Manage button at the page header's right edge opens the designer, whose top template bar switches, creates, duplicates, renames and deletes templates. Watermarks are off by default (all outputs set to "Don't use"); OCR always recognizes the clean image without annotations or watermarks.
 - **Copy and save**: copy as PNG; save as PNG or JPEG (with adjustable JPG quality), or change the extension in the save dialog.
-- **HDR capture**: when the display is in HDR and the frame actually exceeds SDR white, Save, Copy and the history original keep the same 16-bit PNG tagged with cICP (BT.2020 / PQ). Annotations and watermarks on a single-region capture are composited in linear HDR and preserve HDR; selection previews, pins, OCR, GIF and history thumbnails use SDR. Cross-display multi-region stitching remains 8-bit, and JPEG does not carry HDR. With HDR recording enabled and supported, MP4 is encoded as HDR10 (HEVC Main 10, PQ / BT.2020), and watermarks never silently downgrade it; only an unavailable encoder falls back to SDR / H.264 with the watermark retained. macOS HDR stills need 15+ on Apple Silicon and use ScreenCaptureKit's native HDR screenshot API; HDR recording also needs 15+ on Apple Silicon. Windows needs an HDR-enabled display.
-- **Draw on screen**: annotate the live desktop without taking a screenshot, for example during a stream or a screen share. One shortcut switches between drawing and click-through, so strokes stay on screen while you keep working in other apps; a laser pointer fades by itself. The strokes show up in OBS Display Capture, in SnapIt's own recordings and in screenshots.
+- **HDR capture**: when the display is in HDR and the selected region actually exceeds SDR white, Save, Copy and the history original keep the same 16-bit PNG tagged with cICP (BT.2020 / PQ). Annotations and watermarks on a single-region capture are composited in linear HDR and preserve HDR; selection previews, pins, OCR, GIF and history thumbnails use SDR. Cross-display multi-region stitching remains 8-bit, and JPEG does not carry HDR. With HDR recording enabled and supported, MP4 is encoded as HDR10 (HEVC Main 10, PQ / BT.2020), and watermarks never silently downgrade it; only an unavailable encoder falls back to SDR / H.264 with the watermark retained. macOS HDR stills need 15+ on Apple Silicon and use ScreenCaptureKit's native HDR screenshot API; HDR recording also needs 15+ on Apple Silicon. Windows needs an HDR-enabled display.
+- **Draw on screen**: annotate the live desktop without taking a screenshot, for example during a stream or a screen share. One shortcut switches between drawing and click-through, so strokes stay on screen while you keep working in other apps; a laser pointer fades by itself. The strokes show up in OBS Display Capture, in Screencoat's own recordings and in screenshots.
 - **Pins**: keep a capture on screen, movable, zoomable and translucent; multiple pins are supported, and tall captures automatically open as scrollable tiled pins.
 - **Scrolling screenshot**: stitch manually upward or downward right after selecting a region, or use the control bar's Up / Down buttons to start or switch adaptive auto-scroll. Sustained reverse manual scrolling takes over and stops auto-scroll. The stitcher keeps textured sticky headers/footers only once (ignoring plain whitespace), detects static left/right sidebars (keeping them once at the top and seamlessly extending their background and divider below while restricting motion matching to the scrolling center), excludes scrollbar margins and aligns cleanly across overlaps. The live preview requests only its visible range instead of accumulating tiles, and all annotation tools work during capture; existing annotations stay anchored when content is prepended. Finish with Copy / Save / Pin / OCR. Images taller than 4096 px use striped OCR with seam deduplication; history thumbnails of images taller than 2:1 show a cropped section.
 - **Text recognition**: recognizes the selection and copies the text when it can; the results panel lets you copy again, and the text is stored in history.
 - **Video / animation recording (GIF and APNG)**: the overlay toolbar and tray expose separate Animation and Video actions. Animation uses the format chosen in Settings (GIF by default), with no repeated format picker at the recording entry points. GIF drops straight into a chat and uses an adaptive palette with ordered dithering to reduce banding in gradients and text edges, APNG keeps full lossless RGBA quality in a `.png` animation that loops forever, and MP4 goes through the system hardware encoder and stays small and smooth. The cursor and click effects are on by default. Settings offers 22 effects in Basic, Motion, Particles and Glow groups, including a diamond outline, corner brackets, orbiting dots, radar sweep, stardust, a micro rocket, nebula glow and a rainbow ring. Compact category tabs save vertical space, and clicking a style card plays a one-shot preview at the clicked position, hides the static thumbnail while it plays, and restores the thumbnail after 1.2 seconds without another click. Click effects require cursor capture and are drawn before duplicate-frame detection, so they still animate over a static screen. Recording captures, encodes and writes on a dedicated thread; GIF / APNG use a bounded queue sized for the physical resolution, and changed frames get a sampled prefilter before exact deduplication without reducing output pixels. Every format shows a control bar with pause / resume, cancel and stop; the shortcut, Stop or the duration limit saves the recording, while `Esc` or Cancel discards it.
 - **Tray and global shortcuts**: `⌥⇧A` capture, `⌥⇧S` scrolling screenshot, `⌥⇧O` recognize text, `⌥⇧G` record an animation, `⌥⇧V` record a video, `⌥⇧D` draw on screen by default. Rebind them in settings; conflicts are reported.
 - **History**: copy, save, pin, OCR and recorded GIFs / APNGs / videos are all saved automatically, pruned by item count (0 keeps everything).
-- **Permission guidance**: when macOS screen recording or accessibility access is missing (at launch or when you start a capture), SnapIt opens a permissions panel that explains what each one is for and links to System Settings.
+- **Permission guidance**: when macOS screen recording or accessibility access is missing (at launch or when you start a capture), Screencoat opens a permissions panel that explains what each one is for and links to System Settings.
 - **Small and native**: a single executable with light / dark themes that follow the system.
 
 ## How it differs
@@ -50,12 +50,19 @@ Download the file for your platform from [GitHub Releases](https://github.com/sc
 
 | Platform | File |
 | --- | --- |
-| macOS Apple silicon | `SnapIt-<version>-macos-aarch64.dmg` or `.zip` |
-| macOS Intel | `SnapIt-<version>-macos-x86_64.dmg` or `.zip` |
-| Windows x64 | `SnapIt-<version>-windows-x86_64-setup.exe` |
-| Windows ARM64 | `SnapIt-<version>-windows-aarch64-setup.exe` |
+| macOS Apple silicon | `Screencoat-<version>-macos-aarch64.dmg` or `.zip` |
+| macOS Intel | `Screencoat-<version>-macos-x86_64.dmg` or `.zip` |
+| Windows x64 | `Screencoat-<version>-windows-x86_64-setup.exe` |
+| Windows ARM64 | `Screencoat-<version>-windows-aarch64-setup.exe` |
 
-Each release also includes `SHA256SUMS.txt` with the checksums of all files and an update manifest, `latest.json`. SnapIt checks it after launch (pre-releases included) and on demand from the tray menu or the app menu. Settings → General → Updates turns the check after launch off. A manual first install on macOS still needs the Gatekeeper step described below.
+Each release also includes `SHA256SUMS.txt` with the checksums of all files and an update manifest, `latest.json`. Screencoat checks it after launch (pre-releases included) and on demand from the tray menu or the app menu. Settings → General → Updates turns the check after launch off. A manual first install on macOS still needs the Gatekeeper step described below.
+
+### Upgrading from SnapIt
+
+Releases up to 0.0.12 were called SnapIt. The first launch of Screencoat moves the settings and history of SnapIt; quit SnapIt before you open it.
+
+- **Windows**: the setup and the in-app update remove SnapIt.
+- **macOS**: delete `SnapIt.app` from Applications, then grant Screencoat the permissions described below. macOS treats it as a new app.
 
 ### macOS
 
@@ -63,26 +70,26 @@ Each release also includes `SHA256SUMS.txt` with the checksums of all files and 
 - Release builds are ad-hoc signed and not notarized by Apple by default. On first launch, **right-click the app in Applications → Open**; or run:
 
   ```sh
-  xattr -dr com.apple.quarantine "/Applications/SnapIt.app"
+  xattr -dr com.apple.quarantine "/Applications/Screencoat.app"
   ```
 
 - **Move the app to Applications before running it**, otherwise Screen Recording permission and notifications attach to the terminal or IDE instead.
-- Before the first capture, enable **SnapIt** in **System Settings → Privacy & Security → Screen & System Audio Recording**. Element snapping also needs **Accessibility**. After granting Screen Recording you may need to restart SnapIt.
-- When running `cargo run -p snapit` from a terminal or IDE, the permissions belong to that terminal / IDE (Terminal, iTerm, Cursor, …), not to SnapIt.
+- Before the first capture, enable **Screencoat** in **System Settings → Privacy & Security → Screen & System Audio Recording**. Element snapping also needs **Accessibility**. After granting Screen Recording you may need to restart Screencoat.
+- When running `cargo run -p screencoat` from a terminal or IDE, the permissions belong to that terminal / IDE (Terminal, iTerm, Cursor, …), not to Screencoat.
 
 ### Windows
 
-- Run `SnapIt-<version>-windows-<arch>-setup.exe`; it installs to `Program Files\SnapIt` (administrator required), creates a Start Menu shortcut and offers an optional desktop shortcut. The install directory can be changed in the wizard and is reused on the next install.
-- In-app updates download and run the newer `setup.exe` silently (administrator permission required); running it manually over the installed version works too. Configuration and history are preserved. If SnapIt is running, interactive setup and the uninstaller ask first; an in-app silent update closes it outright — configuration and history are written immediately.
+- Run `Screencoat-<version>-windows-<arch>-setup.exe`; it installs to `Program Files\Screencoat` (administrator required), creates a Start Menu shortcut and offers an optional desktop shortcut. The install directory can be changed in the wizard and is reused on the next install.
+- In-app updates download and run the newer `setup.exe` silently (administrator permission required); running it manually over the installed version works too. Configuration and history are preserved. If Screencoat is running, interactive setup and the uninstaller ask first; an in-app silent update closes it outright — configuration and history are written immediately.
 - The executable is not code-signed, so SmartScreen may show “Windows protected your PC” — choose **More info → Run anyway**.
 - Capture and element snapping need no extra permission; element snapping uses the Windows accessibility API.
-- Uninstall from Settings → Apps → Installed apps → SnapIt, or run `Program Files\SnapIt\uninstall.exe`. Configuration and history are left in place.
+- Uninstall from Settings → Apps → Installed apps → Screencoat, or run `Program Files\Screencoat\uninstall.exe`. Configuration and history are left in place.
 
 ## Usage
 
 ### Tray and global shortcuts
 
-On launch SnapIt only shows a tray icon (the menu bar on macOS). The tray menu contains Screenshot, Scrolling Screenshot, Record Animation, Record Video, Recognize Text, Draw on Screen, Pin Last Capture, History, Settings, Check for Updates… and Quit SnapIt. The animation format is configured in Settings and defaults to GIF. Closing settings, history, OCR results, a pin or the overlay never quits the app. On macOS there is normally no Dock icon. It appears only while a panel (settings, history, OCR, permissions or update) or the watermark designer is open.
+On launch Screencoat only shows a tray icon (the menu bar on macOS). The tray menu contains Screenshot, Scrolling Screenshot, Record Animation, Record Video, Recognize Text, Draw on Screen, Pin Last Capture, History, Settings, Check for Updates… and Quit Screencoat. The animation format is configured in Settings and defaults to GIF. Closing settings, history, OCR results, a pin or the overlay never quits the app. On macOS there is normally no Dock icon. It appears only while a panel (settings, history, OCR, permissions or update) or the watermark designer is open.
 
 Default global shortcuts:
 
@@ -97,14 +104,14 @@ Default global shortcuts:
 
 Rebind them in **Settings → Shortcuts** by clicking and pressing a new combination; `Esc` aborts the rebinding and `Backspace` / `⌫` clears (disables) a binding. Unsupported combinations, conflicts with another action and shortcuts the system refuses to register are reported. While recording or capturing a scrolling screenshot, any global shortcut except Draw on Screen finishes the current task (scrolling capture completes and copies). The shortcut's own action then runs once the task is done; during a scrolling capture, the scrolling screenshot shortcut only finishes it. The Draw on Screen shortcut never stops anything: it only starts drawing or switches its mode.
 
-Only one SnapIt process runs per data directory, so the tray icon and global hotkeys are never duplicated. A second launch without flags simply exits. A launch with `--capture` / `--settings` / `--history` / `--draw` forwards the request to the running instance through a file in `snapit.requests/` in the data directory. The running instance executes it within about 50 ms, so no request is silently dropped. The login item's `--background` launch has no request and does not open another window.
+Only one Screencoat process runs per data directory, so the tray icon and global hotkeys are never duplicated. A second launch without flags simply exits. A launch with `--capture` / `--settings` / `--history` / `--draw` forwards the request to the running instance through a file in `screencoat.requests/` in the data directory. The running instance executes it within about 50 ms, so no request is silently dropped. The login item's `--background` launch has no request and does not open another window.
 
 ### Capturing
 
 1. Press the capture shortcut, or choose Screenshot in the tray. Every display freezes immediately and an overlay opens on each monitor.
 2. Drag to select a region; after releasing, drag the edges or handles to resize.
 3. Press `Enter` or double-click inside the selection to copy, or use a toolbar button. `Esc` or right-click cancels; with a selection active, right-click clears the selection first.
-4. `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves. SnapIt copies a PNG. On Windows it also provides a standard bitmap for apps that need it and for [Win+V clipboard history](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) (4 MB per item). Transparent screenshots also carry an alpha channel in the Windows bitmap. Disk-backed captures are copied as temporary PNG file references that survive deletion of the history entry. SnapIt releases the temporary file when it replaces the clipboard contents. If you start another copy from a capture, pin or history window, the latest request takes precedence. If another app changes the clipboard while SnapIt prepares an image or recognizes text, SnapIt skips the pending copy. The history window confirms image copies after the clipboard write finishes.
+4. `⌘C` / `Ctrl+C` copies, `⌘S` / `Ctrl+S` saves. Screencoat copies a PNG. On Windows it also provides a standard bitmap for apps that need it and for [Win+V clipboard history](https://support.microsoft.com/en-us/windows/apps/using-the-clipboard) (4 MB per item). Transparent screenshots also carry an alpha channel in the Windows bitmap. Disk-backed captures are copied as temporary PNG file references that survive deletion of the history entry. Screencoat releases the temporary file when it replaces the clipboard contents. If you start another copy from a capture, pin or history window, the latest request takes precedence. If another app changes the clipboard while Screencoat prepares an image or recognizes text, Screencoat skips the pending copy. The history window confirms image copies after the clipboard write finishes.
 5. `F` selects the whole current display; `C` copies the color under the cursor (`#RRGGBB`, also shown in the magnifier).
 6. Hold `Shift` to enter multi-select: click windows / elements or drag to add regions, click a selected region to remove it. Releasing `Shift` combines same-display regions into one selection that can be annotated, copied, saved and pinned: each region keeps its original on-screen position and the rest is transparent in PNG. A combined selection cannot be resized and does not support recording; hold `Shift` again to restore the separate regions for further edits. Regions on different displays are stitched top to bottom and stay separate (no annotations or recording).
 
@@ -113,7 +120,7 @@ Only one SnapIt process runs per data directory, so the tray icon and global hot
 </p>
 <p align="center"><sub>Hold Shift to collect regions one by one, then release to combine them</sub></p>
 
-The save dialog suggests `SnapIt <date> <time>.<extension>`, and the directory is, in order: the configured save directory → `~/Pictures` → `~/Desktop` → the home directory. Image format and JPG quality live in **Settings → Capture**; changing the extension to `.jpg` / `.jpeg` in the dialog saves as JPEG.
+The save dialog suggests `Screencoat <date> <time>.<extension>`, and the directory is, in order: the configured save directory → `~/Pictures` → `~/Desktop` → the home directory. Image format and JPG quality live in **Settings → Capture**; changing the extension to `.jpg` / `.jpeg` in the dialog saves as JPEG.
 
 With no selection, hovering highlights the window under the cursor; with element snapping, the smallest control is highlighted, the wheel moves outward to containers and reverses back. Clicking the highlight selects it.
 
@@ -185,7 +192,7 @@ Imported images are checked for format, dimensions and file size, then copied in
 
 Press the OCR shortcut, choose Recognize Text in the tray, or click the recognize button in the overlay toolbar. Recognition starts as soon as the region is committed and opens a small results panel:
 
-- SnapIt **copies the recognized text automatically** unless you start another copy in SnapIt while recognition is running.
+- Screencoat **copies the recognized text automatically** unless you start another copy in Screencoat while recognition is running.
 - The panel can copy the text again; no text, a failed recognition or an unavailable backend is reported in the panel.
 - Recognition reads the original selection without annotations or watermarks. If the selected watermark template is unavailable, recognition still runs and the automatic history entry is saved without the watermark. Explicit Copy, Save and Pin actions report the error.
 
@@ -198,7 +205,7 @@ Choose the language of the text in your captures in **Settings → Text Recognit
 | [ocrs](https://github.com/robertknight/ocrs) | Fallback | Pure Rust, Latin script only, needs downloaded models |
 
 <p align="center">
-  <img src="assets/screenshots/en/ocr.png" width="820" alt="Text recognition results panel">
+  <img src="assets/screenshots/en/ocr.png" width="592" alt="Text recognition results panel">
 </p>
 <p align="center"><sub>Results panel: a result is copied automatically and can be copied again</sub></p>
 
@@ -206,19 +213,19 @@ Choose the language of the text in your captures in **Settings → Text Recognit
 
 Draw over the live desktop, with no screenshot involved: for a stream, a screen share, a lesson or a recording.
 
-1. Press `⌥⇧D` / `Alt+Shift+D`, choose **Draw on Screen** in the tray, or launch `snapit --draw` (handy for a Stream Deck button). Every display gets a transparent canvas and a one-row toolbar opens at the top of the display under the pointer: the same bar as when annotating a screenshot, with the colors as swatches next to the size.
+1. Press `⌥⇧D` / `Alt+Shift+D`, choose **Draw on Screen** in the tray, or launch `screencoat --draw` (handy for a Stream Deck button). Every display gets a transparent canvas and a one-row toolbar opens at the top of the display under the pointer: the same bar as when annotating a screenshot, with the colors as swatches next to the size.
 2. **Drawing** mode: the canvases take the mouse. Pick pen, highlighter, arrow, line, rectangle, text, numbered steps or the laser pointer, a color and a size on the toolbar. As in screenshot annotation, the last thing you drew stays selected until you draw something else or pick another tool: changing the color or size (also with the mouse wheel over the screen) restyles it, and the next one uses the same style.
 3. Pick the **pointer**, the first tool on the toolbar (or press `Esc` on a canvas, or the same shortcut again), for **click-through** mode: the strokes stay on screen, but clicks, scrolling and the keyboard go to the apps underneath. The highlighted tool always shows which mode you are in. The shortcut switches back to the last drawing tool, and focus returns to the app you were using.
 4. Strokes stay until you undo (`⌘Z` / `Ctrl+Z`, or the toolbar) or clear them; Clear can be undone too. Undo follows the order you drew across displays, and numbered steps keep counting from one display to the next. The **laser pointer** never leaves a mark: its trail fades out about two seconds after it is drawn.
 5. Close the toolbar (×) or choose **Stop Drawing on Screen** in the tray to finish. The strokes are discarded.
 
-Shapes cannot be picked or moved here, and the selection of the last one is never shown, so no handles or outlines ever end up in a stream; restyling the last stroke, undo and clear are the way to correct. Drag the left grip to move the toolbar. It remembers its place per display while SnapIt runs.
+Shapes cannot be picked or moved here, and the selection of the last one is never shown, so no handles or outlines ever end up in a stream; restyling the last stroke, undo and clear are the way to correct. Drag the left grip to move the toolbar. It remembers its place per display while Screencoat runs.
 
 What sees the strokes:
 
 - **OBS and other streaming apps**: use **Display Capture** (screen capture). A window capture of another app does not include windows drawn over it.
-- **SnapIt recordings**: strokes are recorded, including the laser fading out; the toolbar is not. Drawing can start before or during a recording.
-- **SnapIt screenshots**: what you see is what you get. Starting a capture finishes any text being typed, switches to click-through and freezes the strokes with the screen; the toolbar stays out.
+- **Screencoat recordings**: strokes are recorded, including the laser fading out; the toolbar is not. Drawing can start before or during a recording.
+- **Screencoat screenshots**: what you see is what you get. Starting a capture finishes any text being typed, switches to click-through and freezes the strokes with the screen; the toolbar stays out.
 - **Scrolling screenshots** keep the canvases out of the stitched page; drawing is paused (click-through) until the scroll capture ends.
 
 Plugging in or removing a display, changing its resolution and waking from sleep switch to click-through and move the canvases to the new layout, keeping their strokes.
@@ -226,9 +233,9 @@ Plugging in or removing a display, changing its resolution and waking from sleep
 ### Video / animation recording (GIF / APNG)
 
 1. Press the animation or video shortcut, choose Record Animation or Record Video in the tray, or click the matching overlay toolbar button. Every animation entry uses the GIF or APNG format selected in **Settings → Recording → Animation format**, defaulting to GIF.
-2. Recording starts as soon as the region is committed: an outline frames the selection (it sits just outside the captured area, so it never appears in the recording) and a control bar beside it shows the elapsed time and, when set, the duration limit. The bar has three icon-only buttons — pause / resume, cancel and stop (hover for a tooltip); it can be dragged and stays where you drop it. SnapIt's own windows never appear in the recording, so dropping it over the selection is fine; the only exception is the canvases of [Draw on screen](#draw-on-screen), whose strokes are recorded on purpose.
+2. Recording starts as soon as the region is committed: an outline frames the selection (it sits just outside the captured area, so it never appears in the recording) and a control bar beside it shows the elapsed time and, when set, the duration limit. The bar has three icon-only buttons — pause / resume, cancel and stop (hover for a tooltip); it can be dragged and stays where you drop it. Screencoat's own windows never appear in the recording, so dropping it over the selection is fine; the only exception is the canvases of [Draw on screen](#draw-on-screen), whose strokes are recorded on purpose.
 3. `Space` pauses or resumes: paused frames are not encoded, and the paused stretch is left out of both the file's timeline and the duration limit. Any global shortcut, the bar's stop icon (or `Enter`), or reaching the limit ends and saves the recording; the bar then shows the selected format while encoding. When a shortcut stopped it, that shortcut's action starts automatically after encoding. `Esc` or the cancel icon discards the recording outright: no file, no history entry, no clipboard write.
-4. When encoding finishes, the file is saved automatically to the default save directory as `SnapIt <date> <time>.gif`, `.png` (APNG) or `.mp4`, added to history, and a notification shows the path, frame count and duration. GIF and APNG are copied as images (APNG as PNG data); MP4 is copied as a file — ready to paste right away.
+4. When encoding finishes, the file is saved automatically to the default save directory as `Screencoat <date> <time>.gif`, `.png` (APNG) or `.mp4`, added to history, and a notification shows the path, frame count and duration. GIF and APNG are copied as images (APNG as PNG data); MP4 is copied as a file — ready to paste right away.
 
 <p align="center">
   <img src="assets/screenshots/en/recording.png" width="820" alt="Recording outline and control bar">
@@ -236,7 +243,7 @@ Plugging in or removing a display, changing its resolution and waking from sleep
 <p align="center"><sub>The outline sits outside the recorded area; the bar pauses / cancels / stops and can be dragged</sub></p>
 
 <p align="center">
-  <img src="assets/screenshots/en/recording-demo.gif" width="820" alt="GIF produced by SnapIt's recorder">
+  <img src="assets/screenshots/en/recording-demo.gif" width="820" alt="GIF produced by Screencoat's recorder">
 </p>
 <p align="center"><sub>Recorded GIF (fictional demo content): changes inside the selection captured frame by frame</sub></p>
 
@@ -268,7 +275,7 @@ Click Pin in the overlay toolbar, choose Pin Last Capture in the tray, or pick P
 Copying, saving, pinning, OCR and recording all store a copy in history (disable this in **Settings → History**). By default history keeps at most 200 entries, removing the oldest first; set **Max entries** to 0 to keep everything.
 
 <p align="center">
-  <img src="assets/screenshots/en/history.png" width="820" alt="History panel">
+  <img src="assets/screenshots/en/history.png" width="752" alt="History panel">
 </p>
 <p align="center"><sub>History panel with filters, thumbnails and per-entry actions</sub></p>
 
@@ -324,22 +331,22 @@ Global shortcuts are listed above and can be changed in settings. The following 
 
 ## Permissions
 
-- **macOS**: capturing and recording need **Screen Recording**; element snapping needs **Accessibility**. If something is missing at launch, SnapIt opens the permissions panel, which links to the relevant System Settings pane and can re-check. Screen Recording is required; Accessibility can be skipped, in which case hovering only selects whole windows. You may need to restart the app after granting Screen Recording.
+- **macOS**: capturing and recording need **Screen Recording**; element snapping needs **Accessibility**. If something is missing at launch, Screencoat opens the permissions panel, which links to the relevant System Settings pane and can re-check. Screen Recording is required; Accessibility can be skipped, in which case hovering only selects whole windows. You may need to restart the app after granting Screen Recording.
 - **Windows**: no extra permissions. Element snapping uses the system accessibility API; SmartScreen may block the first launch (see “Download and install”).
 
 The permissions panel only exists on macOS. A `--background` login launch does not show it; it appears when you start a capture.
 
 ## Config and data locations
 
-Paths come from `directories::ProjectDirs::from("dev", "SnapIt", "SnapIt")`. Setting `SNAPIT_HOME` puts config and data under one directory.
+Paths come from `directories::ProjectDirs::from("dev", "Screencoat", "Screencoat")`. Setting `SCREENCOAT_HOME` puts config and data under one directory.
 
 | File | macOS | Windows |
 | --- | --- | --- |
-| Settings `config.toml` | `~/Library/Application Support/dev.SnapIt.SnapIt/config.toml` | `%APPDATA%\SnapIt\SnapIt\config\config.toml` |
-| History `history/index.json`, captures and recordings | `~/Library/Application Support/dev.SnapIt.SnapIt/history/` | `%APPDATA%\SnapIt\SnapIt\data\history\` |
-| Image watermarks | `~/Library/Application Support/dev.SnapIt.SnapIt/watermarks/` | `%APPDATA%\SnapIt\SnapIt\data\watermarks\` |
+| Settings `config.toml` | `~/Library/Application Support/dev.Screencoat.Screencoat/config.toml` | `%APPDATA%\Screencoat\Screencoat\config\config.toml` |
+| History `history/index.json`, captures and recordings | `~/Library/Application Support/dev.Screencoat.Screencoat/history/` | `%APPDATA%\Screencoat\Screencoat\data\history\` |
+| Image watermarks | `~/Library/Application Support/dev.Screencoat.Screencoat/watermarks/` | `%APPDATA%\Screencoat\Screencoat\data\watermarks\` |
 
-The default TOML is written on first run. A corrupt config is moved to `config.toml.bak` and replaced with defaults. Settings are written back to `config.toml` as soon as they change. If `config.toml` exists but cannot be read (for example, it is not UTF-8 text or another program locks it), SnapIt uses the defaults until it restarts and does not write the file. For example, to set the MP4 target bitrate to 12 Mbps:
+The default TOML is written on first run. A corrupt config is moved to `config.toml.bak` and replaced with defaults. Settings are written back to `config.toml` as soon as they change. If `config.toml` exists but cannot be read (for example, it is not UTF-8 text or another program locks it), Screencoat uses the defaults until it restarts and does not write the file. For example, to set the MP4 target bitrate to 12 Mbps:
 
 ```toml
 [recording]
@@ -361,55 +368,55 @@ Omit the key or set it to `0` to use the automatic bitrate.
 
 ```bash
 cargo check --workspace --all-targets   # type check
-cargo build                             # build snapit
+cargo build                             # build screencoat
 cargo test --workspace                  # run tests
 cargo clippy --workspace --all-targets -- -D warnings   # lints; must stay warning-free
-cargo run -p snapit                      # tray + global shortcuts only
-cargo run -p snapit -- --capture         # start and capture immediately
-cargo run -p snapit -- --settings        # open the settings window
-cargo run -p snapit -- --history         # open the history window
-cargo run -p snapit -- --draw            # start drawing on screen (or switch its mode)
-cargo run -p snapit -- --background      # login launch (same tray-only mode)
+cargo run -p screencoat                      # tray + global shortcuts only
+cargo run -p screencoat -- --capture         # start and capture immediately
+cargo run -p screencoat -- --settings        # open the settings window
+cargo run -p screencoat -- --history         # open the history window
+cargo run -p screencoat -- --draw            # start drawing on screen (or switch its mode)
+cargo run -p screencoat -- --background      # login launch (same tray-only mode)
 ```
 
 Each crate also ships a command-line example:
 
 ```bash
-cargo run -p snapit-capture  --example capture_once -- /tmp
-cargo run -p snapit-ocr      --example ocr_image    -- path/to/image.png
-cargo run -p snapit-recorder --example record_gif   -- /tmp/out.gif 3
-cargo run -p snapit-recorder --example record_video -- /tmp/out.mp4 3 1280
+cargo run -p screencoat-capture  --example capture_once -- /tmp
+cargo run -p screencoat-ocr      --example ocr_image    -- path/to/image.png
+cargo run -p screencoat-recorder --example record_gif   -- /tmp/out.gif 3
+cargo run -p screencoat-recorder --example record_video -- /tmp/out.mp4 3 1280
 ```
 
 ### Architecture
 
 ```
 crates/
-├── core      # snapit-core: atomic writes and shared watermark settings
-├── capture   # snapit-capture: xcap multi-monitor capture, scale conversion, crop, SDR/HDR encoding, windows/elements, watermark compositing, disk-backed images
-├── recorder  # snapit-recorder: xcap capture + gif / APNG / system H.264 / HEVC Main10 encoding, duplicate-frame dedupe, duration cap
-├── scroll    # snapit-scroll: bidirectional live stitcher, sticky-bar & scrollbar detection, auto-scroll injection, bounded visible preview
-├── ocr       # snapit-ocr: OcrEngine trait + Vision / ocrs / Windows.Media.Ocr backends + segmented tall OCR
-├── store     # snapit-store: TOML settings, history index and pruning, app directories
-└── app       # snapit: gpui-kit UI, tray, global shortcuts, selection overlays, annotations, watermark designer, pins, control bars
+├── core      # screencoat-core: atomic writes and shared watermark settings
+├── capture   # screencoat-capture: xcap multi-monitor capture, scale conversion, crop, SDR/HDR encoding, windows/elements, watermark compositing, disk-backed images
+├── recorder  # screencoat-recorder: xcap capture + gif / APNG / system H.264 / HEVC Main10 encoding, duplicate-frame dedupe, duration cap
+├── scroll    # screencoat-scroll: bidirectional live stitcher, sticky-bar & scrollbar detection, auto-scroll injection, bounded visible preview
+├── ocr       # screencoat-ocr: OcrEngine trait + Vision / ocrs / Windows.Media.Ocr backends + segmented tall OCR
+├── store     # screencoat-store: TOML settings, history index and pruning, app directories
+└── app       # screencoat: gpui-kit UI, tray, global shortcuts, selection overlays, annotations, watermark designer, pins, control bars
 ```
 
 Main modules in `crates/app`: `controller.rs` (the global workflow), `session.rs` (frozen frames and selection), `overlay.rs` (selection UI and toolbar), `annotate.rs` (annotation model and baking), `export.rs` (the composed image that Copy, Save, Pin and history share), `scroll_bar.rs` (scrolling control bar and live preview), `watermark_editor.rs` (watermark designer), `live_annotate.rs` (drawing on screen), `native_window.rs` (platform window flags), `pin.rs`, `tiles.rs` (shared tile loading and cache), `recording_bar.rs`, `tray.rs`, `settings*`, `history*`, `hotkey.rs`, `permissions*`, `appearance.rs` and `autostart.rs`.
 
 ## macOS app bundle
 
-`cargo run -p snapit` runs the bare `snapit` binary, so Screen Recording permission and notifications attach to Terminal / Cursor. A local bundle attaches them to **SnapIt.app** (bundle id `dev.SnapIt.SnapIt`, matching the config directory):
+`cargo run -p screencoat` runs the bare `screencoat` binary, so Screen Recording permission and notifications attach to Terminal / Cursor. A local bundle attaches them to **Screencoat.app** (bundle id `dev.Screencoat.Screencoat`, matching the config directory):
 
 ```bash
 ./scripts/bundle-macos.sh
-# Uses an existing debug binary; builds with cargo build -p snapit only if needed
-# Output: target/macos/SnapIt.app
-# Custom binary: ./scripts/bundle-macos.sh --bin /path/to/snapit
+# Uses an existing debug binary; builds with cargo build -p screencoat only if needed
+# Output: target/macos/Screencoat.app
+# Custom binary: ./scripts/bundle-macos.sh --bin /path/to/screencoat
 ```
 
-1. Open `target/macos/SnapIt.app` (do not verify a bundle with `cargo run`).
-2. Enable **SnapIt** in **System Settings → Privacy & Security → Screen & System Audio Recording**.
-3. Notifications also belong to SnapIt.app; they are unavailable when the binary is not in an `.app`.
+1. Open `target/macos/Screencoat.app` (do not verify a bundle with `cargo run`).
+2. Enable **Screencoat** in **System Settings → Privacy & Security → Screen & System Audio Recording**.
+3. Notifications also belong to Screencoat.app; they are unavailable when the binary is not in an `.app`.
 
 The script ad-hoc signs with `codesign --sign - --force --deep`; no paid certificate is required. Rebuilding changes the signature, so macOS may treat it as a new app and Screen Recording must be granted again.
 
@@ -425,11 +432,11 @@ The entry point is `./scripts/bundle.sh macos|windows|all`. If the Rust target, 
 
 | Platform | Script | Output |
 | --- | --- | --- |
-| macOS | `scripts/bundle-macos.sh` | `target/macos/SnapIt.app` (CI passes `--target` and writes `dist/SnapIt.app`) |
-| macOS installer | `scripts/package-macos.sh` | `dist/SnapIt-<version>-macos-aarch64.dmg` and `.zip` (Intel: `macos-x86_64`) |
-| Windows | `scripts/bundle-windows.sh` | `dist/SnapIt-<version>-windows-x86_64-setup.exe` (ARM64: `windows-aarch64`); the `dist/windows/SnapIt/` staging directory holds `SnapIt.exe` |
+| macOS | `scripts/bundle-macos.sh` | `target/macos/Screencoat.app` (CI passes `--target` and writes `dist/Screencoat.app`) |
+| macOS installer | `scripts/package-macos.sh` | `dist/Screencoat-<version>-macos-aarch64.dmg` and `.zip` (Intel: `macos-x86_64`) |
+| Windows | `scripts/bundle-windows.sh` | `dist/Screencoat-<version>-windows-x86_64-setup.exe` (ARM64: `windows-aarch64`); the `dist/windows/Screencoat/` staging directory holds `Screencoat.exe` |
 
-The Windows installer is compiled with NSIS (`scripts/windows/snapit.nsi`) and installs to `Program Files\SnapIt` for all users. Set `MAKENSIS=/path/to/makensis` when it is not on `PATH`. Without `--target`, Windows builds with the rustc host triple (MSVC or GNU); other hosts cross-compile `x86_64-pc-windows-msvc` by default.
+The Windows installer is compiled with NSIS (`scripts/windows/screencoat.nsi`) and installs to `Program Files\Screencoat` for all users. Set `MAKENSIS=/path/to/makensis` when it is not on `PATH`. Without `--target`, Windows builds with the rustc host triple (MSVC or GNU); other hosts cross-compile `x86_64-pc-windows-msvc` by default.
 
 `dist/` is gitignored. Building a Windows (`x86_64-pc-windows-msvc`) package on macOS requires both the Rust target **and** a linker (for example `cargo-xwin`); without them the script skips.
 
@@ -438,7 +445,7 @@ The macOS DMG wraps the `.app` with `hdiutil` as a ULMO (lzma) image containing 
 ```bash
 ./scripts/bundle-macos.sh --release
 ./scripts/package-macos.sh
-# Output: dist/SnapIt-<version>-macos-aarch64.dmg and .zip
+# Output: dist/Screencoat-<version>-macos-aarch64.dmg and .zip
 # Intel: ./scripts/package-macos.sh --target x86_64-apple-darwin
 ```
 
@@ -463,10 +470,10 @@ Uploaded files:
 
 | Platform | File |
 | --- | --- |
-| macOS Apple silicon | `SnapIt-<version>-macos-aarch64.dmg` or `.zip` |
-| macOS Intel | `SnapIt-<version>-macos-x86_64.dmg` or `.zip` |
-| Windows x64 | `SnapIt-<version>-windows-x86_64-setup.exe` |
-| Windows ARM64 | `SnapIt-<version>-windows-aarch64-setup.exe` |
+| macOS Apple silicon | `Screencoat-<version>-macos-aarch64.dmg` or `.zip` |
+| macOS Intel | `Screencoat-<version>-macos-x86_64.dmg` or `.zip` |
+| Windows x64 | `Screencoat-<version>-windows-x86_64-setup.exe` |
+| Windows ARM64 | `Screencoat-<version>-windows-aarch64-setup.exe` |
 
 macOS and Windows are independent: each one's packages are published as soon as its architectures are built, without waiting for the other; an architecture that fails to build does not hold back the others. The first to finish creates the GitHub Release and its tag, with automatically generated notes. Each one then regenerates `SHA256SUMS.txt` and the `latest.json` update manifest from every package published so far (`scripts/release-manifest.py`; the macOS DMG adds a `macos-<arch>-dmg` key, which the app prefers). If one OS fails, re-run its jobs and its packages join the same release. Until a platform's package is there, the app's automatic update check stays quiet on that platform. The release always runs on `main`, so the release builds keep a cache from one release to the next. Run **Release** from the Actions page with the commit left empty for a dry run of the selected branch: it builds everything and keeps the packages as workflow artifacts, but publishes nothing.
 
@@ -481,20 +488,20 @@ macOS and Windows are independent: each one's packages are published as soon as 
 macOS uses Vision and Windows uses Windows.Media.Ocr by default, so neither needs models. When WinRT creation fails, Windows falls back to ocrs, which needs two model files (not committed to the repository):
 
 ```bash
-mkdir -p ~/.snapit/models && cd ~/.snapit/models
+mkdir -p ~/.screencoat/models && cd ~/.screencoat/models
 curl -LO https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.rten
 curl -LO https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.rten
 ```
 
-Model lookup order: the `SNAPIT_OCR_MODELS` environment variable → `models/` next to the executable → `~/.snapit/models`.
+Model lookup order: the `SCREENCOAT_OCR_MODELS` environment variable → `models/` next to the executable → `~/.screencoat/models`.
 
 ## Known limitations
 
 - **Element snapping** works only on macOS and Windows, and on macOS only with Accessibility permission; it also requires window snapping to be enabled.
 - **Recording** (GIF / APNG / MP4) covers the selection only and has no audio; the default limit is 0 (unlimited) and the maximum is 600 seconds. Recording entries in history use a first-frame PNG thumbnail and are pinned as that still image; videos open in the system player rather than inside the app. APNG support depends on the app receiving the PNG image data.
-- **Recording bar and cursor**: SnapIt's own windows (the selection outline and the bar) are always left out of the recording — through ScreenCaptureKit on macOS and display affinity on Windows — so the bar can sit anywhere. Only the Draw on Screen canvases are recorded. ScreenCaptureKit supplies the macOS cursor; because DXGI does not, Windows composites the current system cursor in SnapIt. Click detection polls the current mouse state and needs no global input hook or extra macOS permission.
-- **Drawing on screen**: OBS sees the strokes through Display Capture only. On macOS the toolbar is kept out of SnapIt's own captures, but other capture apps may still show it. Strokes are discarded when drawing stops.
-- **Copying a video file**: SnapIt writes a file reference (pasteable in Finder, Explorer and chat apps). If the system refuses it, SnapIt copies the path as text and says so.
+- **Recording bar and cursor**: Screencoat's own windows (the selection outline and the bar) are always left out of the recording — through ScreenCaptureKit on macOS and display affinity on Windows — so the bar can sit anywhere. Only the Draw on Screen canvases are recorded. ScreenCaptureKit supplies the macOS cursor; because DXGI does not, Windows composites the current system cursor in Screencoat. Click detection polls the current mouse state and needs no global input hook or extra macOS permission.
+- **Drawing on screen**: OBS sees the strokes through Display Capture only. On macOS the toolbar is kept out of Screencoat's own captures, but other capture apps may still show it. Strokes are discarded when drawing stops.
+- **Copying a video file**: Screencoat writes a file reference (pasteable in Finder, Explorer and chat apps). If the system refuses it, Screencoat copies the path as text and says so.
 - **OCR**: the ocrs backend is Latin-only; the language setting only affects Vision and Windows.Media.Ocr.
 - **Auto-updates**: macOS asks for a download folder, saves the DMG there and reveals it in Finder; installing it (drag into `/Applications`) is left to you, because an app cannot reliably replace itself while running. A development build run from `target/debug` cannot update itself. Windows updates run `setup.exe` elevated and restart afterwards.
 - **Watermarks and HDR boundaries**: image watermarks accept PNG / JPEG only and are always treated as sRGB sources composited into linear HDR; ordinary images are not promoted to true HDR assets. Single-region HDR captures support annotations and watermarks. Cross-display multi-region stitching and JPEG remain 8-bit. Watermark, annotation or HDR encoding failures are reported instead of silently omitting the watermark or dropping HDR.
@@ -504,10 +511,10 @@ Model lookup order: the `SNAPIT_OCR_MODELS` environment variable → `models/` n
 ## Credits and license
 
 - The UI is built on [gpui](https://www.gpui.rs/) and [gpui-kit](https://github.com/longbridge/gpui-kit) (pinned to `0.11.0`, which tracks GPUI `gpui-pre` 0.3.14), both Apache-2.0.
-- Capture uses [xcap](https://github.com/nashaofu/xcap); recording uses the [SnapIt fork](https://github.com/screencoat/xcap) (from [jarven97/xcap](https://github.com/jarven97/xcap)) pulled in as a submodule (ScreenCaptureKit on macOS, plus region capture, frame-rate cap, timestamps, cursor, own-window exclusion and `OutputSize` hints). GIF encoding uses [gif](https://github.com/image-rs/image-gif) with [color_quant](https://crates.io/crates/color_quant) for a shared palette, table-driven quantization and dirty-rectangle frames; APNG reuses the PNG dependency for lossless RGBA8 animation. SnapIt requests `OutputSize::Native` physical pixels by default; callers that need lower encoding cost can explicitly choose logical size or the integer box-mean CPU downscale instead of a general resize filter. MP4 goes through the system hardware encoder on macOS and Windows (AVFoundation / Media Foundation).
+- Capture uses [xcap](https://github.com/nashaofu/xcap); recording uses the [Screencoat fork](https://github.com/screencoat/xcap) (from [jarven97/xcap](https://github.com/jarven97/xcap)) pulled in as a submodule (ScreenCaptureKit on macOS, plus region capture, frame-rate cap, timestamps, cursor, own-window exclusion and `OutputSize` hints). GIF encoding uses [gif](https://github.com/image-rs/image-gif) with [color_quant](https://crates.io/crates/color_quant) for a shared palette, table-driven quantization and dirty-rectangle frames; APNG reuses the PNG dependency for lossless RGBA8 animation. Screencoat requests `OutputSize::Native` physical pixels by default; callers that need lower encoding cost can explicitly choose logical size or the integer box-mean CPU downscale instead of a general resize filter. MP4 goes through the system hardware encoder on macOS and Windows (AVFoundation / Media Foundation).
 - Pure-Rust OCR uses [ocrs](https://github.com/robertknight/ocrs).
 - Annotation baking uses [tiny-skia](https://github.com/RazrFalcon/tiny-skia); text bitmaps use [fontdue](https://github.com/mooman219/fontdue).
 - The tray, global shortcuts and launch at login use [tray-icon](https://github.com/tauri-apps/tray-icon), [global-hotkey](https://github.com/tauri-apps/global-hotkey) and [auto-launch](https://github.com/zzzgydi/auto-launch).
 - UI icons come from [Lucide](https://lucide.dev/) (ISC); the app icon and menu bar template live in `assets/`.
 
-SnapIt is released under the [Apache-2.0 license](LICENSE).
+Screencoat is released under the [Apache-2.0 license](LICENSE).
